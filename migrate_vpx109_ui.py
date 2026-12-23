@@ -312,6 +312,7 @@ def _default_options() -> dict[str, Any]:
         "recursive": False,
         "include_tests": False,
         "copy_media": True,
+        "update_media": False,
         "skip_menu_media": False,
         "empty_vpreg": False,
         "split_parents": True,
@@ -357,6 +358,9 @@ def _serialize_plan(
     *,
     migrated: bool = False,
     partial_new: int = 0,
+    popper_status: core.PopperTransitionSnapshot | None = None,
+    verify_entry: dict[str, str] | None = None,
+    local_activity: tuple[int, str] = (0, ""),
 ) -> dict[str, Any]:
     actions, infos = core.split_warnings(plan.warnings)
     tags: list[str] = []
@@ -388,6 +392,35 @@ def _serialize_plan(
     if plan.error or any(t.status == "error" for t in plan.transfers):
         tags.append("errors")
 
+    snap = popper_status or core.PopperTransitionSnapshot()
+    base_cf = plan.vpx.name.casefold()
+    stem_cf = plan.stem.casefold()
+    g108 = snap.games_108.get(base_cf) or snap.games_108.get(stem_cf)
+    g109 = snap.games_109.get(base_cf) or snap.games_109.get(stem_cf)
+    in_popper_108 = g108 is not None
+    in_popper_109 = g109 is not None
+    plays_109 = g109.plays if g109 is not None else 0
+    last_played_109 = g109.last_played if (g109 is not None and g109.plays > 0) else ""
+    loc_plays, loc_last = local_activity
+    if plays_109 == 0 and (migrated or partial_new > 0) and loc_plays > 0:
+        prev_plays = g108.plays if g108 is not None else 0
+        prev_last = g108.last_played if g108 is not None else ""
+        if loc_plays > prev_plays or (loc_last and prev_last and loc_last > prev_last):
+            plays_109 = loc_plays - prev_plays if loc_plays > prev_plays else 1
+            last_played_109 = loc_last
+    verify_status = str((verify_entry or {}).get("status") or "")
+    verify_note = str((verify_entry or {}).get("note") or "")
+    if in_popper_109:
+        tags.append("in-popper-109")
+    elif migrated or partial_new > 0:
+        tags.append("not-in-popper-109")
+    if plays_109 > 0:
+        tags.append("played-109")
+    if verify_status == "verified":
+        tags.append("verified")
+    elif verify_status == "needs_fix":
+        tags.append("needs-fix")
+
     ordered_transfers = (
         sorted(plan.transfers, key=lambda t: (1 if t.already_exists else 0))
         if partial_new > 0
@@ -398,7 +431,7 @@ def _serialize_plan(
         rel = tr.dest.relative_to(plan.dest_dir).as_posix()
         note = ""
         if tr.kind == "info":
-            note = "from Popper" if plan.used_popper else "generated"
+            note = tr.note or ("from Popper" if plan.used_popper else "generated")
         elif tr.note and tr.kind != "alias":
             note = tr.note
         transfers_out.append(
@@ -449,6 +482,12 @@ def _serialize_plan(
         "transfers": transfers_out,
         "transfer_count": len(transfers_out),
         "exec_counts": exec_counts,
+        "in_popper_108": in_popper_108,
+        "in_popper_109": in_popper_109,
+        "plays_109": int(plays_109),
+        "last_played_109": last_played_109,
+        "verify_status": verify_status,
+        "verify_note": verify_note,
     }
 
 
@@ -671,6 +710,12 @@ class MigratorAppState:
         self.pup_overrides: dict[str, str] = {}
 
         self.last_plans: list[core.TablePlan] = []
+        self.last_cabinet: core.Cabinet | None = None
+        self.last_popper_db: Path | None = None
+        self.last_popper_status: core.PopperTransitionSnapshot = core.PopperTransitionSnapshot()
+        self.last_verify_state: dict[str, dict[str, str]] = {}
+        self.last_local_activity: dict[str, tuple[int, str]] = {}
+        self.last_retired_batches: list[dict[str, Any]] = []
         self.last_size_estimate: core.SizeEstimate | None = None
         self.last_dest: Path | None = None
         self.last_dmd_global: str | None = None
@@ -737,6 +782,7 @@ class MigratorAppState:
         args.include_tests = bool(options.get("include_tests", False))
         args.no_media = not bool(options.get("copy_media", True))
         args.media_only = bool(media_only)
+        args.update_media = bool(options.get("update_media", False))
         if args.media_only:
             args.no_media = False
         args.skip_menu_media = bool(options.get("skip_menu_media", False))
@@ -895,6 +941,85 @@ class MigratorAppState:
             return None if sys.platform == "win32" else core.hardlink_execution_issue(Path("."), Path("."))
         return core.hardlink_execution_issue(Path(src_raw), Path(dst_raw))
 
+    def _retire_staging_root(self) -> Path | None:
+        if self.last_cabinet is not None:
+            return core.default_retire_staging_root(self.last_cabinet.vpx_root)
+        raw_vpx = (self.paths.get("source_vpx") or "").strip()
+        if raw_vpx:
+            return core.default_retire_staging_root(Path(raw_vpx))
+        return None
+
+    def _resolved_popper_db(self) -> Path | None:
+        if self.last_popper_db is not None and self.last_popper_db.is_file():
+            return self.last_popper_db
+        raw = (self.paths.get("source_popper_db") or "").strip()
+        if raw and Path(raw).is_file():
+            return Path(raw)
+        return None
+
+    def _refresh_transition_meta(self) -> None:
+        dest = self.last_dest or (
+            Path(self.paths["dest_tables"]) if self.paths.get("dest_tables") else None
+        )
+        db = self._resolved_popper_db()
+        self.last_popper_status = core.load_popper_109_status(db, dest)
+        self.last_verify_state = core.load_migration_state(dest)
+        loc: dict[str, tuple[int, str]] = {}
+        for p in self.last_plans:
+            if p.stem in self.migrated_stems or self.partial_new_counts.get(p.stem, 0) > 0:
+                loc[p.stem.casefold()] = core.detect_local_109_activity(p.dest_dir, p.stem)
+        self.last_local_activity = loc
+        self.last_retired_batches = core.list_retired_batches(self._retire_staging_root())
+
+    def _transition_payload(self) -> dict[str, Any]:
+        snap = self.last_popper_status
+        db = self._resolved_popper_db()
+        in_109 = 0
+        verified = 0
+        needs_fix = 0
+        played_109 = 0
+        for p in self.last_plans:
+            base_cf = p.vpx.name.casefold()
+            stem_cf = p.stem.casefold()
+            g109 = snap.games_109.get(base_cf) or snap.games_109.get(stem_cf)
+            if g109 is not None:
+                in_109 += 1
+                if g109.plays > 0:
+                    played_109 += 1
+            st = (self.last_verify_state.get(stem_cf) or {}).get("status", "")
+            if st == "verified":
+                verified += 1
+            elif st == "needs_fix":
+                needs_fix += 1
+        staging = self._retire_staging_root()
+        return {
+            "has_popper_db": bool(db is not None and db.is_file()),
+            "popper_db": str(db) if db else "",
+            "emu109_id": snap.emu109_id,
+            "emu109_name": snap.emu109_name or core.DEFAULT_POPPER_109_EMU_NAME,
+            "in_popper_109_count": in_109,
+            "verified_count": verified,
+            "needs_fix_count": needs_fix,
+            "played_109_count": played_109,
+            "staging_root": str(staging) if staging else "",
+            "retired_batches": list(self.last_retired_batches),
+            "retired_count": sum(len(b.get("tables") or []) for b in self.last_retired_batches),
+        }
+
+    def _serialize_all_tables(self, mode_label: str) -> list[dict[str, Any]]:
+        return [
+            _serialize_plan(
+                p,
+                mode_label,
+                migrated=(p.stem in self.migrated_stems),
+                partial_new=self.partial_new_counts.get(p.stem, 0),
+                popper_status=self.last_popper_status,
+                verify_entry=self.last_verify_state.get(p.stem.casefold()),
+                local_activity=self.last_local_activity.get(p.stem.casefold(), (0, "")),
+            )
+            for p in self.last_plans
+        ]
+
     def _summary_payload(self) -> dict[str, Any] | None:
         if not self.last_plans and self.last_size_estimate is None:
             return None
@@ -916,6 +1041,7 @@ class MigratorAppState:
             "report_paths": dict(self.last_report_paths),
             "hardlink_issue": self._hardlink_issue(),
             "vpx109_ini_check": core.vpx109_ini_check_to_dict(self.last_vpx109_ini_check),
+            "transition": self._transition_payload(),
         }
 
     def get_state_payload(self, include_tables: bool = True) -> dict[str, Any]:
@@ -933,15 +1059,7 @@ class MigratorAppState:
                 "scan_summary": self._summary_payload(),
             }
             if include_tables:
-                payload["tables"] = [
-                    _serialize_plan(
-                        p,
-                        mode_label,
-                        migrated=(p.stem in self.migrated_stems),
-                        partial_new=self.partial_new_counts.get(p.stem, 0),
-                    )
-                    for p in self.last_plans
-                ]
+                payload["tables"] = self._serialize_all_tables(mode_label)
                 payload["checklist"] = _build_checklist(
                     self.last_plans,
                     self.last_dest,
@@ -1018,7 +1136,7 @@ class MigratorAppState:
             cabinet = core.Cabinet.open(args)
             layout = core.layout_for(args)
             try:
-                popper_games = core.load_popper_games(layout.popper_db)
+                popper_games = core.load_popper_games(layout.popper_db, prefer_109=media_only)
             except sqlite3.Error:
                 popper_games = {}
 
@@ -1147,6 +1265,8 @@ class MigratorAppState:
 
             with self.lock:
                 self.last_plans = plans
+                self.last_cabinet = cabinet
+                self.last_popper_db = layout.popper_db
                 self.last_size_estimate = size_est
                 self.last_dest = cabinet.dest
                 self.last_dmd_global = cabinet.dmddevice_global
@@ -1161,6 +1281,7 @@ class MigratorAppState:
                 self.last_orphans = orphans
                 self.migrated_stems = existing_migrated
                 self.partial_new_counts = partial_new_counts
+                self._refresh_transition_meta()
                 self.allowed_open_paths.add(str(cabinet.dest.resolve()))
                 self.job["status"] = "done"
                 self.job["current"] = self.job["total"]
@@ -1342,15 +1463,261 @@ class MigratorAppState:
                 "mode": cleaned,
                 "downgraded": downgraded,
                 "scan_summary": self._summary_payload(),
-                "tables": [
-                    _serialize_plan(
-                        p,
-                        size_est.mode_label,
-                        migrated=(p.stem in self.migrated_stems),
-                        partial_new=self.partial_new_counts.get(p.stem, 0),
-                    )
+                "tables": self._serialize_all_tables(size_est.mode_label),
+            }
+
+    def set_table_status(self, stem: str, status: str, note: str = "") -> dict[str, Any]:
+        """Persist per-table verification status/note in ``migration_state.json``."""
+
+        cleaned_stem = stem.strip()
+        if not cleaned_stem:
+            raise ValueError("Table name is required.")
+        with self.lock:
+            dest = self.last_dest or (
+                Path(self.paths["dest_tables"]) if self.paths.get("dest_tables") else None
+            )
+            if dest is None:
+                raise ValueError("Destination VPX 10.9 Tables folder is not configured.")
+            entry = core.set_table_verification_state(dest, cleaned_stem, status, note)
+            self.last_verify_state = core.load_migration_state(dest)
+            mode_label = (
+                self.last_size_estimate.mode_label
+                if self.last_size_estimate is not None
+                else str(self.options.get("mode", "copy"))
+            )
+            return {
+                "entry": entry,
+                "scan_summary": self._summary_payload(),
+                "tables": self._serialize_all_tables(mode_label),
+            }
+
+    def popper_add_109(
+        self,
+        *,
+        dry_run: bool = True,
+        emu_name: str = core.DEFAULT_POPPER_109_EMU_NAME,
+        copy_playlists: bool = True,
+        stems: list[str] | None = None,
+    ) -> dict[str, Any]:
+        """Preview or execute adding migrated 10.9 tables to PinUP Popper's database."""
+
+        with self.lock:
+            if not self.last_plans or self.last_dest is None:
+                raise ValueError("Run a scan first before importing tables into PinUP Popper.")
+            db = self._resolved_popper_db()
+            if db is None or not db.is_file():
+                raise ValueError("Popper PUPDatabase.db was not found. Configure its path in Step 1.")
+            if stems:
+                wanted = {s.casefold() for s in stems}
+                target_plans = [p for p in self.last_plans if p.stem.casefold() in wanted]
+            else:
+                target_plans = list(self.last_plans)
+            try:
+                res = core.execute_popper_add_109(
+                    db,
+                    target_plans,
+                    self.last_dest,
+                    emu_name=emu_name.strip() or core.DEFAULT_POPPER_109_EMU_NAME,
+                    copy_playlists=bool(copy_playlists),
+                    create_playlist=bool(copy_playlists),
+                    dry_run=bool(dry_run),
+                    include_planned_unmigrated=False,
+                )
+            except (RuntimeError, FileNotFoundError) as exc:
+                raise ValueError(str(exc)) from exc
+            if not dry_run:
+                self._refresh_transition_meta()
+            mode_label = (
+                self.last_size_estimate.mode_label
+                if self.last_size_estimate is not None
+                else str(self.options.get("mode", "copy"))
+            )
+            to_add = [it for it in res.items if it.status == "add"]
+            already = [it for it in res.items if it.status == "already_in_109"]
+            not_mig = [it for it in res.items if it.status == "not_migrated"]
+            out: dict[str, Any] = {
+                "dry_run": bool(dry_run),
+                "emu_name": res.emu_name,
+                "emu109_id": res.emu109_id,
+                "will_create_emulator": res.will_create_emulator,
+                "will_create_playlist": res.will_create_playlist and bool(copy_playlists),
+                "to_add_count": len(to_add),
+                "already_count": len(already),
+                "not_migrated_count": len(not_mig),
+                "playlists_to_copy": sum(it.playlist_count for it in to_add),
+                "added_count": res.added_count,
+                "playlists_copied": res.playlists_copied,
+                "backup_path": str(res.backup_path) if res.backup_path else "",
+                "popper_running": core.is_popper_running(),
+                "sample_add": [it.stem for it in to_add[:25]],
+            }
+            if not dry_run:
+                out["scan_summary"] = self._summary_payload()
+                out["tables"] = self._serialize_all_tables(mode_label)
+            return out
+
+    def plan_retire(
+        self,
+        *,
+        stems: list[str] | None = None,
+        retire_popper_db: bool = True,
+        merge_stats: bool = True,
+    ) -> dict[str, Any]:
+        """Preview retiring verified tables from 10.8 into the reversible staging folder."""
+
+        with self.lock:
+            if not self.last_plans or self.last_cabinet is None or self.last_dest is None:
+                raise ValueError("Run a full cabinet scan before retiring 10.8 tables.")
+            if self.last_media_only:
+                raise ValueError("Retire from 10.8 requires a full cabinet scan (not Media Only).")
+            self._refresh_transition_meta()
+            if stems:
+                target_stems = [str(s) for s in stems if str(s).strip()]
+            else:
+                target_stems = [
+                    p.stem
                     for p in self.last_plans
+                    if (self.last_verify_state.get(p.stem.casefold()) or {}).get("status") == "verified"
+                ]
+            db = self._resolved_popper_db()
+            rplan = core.plan_retire_tables(
+                target_stems,
+                self.last_plans,
+                self.last_cabinet,
+                popper_db=db,
+                retire_popper_db=bool(retire_popper_db),
+            )
+            eligible = [it for it in rplan.items if it.eligible]
+            ineligible = [it for it in rplan.items if not it.eligible]
+            total_bytes = sum(it.size_bytes for it in eligible)
+            return {
+                "staging_root": str(rplan.staging_root),
+                "retire_popper_db": bool(retire_popper_db),
+                "merge_stats": bool(merge_stats),
+                "popper_running": core.is_popper_running(),
+                "total_bytes": total_bytes,
+                "total_fmt": core.format_bytes(total_bytes),
+                "eligible": [
+                    {
+                        "stem": it.stem,
+                        "file_count": len(it.retire_paths),
+                        "files": [src.name for src, _k in it.retire_paths[:20]],
+                        "kept_shared": list(it.kept_shared),
+                        "size_bytes": it.size_bytes,
+                        "size": core.format_bytes(it.size_bytes),
+                        "has_popper_108": it.popper_108_game_id is not None,
+                        "has_popper_109": it.popper_109_game_id is not None,
+                    }
+                    for it in eligible
                 ],
+                "ineligible": [
+                    {"stem": it.stem, "reason": it.reason}
+                    for it in ineligible
+                ],
+            }
+
+    def execute_retire(
+        self,
+        *,
+        stems: list[str] | None = None,
+        retire_popper_db: bool = True,
+        merge_stats: bool = True,
+    ) -> dict[str, Any]:
+        """Move verified 10.8 files to staging and remove their 10.8 Popper DB entries."""
+
+        with self.lock:
+            if not self.last_plans or self.last_cabinet is None or self.last_dest is None:
+                raise ValueError("Run a full cabinet scan before retiring 10.8 tables.")
+            if self.last_media_only:
+                raise ValueError("Retire from 10.8 requires a full cabinet scan (not Media Only).")
+            if stems:
+                target_stems = [str(s) for s in stems if str(s).strip()]
+            else:
+                target_stems = [
+                    p.stem
+                    for p in self.last_plans
+                    if (self.last_verify_state.get(p.stem.casefold()) or {}).get("status") == "verified"
+                ]
+            if not target_stems:
+                raise ValueError("No verified tables selected to retire.")
+            db = self._resolved_popper_db()
+            try:
+                res = core.execute_retire_tables(
+                    target_stems,
+                    self.last_plans,
+                    self.last_cabinet,
+                    popper_db=db,
+                    retire_popper_db=bool(retire_popper_db),
+                    merge_stats=bool(merge_stats),
+                    dry_run=False,
+                )
+            except (RuntimeError, OSError) as exc:
+                raise ValueError(str(exc)) from exc
+            retired_cf = {it.stem.casefold() for it in res.items if it.eligible}
+            if retired_cf:
+                self.last_plans = [p for p in self.last_plans if p.stem.casefold() not in retired_cf]
+                for stem_rm in [s for s in list(self.migrated_stems) if s.casefold() in retired_cf]:
+                    self.migrated_stems.discard(stem_rm)
+                for stem_rm in [s for s in list(self.partial_new_counts) if s.casefold() in retired_cf]:
+                    self.partial_new_counts.pop(stem_rm, None)
+            self._refresh_transition_meta()
+            mode_label = (
+                self.last_size_estimate.mode_label
+                if self.last_size_estimate is not None
+                else str(self.options.get("mode", "copy"))
+            )
+            return {
+                "retired_count": res.retired_count,
+                "moved_paths_count": res.moved_paths_count,
+                "popper_removed_count": res.popper_removed_count,
+                "stats_merged_count": res.stats_merged_count,
+                "batch_dir": str(res.batch_dir) if res.batch_dir else "",
+                "db_backup_path": str(res.db_backup_path) if res.db_backup_path else "",
+                "scan_summary": self._summary_payload(),
+                "tables": self._serialize_all_tables(mode_label),
+                "checklist": _build_checklist(
+                    self.last_plans,
+                    self.last_dest,
+                    dmd_global=self.last_dmd_global,
+                    screenres=self.last_screenres,
+                    dof_check=self.last_dof_check,
+                    orphans=self.last_orphans,
+                ),
+            }
+
+    def list_retired(self) -> dict[str, Any]:
+        with self.lock:
+            staging = self._retire_staging_root()
+            batches = core.list_retired_batches(staging)
+            self.last_retired_batches = batches
+            return {"staging_root": str(staging) if staging else "", "batches": batches}
+
+    def restore_retired(self, batch: str, stem: str) -> dict[str, Any]:
+        with self.lock:
+            staging = self._retire_staging_root()
+            if staging is None:
+                raise ValueError("Source VPX root is not configured.")
+            batch_name = batch.strip()
+            if not batch_name or "/" in batch_name or "\\" in batch_name or ".." in batch_name:
+                raise ValueError("Invalid batch name.")
+            batch_dir = staging / batch_name
+            if not batch_dir.is_dir():
+                raise ValueError(f"Retirement batch not found: {batch_name}")
+            db = self._resolved_popper_db()
+            dest = self.last_dest or (
+                Path(self.paths["dest_tables"]) if self.paths.get("dest_tables") else None
+            )
+            try:
+                res = core.restore_retired_table(
+                    batch_dir, stem.strip(), popper_db=db, dest_tables=dest
+                )
+            except (RuntimeError, FileNotFoundError, FileExistsError, ValueError) as exc:
+                raise ValueError(str(exc)) from exc
+            self._refresh_transition_meta()
+            return {
+                "restored": res,
+                "scan_summary": self._summary_payload(),
+                "batches": list(self.last_retired_batches),
             }
 
     def clear_scan(self) -> dict[str, Any]:
@@ -1522,6 +1889,7 @@ class MigratorAppState:
                 report_paths["html_path"] = str(report_html.resolve())
 
             with self.lock:
+                self._refresh_transition_meta()
                 for rp in report_paths.values():
                     self.allowed_open_paths.add(rp)
                 if self.last_dest is not None:
@@ -1702,6 +2070,13 @@ def render_spa_html(
   .b-split {{ background:rgba(63,185,80,.18); color:var(--ok); }}
   .b-shared {{ background:rgba(227,179,65,.18); color:var(--warn); }}
   .b-empty {{ background:rgba(139,151,168,.15); color:var(--muted); }}
+  .b-popper {{ background:rgba(88,166,255,.18); color:#79c0ff; }}
+  .verify-bar {{ display:flex; align-items:center; gap:5px; flex-wrap:wrap; margin-top:5px; }}
+  .verify-btn {{ padding:2px 7px; font-size:11px; border-radius:4px; background:var(--card2); color:var(--muted); border:1px solid var(--border); }}
+  .verify-btn.is-verified {{ background:rgba(63,185,80,.2); color:#7ee787; border-color:rgba(63,185,80,.5); font-weight:600; }}
+  .verify-btn.is-needs-fix {{ background:rgba(227,179,65,.2); color:#ffd66b; border-color:rgba(227,179,65,.5); font-weight:600; }}
+  .verify-note {{ width:170px !important; padding:2px 6px !important; font-size:11px !important; }}
+  .retired-row {{ display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap; padding:6px 8px; border-radius:6px; background:var(--card2); border:1px solid #202938; font-size:12px; }}
   .xfer-list {{ margin:6px 0 0; padding-left:16px; font-size:12px; }}
   .xfer-list li {{ margin:2px 0; }}
   .act {{ display:inline-block; min-width:46px; font-size:10px; font-weight:700; text-align:center; border-radius:3px; padding:1px 4px; }}
@@ -1817,6 +2192,7 @@ def render_spa_html(
   <div class="lockable">
     <div class="toggle-grid">
       <label class="toggle"><input id="opt-copy_media" type="checkbox" checked><span>Include Popper media (<code>medias/</code>)</span></label>
+      <label class="toggle" id="lbl-update_media" title="When syncing media &amp; .info, replace existing files in medias/ if the Popper copy is newer or differs in size."><input id="opt-update_media" type="checkbox"><span>Replace updated <code>medias/</code> files (newer/changed)</span></label>
       <label class="toggle" id="lbl-skip_menu_media"><input id="opt-skip_menu_media" type="checkbox"><span>Skip Popper <code>Menu</code> media folder</span></label>
       <label class="toggle"><input id="opt-recursive" type="checkbox"><span>Scan subfolders (<code>--recursive</code>)</span></label>
       <label class="toggle"><input id="opt-include_tests" type="checkbox"><span>Include IgnoreFileScan tables</span></label>
@@ -1847,7 +2223,7 @@ def render_spa_html(
       <div class="row">
         <span class="muted" style="font-size:12px;">Read-only &mdash; no files are modified until Step 3</span>
         <button id="btn-scan" type="button" class="btn-primary">Scan Cabinet</button>
-        <button id="btn-scan-media" type="button">Scan Media Only</button>
+        <button id="btn-scan-media" type="button" title="Refresh .info metadata/play stats from Popper and sync missing (or updated) media into already-migrated 10.9 folders.">Sync Media &amp; .info</button>
       </div>
     </div>
   </div>
@@ -1893,6 +2269,26 @@ def render_spa_html(
       </div>
       <div id="vpx109-ini-status" class="muted" style="font-size:12px; margin-bottom:8px;"></div>
       <div id="vpx109-ini-fixes" class="chk-list" style="padding:0;"></div>
+    </div>
+  </details>
+
+  <details id="transition-box" class="checklist-box" style="display:none; margin-bottom:12px;">
+    <summary>Popper 10.9 &amp; Multi-Day Retirement <span id="transition-badge" class="badge b-popper" style="margin-left:6px;"></span></summary>
+    <div style="padding:10px 4px 4px 4px;">
+      <div class="row" style="justify-content:space-between; flex-wrap:wrap; gap:10px; margin-bottom:10px;">
+        <div id="transition-summary" class="muted" style="font-size:12px;"></div>
+        <div class="row">
+          <button id="btn-popper-add" type="button" class="btn-primary btn-sm">Add Migrated to Popper 10.9&hellip;</button>
+          <button id="btn-retire-verified" type="button" class="btn-sm">Retire Verified from 10.8&hellip;</button>
+        </div>
+      </div>
+      <div class="muted" style="font-size:12px; margin-bottom:8px;">
+        Test migrated tables in VPX 10.9 over as many sessions as you like. Mark verified tables <strong>&check; Verified</strong> below (saved to <code>migration_state.json</code> even while Popper is open), then close Popper and click <strong>Retire Verified from 10.8</strong> to safely stage 10.8 files into <code>_retired_to_109/</code> and remove old 10.8 Popper rows (<code>POPMedia</code> and shared 10.8 assets are never deleted).
+      </div>
+      <div id="retired-wrap" style="display:none; margin-top:10px;">
+        <div style="font-size:12px; font-weight:600; margin-bottom:6px;">Staged / Retired from 10.8 (<code id="retired-staging-path"></code>)</div>
+        <div id="retired-list" class="chk-list" style="margin-top:0;"></div>
+      </div>
     </div>
   </details>
 
@@ -1961,6 +2357,45 @@ def render_spa_html(
     <div class="modal-actions">
       <button id="btn-confirm-cancel" type="button">Cancel</button>
       <button id="btn-confirm-go" type="button" class="btn-ok">Start Migration</button>
+    </div>
+  </div>
+</div>
+
+<div id="popper-modal" class="modal-backdrop">
+  <div class="modal modal-wide">
+    <h3>Add Migrated Tables to PinUP Popper (VPX 10.9)</h3>
+    <div class="muted" style="font-size:13px;">Creates/updates a VPX 10.9 emulator sharing your existing <code>POPMedia</code> folder, clones table metadata &amp; manual playlists, and backs up <code>PUPDatabase.db</code> first.</div>
+    <div class="grid-2" style="margin-top:10px;">
+      <div class="field">
+        <label><span>Popper 10.9 Emulator Name</span></label>
+        <input id="popper-emu-name" type="text" value="Visual Pinball X 10.9">
+      </div>
+      <div class="field" style="justify-content:flex-end;">
+        <label class="toggle" style="margin-top:16px;"><input id="popper-copy-playlists" type="checkbox" checked><span>Clone manual playlists &amp; create 10.9 SQL playlist</span></label>
+      </div>
+    </div>
+    <div id="popper-preview-details" class="modal-meta">Loading preview&hellip;</div>
+    <div class="modal-actions">
+      <button id="btn-popper-refresh" type="button">Refresh Preview</button>
+      <button id="btn-popper-cancel" type="button">Cancel</button>
+      <button id="btn-popper-go" type="button" class="btn-ok">Update PUPDatabase.db</button>
+    </div>
+  </div>
+</div>
+
+<div id="retire-modal" class="modal-backdrop">
+  <div class="modal modal-wide">
+    <h3>Retire Verified Tables from VPX 10.8</h3>
+    <div class="muted" style="font-size:13px;">Moves verified 10.8 table files &amp; unshared resources to a reversible staging folder (<code>_retired_to_109/</code>). Existing <code>POPMedia</code> and assets shared by remaining 10.8 tables are never moved.</div>
+    <div class="row" style="margin-top:10px; gap:12px;">
+      <label class="toggle"><input id="retire-popper-db" type="checkbox" checked><span>Remove 10.8 entries from <code>PUPDatabase.db</code> (backs up DB first)</span></label>
+      <label class="toggle"><input id="retire-merge-stats" type="checkbox" checked><span>Merge 10.8 play count &amp; time into 10.9</span></label>
+    </div>
+    <div id="retire-preview-details" class="modal-meta">Loading preview&hellip;</div>
+    <div class="modal-actions">
+      <button id="btn-retire-refresh" type="button">Refresh Preview</button>
+      <button id="btn-retire-cancel" type="button">Cancel</button>
+      <button id="btn-retire-go" type="button" class="btn-danger">Move to Staging &amp; Retire</button>
     </div>
   </div>
 </div>
@@ -2105,6 +2540,7 @@ def render_spa_html(
     return {{
       mode: modeRadio ? modeRadio.value : 'copy',
       copy_media: document.getElementById('opt-copy_media').checked,
+      update_media: document.getElementById('opt-update_media').checked,
       skip_menu_media: document.getElementById('opt-skip_menu_media').checked,
       recursive: document.getElementById('opt-recursive').checked,
       include_tests: document.getElementById('opt-include_tests').checked,
@@ -2125,7 +2561,7 @@ def render_spa_html(
       r.checked = r.value === mode;
       r.closest('.mode-card').classList.toggle('active', r.checked);
     }});
-    for (const k of ['copy_media', 'skip_menu_media', 'recursive', 'include_tests', 'split_parents', 'empty_vpreg', 'migrate_dmd_positions', 'force_dmd_ini', 'generate_nix']) {{
+    for (const k of ['copy_media', 'update_media', 'skip_menu_media', 'recursive', 'include_tests', 'split_parents', 'empty_vpreg', 'migrate_dmd_positions', 'force_dmd_ini', 'generate_nix']) {{
       const el = document.getElementById('opt-' + k);
       if (el) el.checked = Boolean(opts[k]);
     }}
@@ -2275,6 +2711,10 @@ def render_spa_html(
     const lblSkip = document.getElementById('lbl-skip_menu_media');
     skipMenu.disabled = scanLocked || !copyMedia;
     if (lblSkip) lblSkip.classList.toggle('disabled', scanLocked || !copyMedia);
+    const updMedia = document.getElementById('opt-update_media');
+    const lblUpd = document.getElementById('lbl-update_media');
+    if (updMedia) updMedia.disabled = scanLocked;
+    if (lblUpd) lblUpd.classList.toggle('disabled', scanLocked);
     const migDmd = document.getElementById('opt-migrate_dmd_positions').checked;
     const genNix = document.getElementById('opt-generate_nix').checked;
     const anyDmd = migDmd || genNix;
@@ -2538,15 +2978,109 @@ def render_spa_html(
 
     if (checklist !== null) renderChecklist(checklist || []);
     renderVpx109IniCheck(summary && summary.vpx109_ini_check ? summary.vpx109_ini_check : null);
+    renderTransitionPanel(summary);
     renderSummaryAndPills(summary);
     renderTableRows();
     updateSelectionSummary();
+  }}
+
+  function renderTransitionPanel(summary) {{
+    const box = document.getElementById('transition-box');
+    const badge = document.getElementById('transition-badge');
+    const sumEl = document.getElementById('transition-summary');
+    const btnPop = document.getElementById('btn-popper-add');
+    const btnRet = document.getElementById('btn-retire-verified');
+    const retWrap = document.getElementById('retired-wrap');
+    const retPathEl = document.getElementById('retired-staging-path');
+    const retListEl = document.getElementById('retired-list');
+    if (!box) return;
+    const tr = summary && summary.transition ? summary.transition : null;
+    const anyMigrated = tables.some(t => t.migrated || t.partial_new > 0);
+    const retiredCnt = tr ? Number(tr.retired_count || 0) : 0;
+    if (!tr || (!anyMigrated && !tr.has_popper_db && retiredCnt === 0)) {{
+      box.style.display = 'none';
+      return;
+    }}
+    box.style.display = 'block';
+    const parts = [];
+    if (tr.emu109_id != null) {{
+      parts.push(`Popper 10.9: <strong>${{esc(tr.emu109_name)}}</strong> (ID ${{tr.emu109_id}}, ${{tr.in_popper_109_count}} table(s))`);
+    }} else if (tr.has_popper_db) {{
+      parts.push(`Popper 10.9 emulator not created yet`);
+    }} else {{
+      parts.push(`No Popper DB configured (file-only retirement available)`);
+    }}
+    parts.push(`<strong>${{tr.verified_count}}</strong> verified`);
+    if (tr.needs_fix_count > 0) parts.push(`<strong>${{tr.needs_fix_count}}</strong> needs fix`);
+    if (tr.played_109_count > 0) parts.push(`<strong>${{tr.played_109_count}}</strong> played in 10.9`);
+    if (retiredCnt > 0) parts.push(`<strong>${{retiredCnt}}</strong> staged in <code>_retired_to_109</code>`);
+    sumEl.innerHTML = parts.join(' &middot; ');
+
+    if (tr.verified_count > 0) {{
+      badge.className = 'badge b-split';
+      badge.textContent = `${{tr.verified_count}} verified ready to retire`;
+    }} else if (tr.in_popper_109_count > 0) {{
+      badge.className = 'badge b-popper';
+      badge.textContent = `${{tr.in_popper_109_count}} in Popper 10.9`;
+    }} else if (retiredCnt > 0) {{
+      badge.className = 'badge b-shared';
+      badge.textContent = `${{retiredCnt}} staged`;
+    }} else {{
+      badge.className = 'badge b-empty';
+      badge.textContent = anyMigrated ? 'Ready to add to Popper 10.9' : 'Optional workflow';
+    }}
+
+    if (btnPop) {{
+      btnPop.disabled = !tr.has_popper_db || !anyMigrated;
+      btnPop.title = !tr.has_popper_db
+        ? 'Configure PUPDatabase.db in Step 1 first'
+        : (!anyMigrated ? 'Migrate at least one table first' : '');
+    }}
+    if (btnRet) {{
+      btnRet.disabled = Boolean(summary && summary.media_only) || Number(tr.verified_count || 0) === 0;
+      btnRet.title = (summary && summary.media_only)
+        ? 'Run a full cabinet scan (not Sync Media Only) to retire 10.8 tables'
+        : (Number(tr.verified_count || 0) === 0 ? 'Mark at least one migrated table Verified below first' : '');
+    }}
+    const emuInp = document.getElementById('popper-emu-name');
+    if (emuInp && tr.emu109_name && !emuInp.dataset.touched) {{
+      emuInp.value = tr.emu109_name;
+    }}
+
+    const batches = tr.retired_batches || [];
+    if (batches.length > 0) {{
+      retWrap.style.display = 'block';
+      retPathEl.textContent = tr.staging_root || '_retired_to_109';
+      const rowsHtml = [];
+      for (const b of batches) {{
+        for (const t of (b.tables || [])) {{
+          const dbTag = t.has_popper_row ? ' &middot; includes 10.8 Popper row' : '';
+          rowsHtml.push(`
+            <div class="retired-row">
+              <span><strong>${{esc(t.stem)}}</strong> <span class="muted">(batch <code>${{esc(b.batch)}}</code> &middot; ${{t.file_count}} item(s), ${{esc(t.size)}}${{dbTag}})</span></span>
+              <button type="button" class="btn-sm btn-restore-retired" data-batch="${{esc(b.batch)}}" data-stem="${{esc(t.stem)}}">Restore to 10.8</button>
+            </div>
+          `);
+        }}
+      }}
+      retListEl.innerHTML = rowsHtml.join('');
+      retListEl.querySelectorAll('.btn-restore-retired').forEach(btn => {{
+        btn.addEventListener('click', () => restoreRetiredTable(btn.dataset.batch, btn.dataset.stem));
+      }});
+    }} else {{
+      retWrap.style.display = 'none';
+      retListEl.innerHTML = '';
+    }}
   }}
 
   function renderSummaryAndPills(summary) {{
     const countTag = (tag) => tables.filter(t => t.tags.includes(tag)).length;
     const migratedCnt = countTag('migrated');
     const pendingCnt = countTag('pending');
+    const notPop109Cnt = countTag('not-in-popper-109');
+    const played109Cnt = countTag('played-109');
+    const verifiedCnt = countTag('verified');
+    const needsFixCnt = countTag('needs-fix');
     const actionCnt = countTag('action-needed');
     const infoCnt = countTag('info-notes');
     const cfgCnt = countTag('config-override');
@@ -2582,6 +3116,10 @@ def render_spa_html(
       pills.push(['pending', `Pending (${{pendingCnt}})`]);
       pills.push(['migrated', `Already Migrated (${{migratedCnt}})`]);
     }}
+    if (notPop109Cnt > 0) pills.push(['not-in-popper-109', `Not in Popper 10.9 (${{notPop109Cnt}})`]);
+    if (played109Cnt > 0) pills.push(['played-109', `Played in 10.9 (${{played109Cnt}})`]);
+    if (verifiedCnt > 0) pills.push(['verified', `Verified (${{verifiedCnt}})`]);
+    if (needsFixCnt > 0) pills.push(['needs-fix', `Needs Fix (${{needsFixCnt}})`]);
     pills.push(
       ['selected', `Selected`],
       ['action-needed', `Action Needed (${{actionCnt}})`],
@@ -2650,6 +3188,22 @@ def render_spa_html(
       else if (t.migrated) execBadge = ` <span class="badge b-split">already migrated</span>`;
       else if (t.partial_new > 0) execBadge = ` <span class="badge b-shared">in 10.9 (+${{t.partial_new}} new)</span>`;
 
+      if (t.in_popper_109) {{
+        execBadge += ` <span class="badge b-popper" title="Present in PinUP Popper VPX 10.9 emulator">Popper 10.9</span>`;
+      }}
+      if (t.plays_109 > 0) {{
+        const lpTitle = t.last_played_109 ? `Last played in 10.9: ${{t.last_played_109}}` : 'Played in VPX 10.9';
+        execBadge += ` <span class="badge b-split" title="${{esc(lpTitle)}}">Played 10.9 (${{t.plays_109}}&times;)</span>`;
+      }}
+
+      const showVerify = Boolean(t.migrated || t.partial_new > 0 || t.verify_status);
+      const verifyHtml = showVerify ? `
+        <div class="verify-bar">
+          <button type="button" class="verify-btn ${{t.verify_status === 'verified' ? 'is-verified' : ''}}" data-vstem="${{esc(t.stem)}}" data-vstatus="verified" title="Mark verified in VPX 10.9 (saved in migration_state.json)">&check; Verified</button>
+          <button type="button" class="verify-btn ${{t.verify_status === 'needs_fix' ? 'is-needs-fix' : ''}}" data-vstem="${{esc(t.stem)}}" data-vstatus="needs_fix" title="Flag this table as needing attention in VPX 10.9">&#x26A0; Needs Fix</button>
+          <input type="text" class="verify-note" data-nstem="${{esc(t.stem)}}" value="${{esc(t.verify_note || '')}}" placeholder="Note (e.g. DMD size)...">
+        </div>` : '';
+
       const xferItems = t.transfers.map(tr => {{
         const note = tr.note ? ` (${{esc(tr.note)}})` : '';
         const sz = tr.size ? ` <span class="muted">(${{esc(tr.size)}})</span>` : '';
@@ -2685,6 +3239,7 @@ def render_spa_html(
           <td class="chk-col"><input type="checkbox" class="row-chk" data-stem="${{esc(t.stem)}}" ${{isSel ? 'checked' : ''}} ${{isMig ? 'disabled' : ''}} title="${{esc(chkTitle)}}"></td>
           <td>
             <strong>${{esc(t.stem)}}</strong>${{execBadge}}
+            ${{verifyHtml}}
             <details><summary>${{xferSummary}}</summary><ul class="xfer-list">${{xferItems}}</ul></details>
           </td>
           <td class="size-col"><strong>${{esc(t.size)}}</strong>${{sizeExtra}}</td>
@@ -2706,7 +3261,134 @@ def render_spa_html(
         if (activeFilter === 'selected') applyTableFilter();
       }});
     }});
+    tbody.querySelectorAll('.verify-btn').forEach(btn => {{
+      btn.addEventListener('click', async () => {{
+        const stem = btn.dataset.vstem;
+        const target = btn.dataset.vstatus;
+        const cur = tables.find(x => x.stem === stem);
+        const nextStatus = (cur && cur.verify_status === target) ? '' : target;
+        const noteEl = tbody.querySelector(`.verify-note[data-nstem="${{CSS.escape(stem)}}"]`);
+        await saveTableStatus(stem, nextStatus, noteEl ? noteEl.value : (cur ? cur.verify_note : ''));
+      }});
+    }});
+    tbody.querySelectorAll('.verify-note').forEach(inp => {{
+      const commit = async () => {{
+        const stem = inp.dataset.nstem;
+        const cur = tables.find(x => x.stem === stem);
+        if (!cur || inp.value.trim() === (cur.verify_note || '')) return;
+        await saveTableStatus(stem, cur.verify_status || '', inp.value);
+      }};
+      inp.addEventListener('blur', commit);
+      inp.addEventListener('keydown', (ev) => {{
+        if (ev.key === 'Enter') {{ ev.preventDefault(); inp.blur(); }}
+      }});
+    }});
     applyTableFilter();
+  }}
+
+  async function saveTableStatus(stem, status, note) {{
+    try {{
+      const res = await api('/api/table-status', {{
+        method: 'POST',
+        body: JSON.stringify({{ stem, status, note }}),
+      }});
+      appState.scan_summary = res.scan_summary;
+      renderResults(res.scan_summary, res.tables, null, true);
+    }} catch (err) {{
+      showBanner(err.message, 'err');
+    }}
+  }}
+
+  async function loadPopperPreview() {{
+    const det = document.getElementById('popper-preview-details');
+    const btnGo = document.getElementById('btn-popper-go');
+    det.innerHTML = 'Loading preview&hellip;';
+    btnGo.disabled = true;
+    try {{
+      const emuName = document.getElementById('popper-emu-name').value.trim() || 'Visual Pinball X 10.9';
+      const copyPl = document.getElementById('popper-copy-playlists').checked;
+      const res = await api('/api/popper-add-109', {{
+        method: 'POST',
+        body: JSON.stringify({{ dry_run: true, emu_name: emuName, copy_playlists: copyPl }}),
+      }});
+      const runningWarn = (res.popper_running && res.popper_running.length)
+        ? `<div style="color:var(--err); font-weight:600;">PinUP Popper is currently running (${{esc(res.popper_running.join(', '))}}). Close Popper before updating the database.</div>`
+        : '';
+      const emuLine = res.will_create_emulator
+        ? `Will create new emulator <strong>${{esc(res.emu_name)}}</strong> (sharing existing 10.8 <code>POPMedia</code>)`
+        : `Will reuse existing emulator <strong>${{esc(res.emu_name)}}</strong> (ID ${{res.emu109_id}})`;
+      const plLine = res.will_create_playlist ? ' + create VPX 10.9 SQL playlist' : '';
+      const sample = (res.sample_add && res.sample_add.length)
+        ? `<div class="muted" style="font-size:12px; margin-top:6px;">Tables to add: ${{res.sample_add.map(s => `<code>${{esc(s)}}</code>`).join(', ')}}${{res.to_add_count > res.sample_add.length ? ` &hellip; (+${{res.to_add_count - res.sample_add.length}} more)` : ''}}</div>`
+        : '';
+      det.innerHTML = `
+        ${{runningWarn}}
+        <div><strong>Emulator:</strong> ${{emuLine}}</div>
+        <div><strong>Migrated tables to add:</strong> <strong>${{res.to_add_count}}</strong> (${{res.already_count}} already in Popper 10.9, ${{res.not_migrated_count}} not yet migrated)</div>
+        <div><strong>Playlists:</strong> ${{copyPl ? `${{res.playlists_to_copy}} manual playlist membership(s) to clone${{plLine}}` : 'Skipped'}}</div>
+        <div class="muted" style="font-size:12px;">A timestamped SQLite backup (<code>PUPDatabase.db.bak-...</code>) is written before any changes.</div>
+        ${{sample}}
+      `;
+      btnGo.disabled = (res.to_add_count === 0 && !res.will_create_emulator) || (res.popper_running && res.popper_running.length > 0);
+    }} catch (err) {{
+      det.innerHTML = `<div style="color:var(--err);">${{esc(err.message)}}</div>`;
+    }}
+  }}
+
+  async function loadRetirePreview() {{
+    const det = document.getElementById('retire-preview-details');
+    const btnGo = document.getElementById('btn-retire-go');
+    det.innerHTML = 'Loading preview&hellip;';
+    btnGo.disabled = true;
+    try {{
+      const retPop = document.getElementById('retire-popper-db').checked;
+      const mergeSt = document.getElementById('retire-merge-stats').checked;
+      const res = await api('/api/retire-plan', {{
+        method: 'POST',
+        body: JSON.stringify({{ retire_popper_db: retPop, merge_stats: mergeSt }}),
+      }});
+      const runningWarn = (retPop && res.popper_running && res.popper_running.length)
+        ? `<div style="color:var(--err); font-weight:600;">PinUP Popper is currently running (${{esc(res.popper_running.join(', '))}}). Close Popper before retiring DB rows.</div>`
+        : '';
+      const elig = res.eligible || [];
+      const inelig = res.ineligible || [];
+      const eligHtml = elig.length
+        ? `<ul class="xfer-list">${{elig.map(it => {{
+            const sh = (it.kept_shared && it.kept_shared.length) ? ` <span class="muted">| kept shared in 10.8: ${{it.kept_shared.map(x => `<code>${{esc(x)}}</code>`).join(', ')}}</span>` : '';
+            const db = (retPop && it.has_popper_108) ? ' <span class="badge b-popper">remove 10.8 Popper row</span>' : '';
+            return `<li><strong>${{esc(it.stem)}}</strong> &mdash; ${{it.file_count}} item(s), ${{esc(it.size)}}${{db}}${{sh}}</li>`;
+          }}).join('')}}</ul>`
+        : '<div class="muted">No eligible tables ready to retire.</div>';
+      const ineligHtml = inelig.length
+        ? `<div style="margin-top:8px; color:var(--warn);"><strong>Skipped (${{inelig.length}}):</strong><ul class="xfer-list">${{inelig.map(it => `<li><strong>${{esc(it.stem)}}</strong>: ${{esc(it.reason)}}</li>`).join('')}}</ul></div>`
+        : '';
+      det.innerHTML = `
+        ${{runningWarn}}
+        <div><strong>Staging folder:</strong> <code>${{esc(res.staging_root)}}</code></div>
+        <div><strong>Eligible to retire:</strong> <strong>${{elig.length}}</strong> table(s) (${{esc(res.total_fmt)}} moved out of 10.8)</div>
+        ${{eligHtml}}
+        ${{ineligHtml}}
+      `;
+      btnGo.disabled = elig.length === 0 || (retPop && res.popper_running && res.popper_running.length > 0);
+    }} catch (err) {{
+      det.innerHTML = `<div style="color:var(--err);">${{esc(err.message)}}</div>`;
+    }}
+  }}
+
+  async function restoreRetiredTable(batch, stem) {{
+    hideBanner();
+    try {{
+      const res = await api('/api/retire-restore', {{
+        method: 'POST',
+        body: JSON.stringify({{ batch, stem }}),
+      }});
+      if (res.scan_summary) appState.scan_summary = res.scan_summary;
+      renderTransitionPanel(appState.scan_summary);
+      const r = res.restored || {{}};
+      showBanner(`Restored ${{r.stem || stem}} to 10.8 (${{r.restored_files || 0}} file(s)/folder(s), ${{r.restored_db_rows || 0}} Popper DB row(s)). Click Edit / Rescan to refresh the 10.8 table list.`, 'ok');
+    }} catch (err) {{
+      showBanner(err.message, 'err');
+    }}
   }}
 
   function applyTableFilter() {{
@@ -3069,6 +3751,66 @@ def render_spa_html(
   }});
   document.getElementById('btn-fs-select').addEventListener('click', commitFsSelection);
   document.getElementById('btn-execute').addEventListener('click', openConfirmModal);
+  document.getElementById('popper-emu-name').addEventListener('input', (ev) => {{ ev.target.dataset.touched = '1'; }});
+  document.getElementById('btn-popper-add').addEventListener('click', () => {{
+    document.getElementById('popper-modal').classList.add('open');
+    loadPopperPreview();
+  }});
+  document.getElementById('btn-popper-refresh').addEventListener('click', loadPopperPreview);
+  document.getElementById('popper-copy-playlists').addEventListener('change', loadPopperPreview);
+  document.getElementById('btn-popper-cancel').addEventListener('click', () => {{
+    document.getElementById('popper-modal').classList.remove('open');
+  }});
+  document.getElementById('btn-popper-go').addEventListener('click', async () => {{
+    hideBanner();
+    const btnGo = document.getElementById('btn-popper-go');
+    btnGo.disabled = true;
+    try {{
+      const emuName = document.getElementById('popper-emu-name').value.trim() || 'Visual Pinball X 10.9';
+      const copyPl = document.getElementById('popper-copy-playlists').checked;
+      const res = await api('/api/popper-add-109', {{
+        method: 'POST',
+        body: JSON.stringify({{ dry_run: false, emu_name: emuName, copy_playlists: copyPl }}),
+      }});
+      document.getElementById('popper-modal').classList.remove('open');
+      if (res.scan_summary) appState.scan_summary = res.scan_summary;
+      if (res.tables) renderResults(res.scan_summary, res.tables, null, true);
+      showBanner(`Popper 10.9 (${{res.emu_name}}, ID ${{res.emu109_id}}): added ${{res.added_count}} table(s), copied ${{res.playlists_copied}} playlist membership(s). Backup: ${{res.backup_path || 'saved'}}`, 'ok');
+    }} catch (err) {{
+      showBanner(err.message, 'err');
+      btnGo.disabled = false;
+    }}
+  }});
+  document.getElementById('btn-retire-verified').addEventListener('click', () => {{
+    document.getElementById('retire-modal').classList.add('open');
+    loadRetirePreview();
+  }});
+  document.getElementById('btn-retire-refresh').addEventListener('click', loadRetirePreview);
+  document.getElementById('retire-popper-db').addEventListener('change', loadRetirePreview);
+  document.getElementById('retire-merge-stats').addEventListener('change', loadRetirePreview);
+  document.getElementById('btn-retire-cancel').addEventListener('click', () => {{
+    document.getElementById('retire-modal').classList.remove('open');
+  }});
+  document.getElementById('btn-retire-go').addEventListener('click', async () => {{
+    hideBanner();
+    const btnGo = document.getElementById('btn-retire-go');
+    btnGo.disabled = true;
+    try {{
+      const retPop = document.getElementById('retire-popper-db').checked;
+      const mergeSt = document.getElementById('retire-merge-stats').checked;
+      const res = await api('/api/retire-execute', {{
+        method: 'POST',
+        body: JSON.stringify({{ retire_popper_db: retPop, merge_stats: mergeSt }}),
+      }});
+      document.getElementById('retire-modal').classList.remove('open');
+      if (res.scan_summary) appState.scan_summary = res.scan_summary;
+      if (res.tables) renderResults(res.scan_summary, res.tables, res.checklist || null, true);
+      showBanner(`Retired ${{res.retired_count}} table(s) (${{res.moved_paths_count}} item(s) staged to ${{res.batch_dir}}, ${{res.popper_removed_count}} 10.8 Popper row(s) removed).`, 'ok');
+    }} catch (err) {{
+      showBanner(err.message, 'err');
+      btnGo.disabled = false;
+    }}
+  }});
   document.getElementById('btn-confirm-cancel').addEventListener('click', () => {{
     document.getElementById('confirm-modal').classList.remove('open');
   }});
@@ -3240,6 +3982,9 @@ def make_handler(state: MigratorAppState, shutdown_fn: Any) -> type[BaseHTTPRequ
                         }
                     )
                 return
+            if path == "/api/retired":
+                self._send_json(state.list_retired())
+                return
             if path == "/api/report/html":
                 with state.lock:
                     hp = state.last_report_paths.get("html_path", "")
@@ -3390,6 +4135,49 @@ def make_handler(state: MigratorAppState, shutdown_fn: Any) -> type[BaseHTTPRequ
                     )
                     self._send_json(res)
                     return
+                if path == "/api/table-status":
+                    res = state.set_table_status(
+                        str(body.get("stem") or ""),
+                        str(body.get("status") or ""),
+                        note=str(body.get("note") or ""),
+                    )
+                    self._send_json(res)
+                    return
+                if path == "/api/popper-add-109":
+                    stems_arg = body.get("stems")
+                    res = state.popper_add_109(
+                        dry_run=bool(body.get("dry_run", True)),
+                        emu_name=str(body.get("emu_name") or core.DEFAULT_POPPER_109_EMU_NAME),
+                        copy_playlists=bool(body.get("copy_playlists", True)),
+                        stems=[str(s) for s in stems_arg] if isinstance(stems_arg, list) else None,
+                    )
+                    self._send_json(res)
+                    return
+                if path == "/api/retire-plan":
+                    stems_arg = body.get("stems")
+                    res = state.plan_retire(
+                        stems=[str(s) for s in stems_arg] if isinstance(stems_arg, list) else None,
+                        retire_popper_db=bool(body.get("retire_popper_db", True)),
+                        merge_stats=bool(body.get("merge_stats", True)),
+                    )
+                    self._send_json(res)
+                    return
+                if path == "/api/retire-execute":
+                    stems_arg = body.get("stems")
+                    res = state.execute_retire(
+                        stems=[str(s) for s in stems_arg] if isinstance(stems_arg, list) else None,
+                        retire_popper_db=bool(body.get("retire_popper_db", True)),
+                        merge_stats=bool(body.get("merge_stats", True)),
+                    )
+                    self._send_json(res)
+                    return
+                if path == "/api/retire-restore":
+                    res = state.restore_retired(
+                        str(body.get("batch") or ""),
+                        str(body.get("stem") or ""),
+                    )
+                    self._send_json(res)
+                    return
                 if path == "/api/export":
                     stems = body.get("stems")
                     res = state.export_reports(stems=stems if isinstance(stems, list) else None)
@@ -3524,6 +4312,74 @@ def run_ui_self_test() -> int:
             "<DirectB2SData></DirectB2SData>", encoding="utf-8"
         )
         (roms_dir / "mm_109c.zip").write_bytes(b"PK\x05\x06" + b"\x00" * 18)
+
+        # Synthetic PinUP Popper DB for testing Popper 10.9 import + retire + restore endpoints
+        popper_dir = root / "PinUPSystem"
+        pop_media = popper_dir / "POPMedia" / "Visual Pinball X"
+        pop_media.mkdir(parents=True)
+        popper_db = popper_dir / "PUPDatabase.db"
+        pconn = sqlite3.connect(str(popper_db))
+        try:
+            pconn.executescript(
+                """
+                CREATE TABLE Emulators (
+                    EMUID INTEGER PRIMARY KEY AUTOINCREMENT,
+                    EmuName TEXT, Description TEXT, EmuDisplay TEXT,
+                    DirGames TEXT, DirMedia TEXT, DirMediaShare TEXT,
+                    DirGamesShare TEXT, DirRoms TEXT, DirRomsShare TEXT,
+                    EmuLaunchDir TEXT, GamesExt TEXT, ImageExt TEXT, VideoExt TEXT,
+                    Visible INTEGER, LaunchScript TEXT, PostScript TEXT,
+                    KeepDisplays TEXT, EscapeKeyCode INTEGER, EmuVolume INTEGER,
+                    CanPause INTEGER, AutoScanStartup INTEGER, SafeLaunch INTEGER,
+                    SafeReturn INTEGER, IgnoreFileScan TEXT
+                );
+                CREATE TABLE Games (
+                    GameID INTEGER PRIMARY KEY AUTOINCREMENT,
+                    EMUID INTEGER, GameName TEXT, GameFileName TEXT, GameDisplay TEXT,
+                    GameType TEXT, GameTheme TEXT, GameYear INTEGER, Manufact TEXT,
+                    NumPlayers INTEGER, Author TEXT, GAMEVER TEXT, IPDBNum TEXT,
+                    DesignedBy TEXT, CUSTOM2 TEXT, TAGS TEXT,
+                    ROM TEXT, VISIBLE INTEGER, ALTEXE TEXT, DateAdded TEXT, DateUpdated TEXT
+                );
+                CREATE TABLE GamesStats (
+                    UniqueID INTEGER PRIMARY KEY AUTOINCREMENT,
+                    GameID INTEGER, LastPlayed TEXT, NumberPlays INTEGER,
+                    TimePlayedSecs INTEGER, HighScores TEXT
+                );
+                CREATE TABLE PlayLists (
+                    PlayListID INTEGER PRIMARY KEY AUTOINCREMENT,
+                    PlayName TEXT, PlayDisplay TEXT, Visible INTEGER,
+                    DisplayOrder INTEGER, PlayListParent INTEGER,
+                    PlayListType INTEGER, PlayListSQL TEXT, UseDefaults INTEGER,
+                    UglyList INTEGER, HideSysLists INTEGER
+                );
+                CREATE TABLE PlayListDetails (
+                    UniqueID INTEGER PRIMARY KEY AUTOINCREMENT,
+                    PlayListID INTEGER, GameID INTEGER, Visible INTEGER,
+                    DisplayOrder INTEGER, LastPlayed TEXT, NumPlayed INTEGER, isFav INTEGER
+                );
+                """
+            )
+            pconn.execute(
+                "INSERT INTO Emulators (EMUID, EmuName, DirGames, DirMedia, EmuLaunchDir, GamesExt, Visible) "
+                "VALUES (1, 'Visual Pinball X', ?, ?, ?, 'vpx', 1)",
+                (str(tables_dir), str(pop_media), str(vpx_dir)),
+            )
+            pconn.execute(
+                "INSERT INTO Games (GameID, EMUID, GameName, GameFileName, GameDisplay, ROM, VISIBLE) "
+                "VALUES (100, 1, 'AFM', 'Attack from Mars (Bally 1995).vpx', 'Attack from Mars', 'afm_113b', 1)"
+            )
+            pconn.execute(
+                "INSERT INTO Games (GameID, EMUID, GameName, GameFileName, GameDisplay, ROM, VISIBLE) "
+                "VALUES (101, 1, 'MM', 'Medieval Madness (Williams 1997).vpx', 'Medieval Madness', 'mm_109c', 1)"
+            )
+            pconn.execute(
+                "INSERT INTO GamesStats (GameID, LastPlayed, NumberPlays, TimePlayedSecs) "
+                "VALUES (100, '2026-01-12 20:00:00', 4, 900)"
+            )
+            pconn.commit()
+        finally:
+            pconn.close()
 
         # Seed a pre-existing report from a prior session to verify timestamp archiving (never clobbered)
         dest_dir.parent.mkdir(parents=True, exist_ok=True)
@@ -3702,6 +4558,44 @@ def run_ui_self_test() -> int:
             assert Path(fix_res["backup_path"]).is_file(), fix_res
             fixed_txt = test_vpx_ini.read_text(encoding="utf-8")
             assert "Priority.Nixie = 30" in fixed_txt and "ScoreViewFullScreen = 0" in fixed_txt
+
+            # 8e. Multi-day transition API: Popper 10.9 import -> Verified status -> Retire -> Restore
+            pop_prev = post_json("/api/popper-add-109", {"dry_run": True, "copy_playlists": True})
+            assert pop_prev["will_create_emulator"] is True and pop_prev["to_add_count"] == 2, pop_prev
+            pop_exec = post_json("/api/popper-add-109", {"dry_run": False, "copy_playlists": True})
+            assert pop_exec["added_count"] == 2 and Path(pop_exec["backup_path"]).is_file(), pop_exec
+            assert all(t["in_popper_109"] is True for t in pop_exec["tables"]), pop_exec["tables"]
+
+            st_res = post_json(
+                "/api/table-status",
+                {
+                    "stem": "Attack from Mars (Bally 1995)",
+                    "status": "verified",
+                    "note": "Tested on cab",
+                },
+            )
+            assert st_res["scan_summary"]["transition"]["verified_count"] == 1, st_res
+
+            ret_prev = post_json("/api/retire-plan", {"retire_popper_db": True, "merge_stats": True})
+            assert len(ret_prev["eligible"]) == 1 and ret_prev["eligible"][0]["stem"] == "Attack from Mars (Bally 1995)", ret_prev
+
+            ret_exec = post_json("/api/retire-execute", {"retire_popper_db": True, "merge_stats": True})
+            assert ret_exec["retired_count"] == 1 and ret_exec["popper_removed_count"] == 1, ret_exec
+            assert not (tables_dir / "Attack from Mars (Bally 1995).vpx").exists()
+            assert len(ret_exec["tables"]) == 1  # only Medieval Madness left in 10.8
+
+            with urllib.request.urlopen(base + "/api/retired") as r:
+                retired_list = json.loads(r.read().decode("utf-8"))
+            assert len(retired_list["batches"]) == 1, retired_list
+            batch_name = retired_list["batches"][0]["batch"]
+
+            rest_res = post_json(
+                "/api/retire-restore",
+                {"batch": batch_name, "stem": "Attack from Mars (Bally 1995)"},
+            )
+            assert rest_res["restored"]["restored_files"] >= 2, rest_res
+            assert (tables_dir / "Attack from Mars (Bally 1995).vpx").is_file()
+            assert rest_res["batches"] == []
         finally:
             httpd.shutdown()
             httpd.server_close()

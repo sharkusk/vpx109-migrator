@@ -97,7 +97,7 @@ except ImportError:  # pure-Python CompoundFileReader handles .vpx and VPReg.stg
     olefile = None  # type: ignore[assignment]
 
 
-__version__ = "1.0.7"
+__version__ = "1.0.8-rc1"
 
 # Built-in Windows paths. A Popper emulator path that exists on disk is
 # preferred, and an explicit flag wins over both. Child folders follow
@@ -1891,10 +1891,15 @@ def load_popper_emulator(database: Path | None) -> EmulatorPaths | None:
     )
 
 
-def load_popper_games(database: Path | None) -> dict[str, PopperRecord]:
+def load_popper_games(
+    database: Path | None, *, prefer_109: bool = False
+) -> dict[str, PopperRecord]:
     """Map a table filename to the Popper row for that Visual Pinball game.
 
     Play stats are summed when a game has more than one ``GamesStats`` row.
+    When ``prefer_109=True`` (used for post-migration media/``.info`` sync),
+    rows from a VPX 10.9 emulator overlay any 10.8 row while preserving the
+    newest ``last_run`` and highest ``start_count``/``run_time``.
     The database is opened read-only.
     """
 
@@ -1909,12 +1914,15 @@ def load_popper_games(database: Path | None) -> dict[str, PopperRecord]:
         emu_rows = connection.execute(
             "SELECT EMUID, EmuName FROM Emulators WHERE EmuName LIKE '%Visual Pinball%' ORDER BY EMUID"
         ).fetchall()
-        emu_ids = [row[0] for row in emu_rows if "10.9" not in _text(row[1])]
-        if not emu_ids and emu_rows:
-            emu_ids = [emu_rows[0][0]]
-        if not emu_ids:
+        legacy_ids = [row[0] for row in emu_rows if "10.9" not in _text(row[1])]
+        vpx109_ids = [row[0] for row in emu_rows if "10.9" in _text(row[1])]
+        if prefer_109:
+            emu_groups = [g for g in (legacy_ids, vpx109_ids) if g]
+        else:
+            emu_ids = legacy_ids or ([emu_rows[0][0]] if emu_rows else [])
+            emu_groups = [emu_ids] if emu_ids else []
+        if not emu_groups:
             return {}
-        placeholders = ",".join("?" for _ in emu_ids)
         game_cols = {
             str(r[1]).casefold()
             for r in connection.execute("PRAGMA table_info(Games)").fetchall()
@@ -1923,47 +1931,81 @@ def load_popper_games(database: Path | None) -> dict[str, PopperRecord]:
         col_altexe = "g.ALTEXE" if "altexe" in game_cols else "''"
         col_launchvar = "g.LaunchCustomVar" if "launchcustomvar" in game_cols else "''"
         col_gkeep = "g.GKeepDisplays" if "gkeepdisplays" in game_cols else "''"
-        query = f"""
-            SELECT g.GameFileName, g.GameDisplay, g.ROM, g.GameYear, g.Manufact,
-                   g.Author, g.IPDBNum, g.TAGS, g.DesignedBy, g.CUSTOM2,
-                   g.NumPlayers, g.GameType, g.GameTheme, g.GAMEVER,
-                   MAX(s.LastPlayed), SUM(s.NumberPlays), SUM(s.TimePlayedSecs),
-                   g.GameName, {col_altrun}, {col_altexe}, {col_launchvar}, {col_gkeep}
-            FROM Games g
-            LEFT JOIN GamesStats s ON s.GameID = g.GameID
-            WHERE g.EMUID IN ({placeholders})
-            GROUP BY g.GameID
-        """
-        for row in connection.execute(query, emu_ids):
-            filename = _text(row[0])
-            if not filename:
-                continue
-            designer = _text(row[8]) or _text(row[9])
-            record = PopperRecord(
-                rom=_text(row[2]),
-                game_name=_text(row[17]),
-                display=_text(row[1]),
-                year=_positive_int(row[3]),
-                manufacturer=_text(row[4]),
-                authors=_csv_list(row[5]),
-                ipdb=_text(row[6]),
-                tags=_csv_list(row[7]),
-                designer=designer,
-                players=_positive_int(row[10]),
-                game_type=_text(row[11]),
-                theme=_text(row[12]),
-                version=_text(row[13]),
-                last_run=_popper_time(row[14]),
-                start_count=_positive_int(row[15]),
-                run_time=_positive_int(row[16]),
-                alt_run_mode=_text(row[18]),
-                alt_exe=_text(row[19]),
-                launch_custom_var=_text(row[20]),
-                keep_displays=_text(row[21]),
-            )
-            found[filename.casefold()] = record
-            base_name = Path(filename.replace("\\", "/")).name.casefold()
-            found.setdefault(base_name, record)
+        for group_idx, emu_ids in enumerate(emu_groups):
+            placeholders = ",".join("?" for _ in emu_ids)
+            query = f"""
+                SELECT g.GameFileName, g.GameDisplay, g.ROM, g.GameYear, g.Manufact,
+                       g.Author, g.IPDBNum, g.TAGS, g.DesignedBy, g.CUSTOM2,
+                       g.NumPlayers, g.GameType, g.GameTheme, g.GAMEVER,
+                       MAX(s.LastPlayed), SUM(s.NumberPlays), SUM(s.TimePlayedSecs),
+                       g.GameName, {col_altrun}, {col_altexe}, {col_launchvar}, {col_gkeep}
+                FROM Games g
+                LEFT JOIN GamesStats s ON s.GameID = g.GameID
+                WHERE g.EMUID IN ({placeholders})
+                GROUP BY g.GameID
+            """
+            for row in connection.execute(query, emu_ids):
+                filename = _text(row[0])
+                if not filename:
+                    continue
+                designer = _text(row[8]) or _text(row[9])
+                record = PopperRecord(
+                    rom=_text(row[2]),
+                    game_name=_text(row[17]),
+                    display=_text(row[1]),
+                    year=_positive_int(row[3]),
+                    manufacturer=_text(row[4]),
+                    authors=_csv_list(row[5]),
+                    ipdb=_text(row[6]),
+                    tags=_csv_list(row[7]),
+                    designer=designer,
+                    players=_positive_int(row[10]),
+                    game_type=_text(row[11]),
+                    theme=_text(row[12]),
+                    version=_text(row[13]),
+                    last_run=_popper_time(row[14]),
+                    start_count=_positive_int(row[15]),
+                    run_time=_positive_int(row[16]),
+                    alt_run_mode=_text(row[18]),
+                    alt_exe=_text(row[19]),
+                    launch_custom_var=_text(row[20]),
+                    keep_displays=_text(row[21]),
+                )
+                key_full = filename.casefold()
+                base_name = Path(filename.replace("\\", "/")).name.casefold()
+                if group_idx > 0:
+                    # Overlay 10.9 record onto any legacy 10.8 record, keeping best stats/fallback metadata.
+                    prev = found.get(base_name) or found.get(key_full)
+                    if prev is not None:
+                        record = PopperRecord(
+                            rom=record.rom or prev.rom,
+                            game_name=record.game_name or prev.game_name,
+                            display=record.display or prev.display,
+                            year=record.year if record.year is not None else prev.year,
+                            manufacturer=record.manufacturer or prev.manufacturer,
+                            authors=record.authors or prev.authors,
+                            ipdb=record.ipdb or prev.ipdb,
+                            tags=list(dict.fromkeys([*prev.tags, *record.tags])),
+                            designer=record.designer or prev.designer,
+                            players=record.players if record.players is not None else prev.players,
+                            game_type=record.game_type or prev.game_type,
+                            theme=record.theme or prev.theme,
+                            version=record.version or prev.version,
+                            last_run=max(filter(None, [prev.last_run, record.last_run]), default=None),
+                            start_count=(
+                                max(prev.start_count or 0, record.start_count or 0) or None
+                            ),
+                            run_time=(max(prev.run_time or 0, record.run_time or 0) or None),
+                            alt_run_mode=record.alt_run_mode or prev.alt_run_mode,
+                            alt_exe=record.alt_exe or prev.alt_exe,
+                            launch_custom_var=record.launch_custom_var or prev.launch_custom_var,
+                            keep_displays=record.keep_displays or prev.keep_displays,
+                        )
+                    found[key_full] = record
+                    found[base_name] = record
+                else:
+                    found[key_full] = record
+                    found.setdefault(base_name, record)
     finally:
         connection.close()
     return found
@@ -2008,6 +2050,1330 @@ def build_table_info(record: PopperRecord | None, stem: str, rom: str | None) ->
     if user:
         document["User"] = user
     return json.dumps(document, indent=2, ensure_ascii=False) + "\n"
+
+
+def merge_table_info(
+    existing_text: str | None,
+    record: PopperRecord | None,
+    stem: str,
+    rom: str | None,
+) -> tuple[str, bool]:
+    """Merge Popper metadata and play stats into an existing ``.info`` JSON document.
+
+    Preserves VPX-owned sections (such as ``VPX``) and any user-added keys.
+    Returns ``(merged_json_text, changed)``.
+    """
+
+    fresh_doc = json.loads(build_table_info(record, stem, rom))
+    if not existing_text or not existing_text.strip():
+        return json.dumps(fresh_doc, indent=2, ensure_ascii=False) + "\n", True
+    try:
+        orig_doc = json.loads(existing_text)
+    except (ValueError, TypeError):
+        return json.dumps(fresh_doc, indent=2, ensure_ascii=False) + "\n", True
+    if not isinstance(orig_doc, dict):
+        return json.dumps(fresh_doc, indent=2, ensure_ascii=False) + "\n", True
+
+    merged = json.loads(json.dumps(orig_doc))
+    info_block = merged.get("Info")
+    if not isinstance(info_block, dict):
+        info_block = {}
+        merged["Info"] = info_block
+    for key, val in fresh_doc.get("Info", {}).items():
+        if key == "Title" and info_block.get("Title") and (record is None or not record.display):
+            continue
+        info_block[key] = val
+
+    fresh_user = fresh_doc.get("User")
+    if isinstance(fresh_user, dict) and fresh_user:
+        user_block = merged.get("User")
+        if not isinstance(user_block, dict):
+            user_block = {}
+            merged["User"] = user_block
+        if "LastRun" in fresh_user:
+            prev_lr = user_block.get("LastRun")
+            if not isinstance(prev_lr, str) or fresh_user["LastRun"] > prev_lr:
+                user_block["LastRun"] = fresh_user["LastRun"]
+        for num_key in ("StartCount", "RunTime"):
+            if num_key in fresh_user:
+                prev_v = user_block.get(num_key)
+                prev_num = prev_v if isinstance(prev_v, int) else 0
+                if fresh_user[num_key] > prev_num:
+                    user_block[num_key] = fresh_user[num_key]
+        if "Tags" in fresh_user:
+            prev_tags = user_block.get("Tags")
+            existing_list = [t for t in prev_tags if isinstance(t, str)] if isinstance(prev_tags, list) else []
+            combined: list[str] = list(existing_list)
+            seen_cf = {t.casefold() for t in existing_list}
+            for tag in fresh_user["Tags"]:
+                if isinstance(tag, str) and tag.casefold() not in seen_cf:
+                    combined.append(tag)
+                    seen_cf.add(tag.casefold())
+            user_block["Tags"] = combined
+
+    changed = merged != orig_doc
+    return json.dumps(merged, indent=2, ensure_ascii=False) + "\n", changed
+
+
+# ---------------------------------------------------------------------------
+# PinUP Popper 10.9 Importer, Multi-Day Verification State & Retire-to-Staging
+# ---------------------------------------------------------------------------
+
+POPPER_PROCESS_NAMES = frozenset(
+    {"pinupmenu.exe", "pinupdisplay.exe", "pinupplayer.exe", "popperconfig.exe"}
+)
+DEFAULT_POPPER_109_EMU_NAME = "Visual Pinball X 10.9"
+DEFAULT_RETIRE_STAGING_DIRNAME = "_retired_to_109"
+MIGRATION_STATE_FILENAME = "migration_state.json"
+VPX109_POPPER_LAUNCH_SCRIPT = (
+    'START "" "[STARTDIR]Launch\\VPXSTARTER.exe" 30 10 60 "Visual Pinball Player" 2\r\n'
+    'CD /d "[DIREMU]"\r\n'
+    'START /min "" VPinballX_BGFX64.exe -play "[GAMEFULLNAME]"\r\n'
+)
+VPX109_POPPER_POST_SCRIPT = (
+    'START "" "[STARTDIR]LAUNCH\\PUPCLOSER.EXE" WINTIT "Visual Pinball" 10 1\r\n'
+)
+
+
+def is_popper_running() -> list[str]:
+    """On Windows, return any active PinUP Popper process names (empty when safe to edit DB)."""
+
+    if sys.platform != "win32":
+        return []
+    try:
+        kwargs: dict[str, Any] = {"capture_output": True, "text": True, "timeout": 10}
+        if hasattr(subprocess, "CREATE_NO_WINDOW"):
+            kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
+        res = subprocess.run(["tasklist", "/FO", "CSV", "/NH"], **kwargs)
+    except Exception:
+        return []
+    if res.returncode != 0:
+        return []
+    running: list[str] = []
+    for row in csv.reader(res.stdout.splitlines()):
+        if not row:
+            continue
+        proc = row[0].strip()
+        if proc.casefold() in POPPER_PROCESS_NAMES and proc not in running:
+            running.append(proc)
+    return running
+
+
+def backup_popper_db(db_path: Path) -> Path:
+    """Create a consistent timestamped SQLite backup of ``PUPDatabase.db`` before any write."""
+
+    if not db_path.is_file():
+        raise FileNotFoundError(f"Popper database not found: {db_path}")
+    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    backup_path = db_path.with_name(f"{db_path.name}.bak-{stamp}")
+    counter = 1
+    while backup_path.exists():
+        backup_path = db_path.with_name(f"{db_path.name}.bak-{stamp}-{counter}")
+        counter += 1
+    src = sqlite3.connect(str(db_path))
+    try:
+        dst = sqlite3.connect(str(backup_path))
+        try:
+            src.backup(dst)
+        finally:
+            dst.close()
+    finally:
+        src.close()
+    return backup_path
+
+
+def _quote_cols(cols: Sequence[str]) -> str:
+    return ", ".join(f'"{c}"' for c in cols)
+
+
+def _db_table_columns(conn: sqlite3.Connection, table_name: str) -> list[str]:
+    return [str(r[1]) for r in conn.execute(f"PRAGMA table_info({table_name})").fetchall()]
+
+
+def _db_has_table(conn: sqlite3.Connection, table_name: str) -> bool:
+    row = conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND lower(name)=lower(?)",
+        (table_name,),
+    ).fetchone()
+    return row is not None
+
+
+def _find_vpx_emulators(
+    conn: sqlite3.Connection, dest_tables: Path | None, emu_name: str = DEFAULT_POPPER_109_EMU_NAME
+) -> tuple[tuple[int, str] | None, list[tuple[int, str]]]:
+    """Return ``(emu109, legacy_emus)`` from ``Emulators``."""
+
+    rows = conn.execute(
+        "SELECT EMUID, EmuName, DirGames FROM Emulators ORDER BY EMUID"
+    ).fetchall()
+    dest_norm = _norm_win_path_key(str(dest_tables)) if dest_tables is not None else ""
+    emu_name_cf = emu_name.strip().casefold()
+    emu109: tuple[int, str] | None = None
+    legacy: list[tuple[int, str]] = []
+    for emu_id, name_raw, dir_raw in rows:
+        name = _text(name_raw)
+        name_cf = name.casefold()
+        dir_norm = _norm_win_path_key(_text(dir_raw))
+        is_109 = (
+            name_cf == emu_name_cf
+            or ("10.9" in name_cf and "visual pinball" in name_cf)
+            or (dest_norm and dir_norm == dest_norm)
+        )
+        if is_109 and emu109 is None:
+            emu109 = (int(emu_id), name)
+        elif "visual pinball" in name_cf and "10.9" not in name_cf:
+            legacy.append((int(emu_id), name))
+    return emu109, legacy
+
+
+@dataclass
+class PopperGameStatus:
+    game_id: int
+    emuid: int
+    game_name: str
+    game_filename: str
+    plays: int = 0
+    last_played: str = ""
+    time_secs: int = 0
+
+
+@dataclass
+class PopperTransitionSnapshot:
+    emu109_id: int | None = None
+    emu109_name: str = ""
+    legacy_emu_ids: list[int] = field(default_factory=list)
+    games_109: dict[str, PopperGameStatus] = field(default_factory=dict)
+    games_108: dict[str, PopperGameStatus] = field(default_factory=dict)
+
+
+def load_popper_109_status(
+    database: Path | None,
+    dest_tables: Path | None = None,
+    emu_name: str = DEFAULT_POPPER_109_EMU_NAME,
+) -> PopperTransitionSnapshot:
+    """Read-only snapshot of 10.8 vs 10.9 games and play stats in ``PUPDatabase.db``."""
+
+    snap = PopperTransitionSnapshot()
+    if database is None or not database.is_file():
+        return snap
+    try:
+        conn = sqlite3.connect(database.as_uri() + "?mode=ro", uri=True)
+    except sqlite3.Error:
+        try:
+            conn = sqlite3.connect(str(database))
+        except sqlite3.Error:
+            return snap
+    try:
+        if not _db_has_table(conn, "Emulators") or not _db_has_table(conn, "Games"):
+            return snap
+        emu109, legacy = _find_vpx_emulators(conn, dest_tables, emu_name=emu_name)
+        if emu109 is not None:
+            snap.emu109_id, snap.emu109_name = emu109
+        snap.legacy_emu_ids = [eid for eid, _ in legacy]
+        has_stats = _db_has_table(conn, "GamesStats")
+
+        def _load_for_emus(emu_ids: list[int]) -> dict[str, PopperGameStatus]:
+            if not emu_ids:
+                return {}
+            ph = ",".join("?" for _ in emu_ids)
+            if has_stats:
+                q = (
+                    f"SELECT g.GameID, g.EMUID, g.GameName, g.GameFileName, "
+                    f"COALESCE(SUM(s.NumberPlays), 0), COALESCE(MAX(s.LastPlayed), ''), "
+                    f"COALESCE(SUM(s.TimePlayedSecs), 0) "
+                    f"FROM Games g LEFT JOIN GamesStats s ON s.GameID = g.GameID "
+                    f"WHERE g.EMUID IN ({ph}) GROUP BY g.GameID"
+                )
+            else:
+                q = (
+                    f"SELECT g.GameID, g.EMUID, g.GameName, g.GameFileName, 0, '', 0 "
+                    f"FROM Games g WHERE g.EMUID IN ({ph})"
+                )
+            out: dict[str, PopperGameStatus] = {}
+            for gid, eid, gname, gfile, plays, last_p, secs in conn.execute(q, emu_ids):
+                fn = _text(gfile)
+                if not fn:
+                    continue
+                st = PopperGameStatus(
+                    game_id=int(gid),
+                    emuid=int(eid),
+                    game_name=_text(gname),
+                    game_filename=fn,
+                    plays=int(plays or 0),
+                    last_played=_popper_time(last_p) or _text(last_p),
+                    time_secs=int(secs or 0),
+                )
+                base = Path(fn.replace("\\", "/")).name.casefold()
+                out[base] = st
+                out[Path(fn.replace("\\", "/")).stem.casefold()] = st
+            return out
+
+        if snap.emu109_id is not None:
+            snap.games_109 = _load_for_emus([snap.emu109_id])
+        if snap.legacy_emu_ids:
+            snap.games_108 = _load_for_emus(snap.legacy_emu_ids)
+    except sqlite3.Error:
+        return snap
+    finally:
+        conn.close()
+    return snap
+
+
+@dataclass
+class PopperImportItem:
+    stem: str
+    vpx_name: str
+    rel_filename: str
+    status: str  # "add", "already_in_109", "not_migrated"
+    source_game_id: int | None = None
+    playlist_count: int = 0
+    note: str = ""
+
+
+@dataclass
+class PopperImportPlan:
+    db_path: Path
+    dest_tables: Path
+    emu_name: str
+    emu109_id: int | None
+    will_create_emulator: bool
+    will_create_playlist: bool
+    items: list[PopperImportItem] = field(default_factory=list)
+    backup_path: Path | None = None
+    added_count: int = 0
+    playlists_copied: int = 0
+    warnings: list[str] = field(default_factory=list)
+
+
+def plan_popper_add_109(
+    database: Path,
+    plans: Sequence[TablePlan],
+    dest_tables: Path,
+    *,
+    emu_name: str = DEFAULT_POPPER_109_EMU_NAME,
+    include_planned_unmigrated: bool = False,
+) -> PopperImportPlan:
+    """Preview which migrated tables would be added to the VPX 10.9 Popper emulator."""
+
+    if not database.is_file():
+        raise FileNotFoundError(f"Popper database not found: {database}")
+    conn = sqlite3.connect(database.as_uri() + "?mode=ro", uri=True)
+    try:
+        if not _db_has_table(conn, "Emulators") or not _db_has_table(conn, "Games"):
+            raise ValueError("Database does not contain PinUP Popper Emulators/Games tables.")
+        emu109, legacy = _find_vpx_emulators(conn, dest_tables, emu_name=emu_name)
+        emu109_id = emu109[0] if emu109 is not None else None
+        resolved_name = emu109[1] if emu109 is not None else emu_name
+        legacy_ids = [eid for eid, _ in legacy]
+
+        existing_109_bases: set[str] = set()
+        if emu109_id is not None:
+            for (gfile,) in conn.execute(
+                "SELECT GameFileName FROM Games WHERE EMUID = ?", (emu109_id,)
+            ):
+                fn = _text(gfile)
+                if fn:
+                    existing_109_bases.add(Path(fn.replace("\\", "/")).name.casefold())
+
+        legacy_by_base: dict[str, int] = {}
+        if legacy_ids:
+            ph = ",".join("?" for _ in legacy_ids)
+            for gid, gfile in conn.execute(
+                f"SELECT GameID, GameFileName FROM Games WHERE EMUID IN ({ph}) ORDER BY GameID",
+                legacy_ids,
+            ):
+                fn = _text(gfile)
+                if fn:
+                    legacy_by_base.setdefault(
+                        Path(fn.replace("\\", "/")).name.casefold(), int(gid)
+                    )
+
+        pl_counts: dict[int, int] = {}
+        if _db_has_table(conn, "PlayListDetails") and legacy_by_base:
+            for gid, cnt in conn.execute(
+                "SELECT GameID, COUNT(*) FROM PlayListDetails GROUP BY GameID"
+            ):
+                pl_counts[int(gid)] = int(cnt)
+
+        will_create_playlist = False
+        if _db_has_table(conn, "PlayLists"):
+            if emu109_id is None:
+                will_create_playlist = True
+            else:
+                sql_rows = conn.execute(
+                    "SELECT PlayListSQL FROM PlayLists WHERE PlayListType = 1"
+                ).fetchall()
+                pat = re.compile(rf"\bEMUID\s*=\s*'?{emu109_id}'?\b", re.I)
+                if not any(pat.search(_text(r[0])) for r in sql_rows):
+                    will_create_playlist = True
+
+        items: list[PopperImportItem] = []
+        for plan in plans:
+            vpx_name = plan.vpx.name
+            base_cf = vpx_name.casefold()
+            rel_fn = f"{plan.stem}\\{vpx_name}"
+            migrated_on_disk = (plan.dest_dir / vpx_name).is_file()
+            src_gid = legacy_by_base.get(base_cf)
+            if base_cf in existing_109_bases:
+                items.append(
+                    PopperImportItem(
+                        stem=plan.stem,
+                        vpx_name=vpx_name,
+                        rel_filename=rel_fn,
+                        status="already_in_109",
+                        source_game_id=src_gid,
+                        note="already in Popper 10.9 emulator",
+                    )
+                )
+            elif migrated_on_disk or (include_planned_unmigrated and plan.selected):
+                items.append(
+                    PopperImportItem(
+                        stem=plan.stem,
+                        vpx_name=vpx_name,
+                        rel_filename=rel_fn,
+                        status="add",
+                        source_game_id=src_gid,
+                        playlist_count=pl_counts.get(src_gid, 0) if src_gid is not None else 0,
+                        note=(
+                            "clone metadata from 10.8"
+                            if src_gid is not None
+                            else "new Popper entry (no 10.8 row)"
+                        ),
+                    )
+                )
+            else:
+                items.append(
+                    PopperImportItem(
+                        stem=plan.stem,
+                        vpx_name=vpx_name,
+                        rel_filename=rel_fn,
+                        status="not_migrated",
+                        source_game_id=src_gid,
+                        note="not yet migrated to 10.9 destination",
+                    )
+                )
+    finally:
+        conn.close()
+
+    return PopperImportPlan(
+        db_path=database,
+        dest_tables=dest_tables,
+        emu_name=resolved_name,
+        emu109_id=emu109_id,
+        will_create_emulator=(emu109_id is None),
+        will_create_playlist=will_create_playlist,
+        items=items,
+    )
+
+
+def execute_popper_add_109(
+    database: Path,
+    plans: Sequence[TablePlan],
+    dest_tables: Path,
+    *,
+    emu_name: str = DEFAULT_POPPER_109_EMU_NAME,
+    copy_playlists: bool = True,
+    create_playlist: bool = True,
+    dry_run: bool = False,
+    include_planned_unmigrated: bool = False,
+) -> PopperImportPlan:
+    """Add migrated VPX 10.9 tables to PinUP Popper's ``PUPDatabase.db`` inside a single transaction.
+
+    Refuses to run while PinUP Popper is open, always writes a timestamped backup first,
+    shares the existing 10.8 ``POPMedia`` folder, clones ``Games`` + ``PlayListDetails``,
+    and runs ``PRAGMA integrity_check`` after commit.
+    """
+
+    import_plan = plan_popper_add_109(
+        database,
+        plans,
+        dest_tables,
+        emu_name=emu_name,
+        include_planned_unmigrated=include_planned_unmigrated,
+    )
+    to_add = [it for it in import_plan.items if it.status == "add"]
+    if dry_run or (not to_add and not import_plan.will_create_emulator):
+        return import_plan
+
+    running = is_popper_running()
+    if running:
+        raise RuntimeError(
+            f"Close PinUP Popper before modifying PUPDatabase.db (running: {', '.join(running)})."
+        )
+
+    backup_path = backup_popper_db(database)
+    import_plan.backup_path = backup_path
+
+    plan_by_stem = {p.stem.casefold(): p for p in plans}
+    now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S.000")
+
+    conn = sqlite3.connect(str(database))
+    try:
+        emu_cols = _db_table_columns(conn, "Emulators")
+        emu_col_map = {c.casefold(): c for c in emu_cols}
+        game_cols = _db_table_columns(conn, "Games")
+        game_col_map = {c.casefold(): c for c in game_cols}
+        has_pld = _db_has_table(conn, "PlayListDetails")
+        pld_cols = _db_table_columns(conn, "PlayListDetails") if has_pld else []
+        has_pl = _db_has_table(conn, "PlayLists")
+        pl_cols = _db_table_columns(conn, "PlayLists") if has_pl else []
+
+        with conn:
+            emu109, legacy = _find_vpx_emulators(conn, dest_tables, emu_name=emu_name)
+            legacy_emu_row: dict[str, Any] = {}
+            if legacy:
+                r = conn.execute(
+                    f"SELECT {_quote_cols(emu_cols)} FROM Emulators WHERE EMUID = ?",
+                    (legacy[0][0],),
+                ).fetchone()
+                if r:
+                    legacy_emu_row = dict(zip(emu_cols, r))
+
+            if emu109 is None:
+                # Create the new VPX 10.9 emulator sharing the existing POPMedia folder.
+                emu_vals: dict[str, Any] = {}
+                for col in emu_cols:
+                    cl = col.casefold()
+                    if cl == "emuid":
+                        continue
+                    elif cl in {"emuname", "description", "emudisplay"}:
+                        emu_vals[col] = emu_name
+                    elif cl == "dirgames":
+                        emu_vals[col] = str(dest_tables)
+                    elif cl == "emulaunchdir":
+                        emu_vals[col] = str(dest_tables.parent)
+                    elif cl == "dirroms":
+                        emu_vals[col] = ""
+                    elif cl == "dirmedia":
+                        emu_vals[col] = legacy_emu_row.get(col) or DEFAULT_POPPER_MEDIA
+                    elif cl == "dirmediashare":
+                        emu_vals[col] = legacy_emu_row.get(col)
+                    elif cl in {"dirgamesshare", "dirromsshare"}:
+                        emu_vals[col] = None
+                    elif cl == "gamesext":
+                        emu_vals[col] = "vpx"
+                    elif cl == "imageext":
+                        emu_vals[col] = legacy_emu_row.get(col) or "png"
+                    elif cl == "videoext":
+                        emu_vals[col] = legacy_emu_row.get(col) or "mp4"
+                    elif cl == "visible":
+                        emu_vals[col] = 1
+                    elif cl == "launchscript":
+                        emu_vals[col] = VPX109_POPPER_LAUNCH_SCRIPT
+                    elif cl == "postscript":
+                        emu_vals[col] = VPX109_POPPER_POST_SCRIPT
+                    elif cl == "keepdisplays":
+                        emu_vals[col] = legacy_emu_row.get(col, "")
+                    elif cl == "escapekeycode":
+                        emu_vals[col] = legacy_emu_row.get(col, 27)
+                    elif cl == "emuvolume":
+                        emu_vals[col] = legacy_emu_row.get(col, -1)
+                    elif cl in {"canpause", "autoscanstartup", "safelaunch", "safereturn"}:
+                        emu_vals[col] = 0
+                    elif cl == "ignorefilescan":
+                        emu_vals[col] = legacy_emu_row.get(col)
+                    elif cl in emu_col_map:
+                        emu_vals[col] = None
+                cols_sql = ", ".join(f'"{c}"' for c in emu_vals)
+                ph_sql = ", ".join("?" for _ in emu_vals)
+                cur = conn.execute(
+                    f"INSERT INTO Emulators ({cols_sql}) VALUES ({ph_sql})",
+                    list(emu_vals.values()),
+                )
+                emu109_id = int(cur.lastrowid)
+                import_plan.emu109_id = emu109_id
+            else:
+                emu109_id = emu109[0]
+                import_plan.emu109_id = emu109_id
+
+            added = 0
+            pl_copied = 0
+            for item in to_add:
+                tplan = plan_by_stem.get(item.stem.casefold())
+                gvals: dict[str, Any] = {}
+                if item.source_game_id is not None:
+                    src_row = conn.execute(
+                        f"SELECT {_quote_cols(game_cols)} FROM Games WHERE GameID = ?",
+                        (item.source_game_id,),
+                    ).fetchone()
+                    if src_row:
+                        for col, val in zip(game_cols, src_row):
+                            cl = col.casefold()
+                            if cl == "gameid":
+                                continue
+                            gvals[col] = val
+                if not gvals:
+                    for col in game_cols:
+                        cl = col.casefold()
+                        if cl == "gameid":
+                            continue
+                        if cl in {"gamename", "gamedisplay"}:
+                            gvals[col] = item.stem
+                        elif cl == "visible":
+                            gvals[col] = 1
+                        elif cl == "rom":
+                            gvals[col] = (tplan.rom or "") if tplan else ""
+                        else:
+                            gvals[col] = None
+
+                # Override identity/path/timestamp fields for the 10.9 emulator.
+                for key_cf, val in (
+                    ("emuid", emu109_id),
+                    ("gamefilename", item.rel_filename),
+                    ("dateadded", now_str),
+                    ("dateupdated", now_str),
+                    ("altexe", None),
+                ):
+                    if key_cf in game_col_map:
+                        gvals[game_col_map[key_cf]] = val
+                if "gamename" in game_col_map and not gvals.get(game_col_map["gamename"]):
+                    gvals[game_col_map["gamename"]] = item.stem
+                if "gamedisplay" in game_col_map and not gvals.get(game_col_map["gamedisplay"]):
+                    gvals[game_col_map["gamedisplay"]] = item.stem
+
+                cols_sql = ", ".join(f'"{c}"' for c in gvals)
+                ph_sql = ", ".join("?" for _ in gvals)
+                cur = conn.execute(
+                    f"INSERT INTO Games ({cols_sql}) VALUES ({ph_sql})",
+                    list(gvals.values()),
+                )
+                new_game_id = int(cur.lastrowid)
+                added += 1
+
+                if copy_playlists and has_pld and item.source_game_id is not None:
+                    pl_rows = conn.execute(
+                        f"SELECT {_quote_cols(pld_cols)} FROM PlayListDetails WHERE GameID = ?",
+                        (item.source_game_id,),
+                    ).fetchall()
+                    for pr in pl_rows:
+                        pvals: dict[str, Any] = {}
+                        for col, val in zip(pld_cols, pr):
+                            cl = col.casefold()
+                            if cl == "uniqueid":
+                                continue
+                            if cl == "gameid":
+                                pvals[col] = new_game_id
+                            elif cl == "numplayed":
+                                pvals[col] = 0
+                            elif cl == "lastplayed":
+                                pvals[col] = None
+                            else:
+                                pvals[col] = val
+                        p_cols_sql = ", ".join(f'"{c}"' for c in pvals)
+                        p_ph_sql = ", ".join("?" for _ in pvals)
+                        conn.execute(
+                            f"INSERT INTO PlayListDetails ({p_cols_sql}) VALUES ({p_ph_sql})",
+                            list(pvals.values()),
+                        )
+                        pl_copied += 1
+
+            # Create a dedicated VPX 10.9 SQL playlist if none references this EMUID yet.
+            if create_playlist and has_pl and import_plan.will_create_playlist:
+                pl_col_map = {c.casefold(): c for c in pl_cols}
+                pl_vals: dict[str, Any] = {}
+                for col in pl_cols:
+                    cl = col.casefold()
+                    if cl == "playlistid":
+                        continue
+                    if cl in {"playname", "playdisplay"}:
+                        pl_vals[col] = emu_name
+                    elif cl == "visible":
+                        pl_vals[col] = 1
+                    elif cl == "displayorder":
+                        pl_vals[col] = 1005
+                    elif cl == "playlistparent":
+                        pl_vals[col] = 0
+                    elif cl == "playlisttype":
+                        pl_vals[col] = 1
+                    elif cl == "playlistsql":
+                        pl_vals[col] = (
+                            f"SELECT * FROM Games WHERE EMUID = '{emu109_id}' "
+                            "AND VISIBLE = '1' ORDER BY GameDisplay;"
+                        )
+                    elif cl == "usedefaults":
+                        pl_vals[col] = 1
+                    elif cl in {"uglylist", "hidesyslists"}:
+                        pl_vals[col] = 0
+                    elif cl in pl_col_map:
+                        pl_vals[col] = None
+                pl_cols_sql = ", ".join(f'"{c}"' for c in pl_vals)
+                pl_ph_sql = ", ".join("?" for _ in pl_vals)
+                conn.execute(
+                    f"INSERT INTO PlayLists ({pl_cols_sql}) VALUES ({pl_ph_sql})",
+                    list(pl_vals.values()),
+                )
+
+            import_plan.added_count = added
+            import_plan.playlists_copied = pl_copied
+
+        integrity = conn.execute("PRAGMA integrity_check").fetchone()
+        if not integrity or str(integrity[0]).casefold() != "ok":
+            raise RuntimeError(f"SQLite integrity check failed after write: {integrity}")
+    finally:
+        conn.close()
+    return import_plan
+
+
+def migration_state_path(dest_tables: Path) -> Path:
+    return dest_tables.parent / MIGRATION_STATE_FILENAME
+
+
+def load_migration_state(dest_tables: Path | None) -> dict[str, dict[str, str]]:
+    """Load per-table verification state (``verified``, ``needs_fix``, ``retired``, ``note``)."""
+
+    if dest_tables is None:
+        return {}
+    path = migration_state_path(dest_tables)
+    if not path.is_file():
+        return {}
+    try:
+        raw = json.loads(read_text(path))
+    except (OSError, ValueError):
+        return {}
+    tables = raw.get("tables") if isinstance(raw, dict) else None
+    if not isinstance(tables, dict):
+        return {}
+    out: dict[str, dict[str, str]] = {}
+    for key, entry in tables.items():
+        if not isinstance(entry, dict):
+            continue
+        out[str(key).casefold()] = {
+            "stem": str(entry.get("stem") or key),
+            "status": str(entry.get("status") or ""),
+            "note": str(entry.get("note") or ""),
+            "updated_at": str(entry.get("updated_at") or ""),
+        }
+    return out
+
+
+def save_migration_state(dest_tables: Path, state: dict[str, dict[str, str]]) -> Path:
+    path = migration_state_path(dest_tables)
+    payload = {
+        "version": 1,
+        "updated_at": datetime.now().strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "tables": state,
+    }
+    _atomic_write_bytes(path, (json.dumps(payload, indent=2, ensure_ascii=False) + "\n").encode("utf-8"))
+    return path
+
+
+def set_table_verification_state(
+    dest_tables: Path, stem: str, status: str, note: str = ""
+) -> dict[str, str]:
+    """Persist a single table's testing/verification status in ``migration_state.json``."""
+
+    cleaned = status.strip().casefold()
+    if cleaned not in {"", "verified", "needs_fix", "retired"}:
+        raise ValueError(f"Unsupported verification status: {status!r}")
+    state = load_migration_state(dest_tables)
+    key = stem.casefold()
+    entry = {
+        "stem": stem,
+        "status": cleaned,
+        "note": note.strip(),
+        "updated_at": datetime.now().strftime("%Y-%m-%dT%H:%M:%SZ"),
+    }
+    if not cleaned and not entry["note"]:
+        state.pop(key, None)
+    else:
+        state[key] = entry
+    save_migration_state(dest_tables, state)
+    return entry
+
+
+def detect_local_109_activity(dest_dir: Path, stem: str) -> tuple[int, str]:
+    """Inspect a migrated 10.9 table folder for local play activity (``.info`` stats)."""
+
+    info_path = dest_dir / f"{stem}.info"
+    if not info_path.is_file():
+        return 0, ""
+    try:
+        doc = json.loads(read_text(info_path))
+    except (OSError, ValueError):
+        return 0, ""
+    user = doc.get("User") if isinstance(doc, dict) else None
+    if not isinstance(user, dict):
+        return 0, ""
+    plays = user.get("StartCount")
+    last_run = user.get("LastRun")
+    return (int(plays) if isinstance(plays, int) and plays > 0 else 0), (
+        str(last_run) if isinstance(last_run, str) else ""
+    )
+
+
+def default_retire_staging_root(vpx_root: Path) -> Path:
+    return vpx_root / DEFAULT_RETIRE_STAGING_DIRNAME
+
+
+@dataclass
+class RetireTablePlan:
+    stem: str
+    eligible: bool
+    reason: str = ""
+    retire_paths: list[tuple[Path, str]] = field(default_factory=list)  # (source_path, kind)
+    kept_shared: list[str] = field(default_factory=list)
+    popper_108_game_id: int | None = None
+    popper_109_game_id: int | None = None
+    size_bytes: int = 0
+
+
+@dataclass
+class RetirePlan:
+    staging_root: Path
+    items: list[RetireTablePlan] = field(default_factory=list)
+    batch_dir: Path | None = None
+    db_backup_path: Path | None = None
+    retired_count: int = 0
+    moved_paths_count: int = 0
+    popper_removed_count: int = 0
+    stats_merged_count: int = 0
+
+
+_NEVER_RETIRE_KINDS = frozenset({"media", "nix_bg", "vpreg", "alias"})
+
+
+def plan_retire_tables(
+    stems: Sequence[str],
+    all_plans: Sequence[TablePlan],
+    cabinet: "Cabinet",
+    *,
+    popper_db: Path | None = None,
+    staging_root: Path | None = None,
+    retire_popper_db: bool = True,
+    require_popper_109: bool = True,
+) -> RetirePlan:
+    """Plan safe retirement of verified tables from 10.8 into a reversible staging folder.
+
+    Recomputes shared-asset reference counts against *only* the remaining unretired 10.8
+    tables, never touches ``POPMedia`` or shared ``VPReg.stg``, and verifies every table's
+    10.9 copy exists (and matches size for the ``.vpx``) before allowing retirement.
+    """
+
+    target_set = {s.casefold() for s in stems}
+    resolved_staging = staging_root or default_retire_staging_root(cabinet.vpx_root)
+    snap = load_popper_109_status(popper_db, cabinet.dest) if popper_db else PopperTransitionSnapshot()
+
+    remaining_plans = [p for p in all_plans if p.stem.casefold() not in target_set]
+    still_needed_keys: set[str] = set()
+    for rem in remaining_plans:
+        for tr in rem.transfers:
+            if tr.source is not None and tr.kind not in _NEVER_RETIRE_KINDS:
+                still_needed_keys.add(source_key(tr.source))
+        # Also protect any remaining table's .vpx itself even if scan had warnings.
+        still_needed_keys.add(source_key(rem.vpx))
+
+    plan_by_cf = {p.stem.casefold(): p for p in all_plans}
+    claimed_for_retire: set[str] = set()
+    items: list[RetireTablePlan] = []
+    for raw_stem in stems:
+        plan = plan_by_cf.get(raw_stem.casefold())
+        if plan is None:
+            items.append(RetireTablePlan(stem=raw_stem, eligible=False, reason="table not found in 10.8 scan"))
+            continue
+        dest_vpx = plan.dest_dir / plan.vpx.name
+        if not dest_vpx.is_file():
+            items.append(
+                RetireTablePlan(
+                    stem=plan.stem,
+                    eligible=False,
+                    reason="10.9 table file missing in destination; migrate first",
+                )
+            )
+            continue
+        if plan.vpx.is_file():
+            try:
+                if dest_vpx.stat().st_size != plan.vpx.stat().st_size:
+                    items.append(
+                        RetireTablePlan(
+                            stem=plan.stem,
+                            eligible=False,
+                            reason="10.9 .vpx file size does not match 10.8 source; verify migration first",
+                        )
+                    )
+                    continue
+            except OSError:
+                pass
+        missing_in_109 = [
+            tr.dest.name
+            for tr in plan.transfers
+            if tr.action not in {"UPDATE", "REMOVE"} and not tr.dest.exists()
+        ]
+        if missing_in_109:
+            items.append(
+                RetireTablePlan(
+                    stem=plan.stem,
+                    eligible=False,
+                    reason=f"10.9 folder is missing {len(missing_in_109)} migrated item(s) (e.g. {missing_in_109[0]})",
+                )
+            )
+            continue
+
+        base_cf = plan.vpx.name.casefold()
+        g108 = snap.games_108.get(base_cf) or snap.games_108.get(plan.stem.casefold())
+        g109 = snap.games_109.get(base_cf) or snap.games_109.get(plan.stem.casefold())
+        if retire_popper_db and require_popper_109 and g108 is not None and g109 is None:
+            items.append(
+                RetireTablePlan(
+                    stem=plan.stem,
+                    eligible=False,
+                    reason="no matching 10.9 entry in PUPDatabase.db yet (add to Popper 10.9 first)",
+                    popper_108_game_id=g108.game_id,
+                )
+            )
+            continue
+
+        retire_paths: list[tuple[Path, str]] = []
+        kept_shared: list[str] = []
+        seen_local: set[str] = set()
+        total_bytes = 0
+        for tr in plan.transfers:
+            if tr.source is None or tr.kind in _NEVER_RETIRE_KINDS:
+                continue
+            skey = source_key(tr.source)
+            if skey in seen_local:
+                continue
+            seen_local.add(skey)
+            if not tr.source.exists():
+                continue
+            if skey in still_needed_keys:
+                kept_shared.append(tr.source.name)
+                continue
+            if skey in claimed_for_retire:
+                continue
+            claimed_for_retire.add(skey)
+            retire_paths.append((tr.source, tr.kind))
+            total_bytes += path_size(tr.source)
+
+        items.append(
+            RetireTablePlan(
+                stem=plan.stem,
+                eligible=True,
+                retire_paths=retire_paths,
+                kept_shared=sorted(set(kept_shared), key=str.casefold),
+                popper_108_game_id=g108.game_id if g108 else None,
+                popper_109_game_id=g109.game_id if g109 else None,
+                size_bytes=total_bytes,
+            )
+        )
+    return RetirePlan(staging_root=resolved_staging, items=items)
+
+
+def _stage_rel_path(source: Path, vpx_root: Path, pup_root: Path) -> Path:
+    """Compute a collision-free relative path inside a staging batch folder."""
+
+    for anchor, prefix in (
+        (vpx_root, "VisualPinball"),
+        (pup_root.parent if pup_root.name.casefold() == "pupvideos" else pup_root, "PinUPSystem"),
+    ):
+        try:
+            rel = source.resolve().relative_to(anchor.resolve())
+            return Path(prefix) / rel
+        except (ValueError, OSError):
+            continue
+    return Path("Other") / source.parent.name / source.name
+
+
+def execute_retire_tables(
+    stems: Sequence[str],
+    all_plans: Sequence[TablePlan],
+    cabinet: "Cabinet",
+    *,
+    popper_db: Path | None = None,
+    staging_root: Path | None = None,
+    retire_popper_db: bool = True,
+    merge_stats: bool = True,
+    require_popper_109: bool = True,
+    dry_run: bool = False,
+) -> RetirePlan:
+    """Move verified 10.8 table files + unique resources to staging and remove 10.8 Popper rows."""
+
+    retire_plan = plan_retire_tables(
+        stems,
+        all_plans,
+        cabinet,
+        popper_db=popper_db,
+        staging_root=staging_root,
+        retire_popper_db=retire_popper_db,
+        require_popper_109=require_popper_109,
+    )
+    eligible = [it for it in retire_plan.items if it.eligible]
+    if dry_run or not eligible:
+        return retire_plan
+
+    need_db_write = bool(
+        retire_popper_db
+        and popper_db is not None
+        and popper_db.is_file()
+        and any(it.popper_108_game_id is not None for it in eligible)
+    )
+    if need_db_write:
+        running = is_popper_running()
+        if running:
+            raise RuntimeError(
+                f"Close PinUP Popper before retiring entries from PUPDatabase.db (running: {', '.join(running)})."
+            )
+
+    stamp = datetime.now().strftime("%Y-%m-%d_%H%M%S")
+    batch_dir = retire_plan.staging_root / stamp
+    counter = 1
+    while batch_dir.exists():
+        batch_dir = retire_plan.staging_root / f"{stamp}_{counter}"
+        counter += 1
+    batch_dir.mkdir(parents=True, exist_ok=True)
+    retire_plan.batch_dir = batch_dir
+
+    manifest_moves: list[dict[str, Any]] = []
+    manifest_popper: list[dict[str, Any]] = []
+    moved_count = 0
+
+    # 1. Stage 10.8 files & unique resources first (non-destructive move into batch_dir).
+    for item in eligible:
+        for src, kind in item.retire_paths:
+            if not src.exists():
+                continue
+            rel_stage = _stage_rel_path(src, cabinet.vpx_root, cabinet.pup_root)
+            staged = batch_dir / rel_stage
+            staged.parent.mkdir(parents=True, exist_ok=True)
+            shutil.move(str(src), str(staged))
+            manifest_moves.append(
+                {
+                    "table": item.stem,
+                    "kind": kind,
+                    "orig": str(src),
+                    "staged": rel_stage.as_posix(),
+                }
+            )
+            moved_count += 1
+
+    # 2. Remove 10.8 rows from PUPDatabase.db (with backup, stats merge, and JSON snapshot for Restore).
+    if need_db_write and popper_db is not None:
+        retire_plan.db_backup_path = backup_popper_db(popper_db)
+        conn = sqlite3.connect(str(popper_db))
+        try:
+            game_cols = _db_table_columns(conn, "Games")
+            has_stats = _db_has_table(conn, "GamesStats")
+            stats_cols = _db_table_columns(conn, "GamesStats") if has_stats else []
+            has_pld = _db_has_table(conn, "PlayListDetails")
+            pld_cols = _db_table_columns(conn, "PlayListDetails") if has_pld else []
+            has_extra = _db_has_table(conn, "GamesExtra")
+            extra_cols = _db_table_columns(conn, "GamesExtra") if has_extra else []
+
+            with conn:
+                for item in eligible:
+                    gid108 = item.popper_108_game_id
+                    if gid108 is None:
+                        continue
+                    g_rows = [
+                        dict(zip(game_cols, r))
+                        for r in conn.execute(
+                            f"SELECT {_quote_cols(game_cols)} FROM Games WHERE GameID = ?",
+                            (gid108,),
+                        ).fetchall()
+                    ]
+                    if not g_rows:
+                        continue
+                    s_rows = (
+                        [
+                            dict(zip(stats_cols, r))
+                            for r in conn.execute(
+                                f"SELECT {_quote_cols(stats_cols)} FROM GamesStats WHERE GameID = ?",
+                                (gid108,),
+                            ).fetchall()
+                        ]
+                        if has_stats
+                        else []
+                    )
+                    p_rows = (
+                        [
+                            dict(zip(pld_cols, r))
+                            for r in conn.execute(
+                                f"SELECT {_quote_cols(pld_cols)} FROM PlayListDetails WHERE GameID = ?",
+                                (gid108,),
+                            ).fetchall()
+                        ]
+                        if has_pld
+                        else []
+                    )
+                    e_rows = (
+                        [
+                            dict(zip(extra_cols, r))
+                            for r in conn.execute(
+                                f"SELECT {_quote_cols(extra_cols)} FROM GamesExtra WHERE GameID = ?",
+                                (gid108,),
+                            ).fetchall()
+                        ]
+                        if has_extra
+                        else []
+                    )
+
+                    merged_plays = 0
+                    merged_secs = 0
+                    if merge_stats and has_stats and s_rows and item.popper_109_game_id is not None:
+                        merged_plays = sum(int(r.get("NumberPlays") or 0) for r in s_rows)
+                        merged_secs = sum(int(r.get("TimePlayedSecs") or 0) for r in s_rows)
+                        last_108 = max(
+                            (str(r.get("LastPlayed") or "") for r in s_rows), default=""
+                        )
+                        if merged_plays > 0 or merged_secs > 0:
+                            existing_109_stat = conn.execute(
+                                "SELECT UniqueID, NumberPlays, TimePlayedSecs, LastPlayed "
+                                "FROM GamesStats WHERE GameID = ? ORDER BY UniqueID LIMIT 1",
+                                (item.popper_109_game_id,),
+                            ).fetchone()
+                            if existing_109_stat is not None:
+                                uid, cur_p, cur_s, cur_lp = existing_109_stat
+                                new_lp = max(str(cur_lp or ""), last_108) or None
+                                conn.execute(
+                                    "UPDATE GamesStats SET NumberPlays = ?, TimePlayedSecs = ?, LastPlayed = ? "
+                                    "WHERE UniqueID = ?",
+                                    (
+                                        int(cur_p or 0) + merged_plays,
+                                        int(cur_s or 0) + merged_secs,
+                                        new_lp,
+                                        uid,
+                                    ),
+                                )
+                            else:
+                                conn.execute(
+                                    "INSERT INTO GamesStats (GameID, LastPlayed, NumberPlays, TimePlayedSecs) "
+                                    "VALUES (?, ?, ?, ?)",
+                                    (
+                                        item.popper_109_game_id,
+                                        last_108 or None,
+                                        merged_plays,
+                                        merged_secs,
+                                    ),
+                                )
+                            retire_plan.stats_merged_count += 1
+
+                    if has_pld:
+                        conn.execute("DELETE FROM PlayListDetails WHERE GameID = ?", (gid108,))
+                    if has_stats:
+                        conn.execute("DELETE FROM GamesStats WHERE GameID = ?", (gid108,))
+                    if has_extra:
+                        conn.execute("DELETE FROM GamesExtra WHERE GameID = ?", (gid108,))
+                    conn.execute("DELETE FROM Games WHERE GameID = ?", (gid108,))
+                    retire_plan.popper_removed_count += 1
+                    manifest_popper.append(
+                        {
+                            "table": item.stem,
+                            "games": g_rows,
+                            "stats": s_rows,
+                            "playlists": p_rows,
+                            "extra": e_rows,
+                            "merged_into_109_game_id": item.popper_109_game_id,
+                            "merged_plays": merged_plays,
+                            "merged_secs": merged_secs,
+                        }
+                    )
+
+            integrity = conn.execute("PRAGMA integrity_check").fetchone()
+            if not integrity or str(integrity[0]).casefold() != "ok":
+                raise RuntimeError(f"SQLite integrity check failed after retire: {integrity}")
+        finally:
+            conn.close()
+
+    # 3. Write reversible manifest.json & update migration_state.json
+    manifest = {
+        "version": 1,
+        "created_at": datetime.now().strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "popper_db": str(popper_db) if popper_db else "",
+        "tables": [
+            {
+                "stem": it.stem,
+                "size_bytes": it.size_bytes,
+                "kept_shared": it.kept_shared,
+                "restored": False,
+            }
+            for it in eligible
+        ],
+        "moves": manifest_moves,
+        "popper_rows": manifest_popper,
+    }
+    _atomic_write_bytes(
+        batch_dir / "manifest.json",
+        (json.dumps(manifest, indent=2, ensure_ascii=False) + "\n").encode("utf-8"),
+    )
+
+    state = load_migration_state(cabinet.dest)
+    now_iso = datetime.now().strftime("%Y-%m-%dT%H:%M:%SZ")
+    for it in eligible:
+        prev = state.get(it.stem.casefold(), {})
+        state[it.stem.casefold()] = {
+            "stem": it.stem,
+            "status": "retired",
+            "note": prev.get("note", ""),
+            "updated_at": now_iso,
+        }
+    save_migration_state(cabinet.dest, state)
+
+    retire_plan.retired_count = len(eligible)
+    retire_plan.moved_paths_count = moved_count
+    return retire_plan
+
+
+def list_retired_batches(staging_root: Path | None) -> list[dict[str, Any]]:
+    """List staged retirement batches and their restorable tables."""
+
+    if staging_root is None or not staging_root.is_dir():
+        return []
+    batches: list[dict[str, Any]] = []
+    for child in sorted(staging_root.iterdir(), key=lambda p: p.name, reverse=True):
+        mf = child / "manifest.json"
+        if not child.is_dir() or not mf.is_file():
+            continue
+        try:
+            data = json.loads(read_text(mf))
+        except (OSError, ValueError):
+            continue
+        moves = data.get("moves") or []
+        popper_rows = data.get("popper_rows") or []
+        popper_tables = {str(r.get("table", "")).casefold() for r in popper_rows}
+        tables_out: list[dict[str, Any]] = []
+        for entry in data.get("tables") or []:
+            stem = str(entry.get("stem") or "")
+            if not stem or entry.get("restored"):
+                continue
+            t_moves = [m for m in moves if str(m.get("table", "")).casefold() == stem.casefold()]
+            tables_out.append(
+                {
+                    "stem": stem,
+                    "batch": child.name,
+                    "batch_dir": str(child),
+                    "created_at": str(data.get("created_at") or ""),
+                    "file_count": len(t_moves),
+                    "size_bytes": int(entry.get("size_bytes") or 0),
+                    "size": format_bytes(int(entry.get("size_bytes") or 0)),
+                    "has_popper_row": stem.casefold() in popper_tables,
+                }
+            )
+        if tables_out:
+            batches.append(
+                {
+                    "batch": child.name,
+                    "batch_dir": str(child),
+                    "created_at": str(data.get("created_at") or ""),
+                    "tables": tables_out,
+                }
+            )
+    return batches
+
+
+def restore_retired_table(
+    batch_dir: Path,
+    stem: str,
+    *,
+    popper_db: Path | None = None,
+    dest_tables: Path | None = None,
+) -> dict[str, Any]:
+    """Restore a single table's staged 10.8 files and 10.8 Popper DB rows from a retirement batch."""
+
+    mf = batch_dir / "manifest.json"
+    if not mf.is_file():
+        raise FileNotFoundError(f"Retirement manifest not found: {mf}")
+    data = json.loads(read_text(mf))
+    stem_cf = stem.casefold()
+    t_moves = [m for m in (data.get("moves") or []) if str(m.get("table", "")).casefold() == stem_cf]
+    t_popper = [
+        r for r in (data.get("popper_rows") or []) if str(r.get("table", "")).casefold() == stem_cf
+    ]
+    if not t_moves and not t_popper:
+        raise ValueError(f"Table {stem!r} not found in batch {batch_dir.name}.")
+
+    resolved_db = popper_db or (Path(data["popper_db"]) if data.get("popper_db") else None)
+    if t_popper and resolved_db is not None and resolved_db.is_file():
+        running = is_popper_running()
+        if running:
+            raise RuntimeError(
+                f"Close PinUP Popper before restoring PUPDatabase.db rows (running: {', '.join(running)})."
+            )
+
+    # Check for destination collisions before moving anything back.
+    for m in t_moves:
+        orig = Path(m["orig"])
+        staged = batch_dir / m["staged"]
+        if not staged.exists():
+            raise FileNotFoundError(f"Staged file missing: {staged}")
+        if orig.exists():
+            raise FileExistsError(f"Cannot restore {orig}: path already exists in 10.8.")
+
+    restored_files = 0
+    for m in t_moves:
+        orig = Path(m["orig"])
+        staged = batch_dir / m["staged"]
+        orig.parent.mkdir(parents=True, exist_ok=True)
+        shutil.move(str(staged), str(orig))
+        restored_files += 1
+
+    restored_db_rows = 0
+    db_backup: Path | None = None
+    if t_popper and resolved_db is not None and resolved_db.is_file():
+        db_backup = backup_popper_db(resolved_db)
+        conn = sqlite3.connect(str(resolved_db))
+        try:
+            with conn:
+                for snap_rec in t_popper:
+                    for tbl_name, key in (
+                        ("Games", "games"),
+                        ("GamesStats", "stats"),
+                        ("PlayListDetails", "playlists"),
+                        ("GamesExtra", "extra"),
+                    ):
+                        if not _db_has_table(conn, tbl_name):
+                            continue
+                        valid_cols = set(_db_table_columns(conn, tbl_name))
+                        for row_dict in snap_rec.get(key) or []:
+                            filtered = {k: v for k, v in row_dict.items() if k in valid_cols}
+                            if not filtered:
+                                continue
+                            cols_sql = ", ".join(f'"{c}"' for c in filtered)
+                            ph_sql = ", ".join("?" for _ in filtered)
+                            conn.execute(
+                                f"INSERT OR REPLACE INTO {tbl_name} ({cols_sql}) VALUES ({ph_sql})",
+                                list(filtered.values()),
+                            )
+                            restored_db_rows += 1
+                    # Roll back any stats that were merged into the 10.9 GamesStats row.
+                    gid109 = snap_rec.get("merged_into_109_game_id")
+                    m_plays = int(snap_rec.get("merged_plays") or 0)
+                    m_secs = int(snap_rec.get("merged_secs") or 0)
+                    if gid109 is not None and (m_plays > 0 or m_secs > 0) and _db_has_table(conn, "GamesStats"):
+                        row109 = conn.execute(
+                            "SELECT UniqueID, NumberPlays, TimePlayedSecs FROM GamesStats "
+                            "WHERE GameID = ? ORDER BY UniqueID LIMIT 1",
+                            (gid109,),
+                        ).fetchone()
+                        if row109 is not None:
+                            uid, cur_p, cur_s = row109
+                            conn.execute(
+                                "UPDATE GamesStats SET NumberPlays = ?, TimePlayedSecs = ? WHERE UniqueID = ?",
+                                (max(0, int(cur_p or 0) - m_plays), max(0, int(cur_s or 0) - m_secs), uid),
+                            )
+            integrity = conn.execute("PRAGMA integrity_check").fetchone()
+            if not integrity or str(integrity[0]).casefold() != "ok":
+                raise RuntimeError(f"SQLite integrity check failed after restore: {integrity}")
+        finally:
+            conn.close()
+
+    for entry in data.get("tables") or []:
+        if str(entry.get("stem") or "").casefold() == stem_cf:
+            entry["restored"] = True
+            entry["restored_at"] = datetime.now().strftime("%Y-%m-%dT%H:%M:%SZ")
+    _atomic_write_bytes(mf, (json.dumps(data, indent=2, ensure_ascii=False) + "\n").encode("utf-8"))
+
+    if dest_tables is not None:
+        state = load_migration_state(dest_tables)
+        if stem_cf in state and state[stem_cf].get("status") == "retired":
+            state[stem_cf]["status"] = ""
+            state[stem_cf]["updated_at"] = datetime.now().strftime("%Y-%m-%dT%H:%M:%SZ")
+            save_migration_state(dest_tables, state)
+
+    return {
+        "stem": stem,
+        "restored_files": restored_files,
+        "restored_db_rows": restored_db_rows,
+        "db_backup": str(db_backup) if db_backup else "",
+    }
 
 
 def index_files(directory: Path, cache: DirCache) -> dict[str, Path]:
@@ -6886,7 +8252,26 @@ def _plan_user_files(plan: TablePlan, cabinet: "Cabinet", info: ScriptInfo) -> N
             _add(plan, "COPY", path, plan.dest_dir / "user" / path.name, "user")
 
 
-def _plan_media(plan: TablePlan, cabinet: "Cabinet", popper: PopperRecord | None = None) -> None:
+def _media_needs_update(source: Path, dest: Path) -> bool:
+    """Return True if ``dest`` exists and ``source`` differs in size or is newer (>2s)."""
+
+    if not dest.is_file():
+        return False
+    try:
+        src_st = source.stat()
+        dst_st = dest.stat()
+    except OSError:
+        return False
+    return src_st.st_size != dst_st.st_size or src_st.st_mtime > dst_st.st_mtime + 2.0
+
+
+def _plan_media(
+    plan: TablePlan,
+    cabinet: "Cabinet",
+    popper: PopperRecord | None = None,
+    *,
+    update_existing: bool = False,
+) -> None:
     stem_keys = [plan.stem.casefold()]
     if popper and popper.game_name and popper.game_name.casefold() not in stem_keys:
         stem_keys.append(popper.game_name.casefold())
@@ -6925,7 +8310,11 @@ def _plan_media(plan: TablePlan, cabinet: "Cabinet", popper: PopperRecord | None
                     extra_suffix = matched_stem[len(skey) :]
                     break
             dest_name = f"({label}) {plan.stem}{extra_suffix}{path.suffix}"
-            _add(plan, "COPY", path, plan.dest_dir / "medias" / dest_name, "media")
+            dest_path = plan.dest_dir / "medias" / dest_name
+            if update_existing and _media_needs_update(path, dest_path):
+                _add(plan, "UPDATE", path, dest_path, "media", "updated in Popper")
+            else:
+                _add(plan, "COPY", path, dest_path, "media")
             found_types.add(label)
     for required in ("Backglass", "Playfield", "Wheel"):
         if required not in found_types:
@@ -7244,6 +8633,7 @@ class Cabinet:
     rom_overrides: dict[str, str] = field(default_factory=dict)
     pup_overrides: dict[str, str] = field(default_factory=dict)
     copy_media: bool = True
+    update_media: bool = False
     prefer_vpxtool: bool = False
 
     @classmethod
@@ -7405,6 +8795,7 @@ class Cabinet:
                 else {}
             ),
             copy_media=copy_media,
+            update_media=bool(getattr(args, "update_media", False)),
             prefer_vpxtool=bool(args.vpxtool),
         )
         if not media_only:
@@ -7522,15 +8913,41 @@ def plan_media_only(
     vpx: Path,
     cabinet: Cabinet,
     popper_games: dict[str, PopperRecord],
+    *,
+    update_media: bool | None = None,
 ) -> TablePlan:
-    """Plan only Popper media transfers for an already-migrated table folder."""
+    """Plan Popper media sync and ``.info`` metadata/stats refresh for an already-migrated table."""
 
     plan = TablePlan(stem=vpx.stem, vpx=vpx, dest_dir=dest_dir, rom_source="media-only")
     popper = popper_games.get(vpx.name.casefold()) or popper_games.get(
         f"{dest_dir.name}.vpx".casefold()
     )
     plan.used_popper = popper is not None
-    _plan_media(plan, cabinet, popper)
+    effective_update = cabinet.update_media if update_media is None else update_media
+    _plan_media(plan, cabinet, popper, update_existing=effective_update)
+    if popper is not None:
+        info_dest = dest_dir / f"{plan.stem}.info"
+        rom_val = popper.rom or None
+        if info_dest.is_file():
+            try:
+                existing_text = read_text(info_dest)
+            except OSError:
+                existing_text = None
+            merged_json, changed = merge_table_info(existing_text, popper, plan.stem, rom_val)
+            if changed:
+                plan.transfers.append(
+                    Transfer(
+                        "UPDATE",
+                        None,
+                        info_dest,
+                        "info",
+                        "sync Popper metadata & stats",
+                        payload=merged_json.encode("utf-8"),
+                    )
+                )
+        else:
+            document = build_table_info(popper, plan.stem, rom_val)
+            plan.transfers.append(Transfer("CREATE", None, info_dest, "info", document))
     return plan
 
 
@@ -7612,6 +9029,15 @@ def execute_transfer(transfer: Transfer, dry_run: bool) -> str:
             return "updated"
         if transfer.payload is not None:
             _atomic_write_bytes(transfer.dest, transfer.payload)
+            return "updated"
+        if transfer.source is not None and transfer.source.is_file():
+            tmp = transfer.dest.with_name(f".{transfer.dest.name}.migrate_tmp")
+            try:
+                shutil.copy2(transfer.source, tmp)
+                os.replace(tmp, transfer.dest)
+            except BaseException:
+                tmp.unlink(missing_ok=True)
+                raise
             return "updated"
         return "skipped"
     if transfer.action == "CREATE":
@@ -7747,6 +9173,8 @@ def _transfer_create_size(transfer: Transfer) -> int:
             return len(transfer.payload)
         return len(empty_compound_file())
     if transfer.kind == "info":
+        if transfer.payload is not None:
+            return len(transfer.payload)
         return len(transfer.note.encode("utf-8"))
     if transfer.kind == "alias":
         return len(transfer.note.encode("ascii", errors="replace"))
@@ -8213,7 +9641,10 @@ def write_html_report(
             rel = tr.dest.relative_to(plan.dest_dir).as_posix()
             note = ""
             if tr.kind == "info":
-                note = " (from Popper)" if plan.used_popper else " (generated)"
+                if tr.action == "UPDATE" and tr.note:
+                    note = f" ({tr.note})"
+                else:
+                    note = " (from Popper)" if plan.used_popper else " (generated)"
             elif tr.note and tr.kind != "alias":
                 note = f" ({tr.note})"
             status_tag = f" [{tr.status}]" if tr.status else ""
@@ -8960,7 +10391,8 @@ def build_parser() -> argparse.ArgumentParser:
         help="Also migrate tables named in Popper's IgnoreFileScan list (--include-tests is the old name)",
     )
     parser.add_argument("--no-media", action="store_true", help="Skip copying Popper media into each table's medias/ folder (useful when Popper keeps reading POPMedia)")
-    parser.add_argument("--media-only", action="store_true", help="Sync only Popper media into already-migrated folders under --dest-tables (fast; works even after --move)")
+    parser.add_argument("--media-only", action="store_true", help="Sync Popper media and refresh .info metadata/stats into already-migrated folders under --dest-tables (fast; works even after --move)")
+    parser.add_argument("--update-media", action="store_true", help="When syncing media (e.g. --media-only), replace existing medias/ files if the Popper copy is newer or a different size")
     parser.add_argument("--skip-menu-media", action="store_true", help="Skip Popper's Menu media folder instead of copying per-table Menu videos")
     parser.add_argument("--empty-vpreg", action="store_true", help="Write an empty user/VPReg.stg in every table instead of splitting/copying the shared registry")
     parser.add_argument("--no-split-parents", action="store_true", help="Do not copy split-set parent ROM zips")
@@ -8971,6 +10403,15 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--dmd-origin", default=None, help="Optional DMD monitor origin X,Y (e.g. 6400,0) for --migrate-dmd-positions when running off-cabinet (auto-detected on Windows or from VPX 10.9 VPinballX.ini)")
     parser.add_argument("--vpx109-ini", default=None, help="Optional path to VPX 10.9 global VPinballX.ini (auto-detected from %%APPDATA%%\\VPinballX\\10.9\\VPinballX.ini on Windows)")
     parser.add_argument("--fix-vpx109-ini", action="store_true", help="Apply recommended Tier 1 fixes (ScoreView priorities, Windowed mode, DOFPath, Frontend TableFolders) to VPX 10.9 VPinballX.ini with an automatic timestamped backup")
+    parser.add_argument("--popper-add-109", action="store_true", help="Opt-in: create/update a VPX 10.9 emulator in PUPDatabase.db (sharing existing POPMedia) and import migrated 10.9 tables (Popper must be closed; automatic SQLite backup)")
+    parser.add_argument("--popper-emu-name", default=DEFAULT_POPPER_109_EMU_NAME, help=f"Emulator name to use with --popper-add-109 (default: {DEFAULT_POPPER_109_EMU_NAME!r})")
+    parser.add_argument("--no-popper-playlists", action="store_true", help="With --popper-add-109, skip cloning manual playlist memberships and creating a VPX 10.9 SQL playlist")
+    parser.add_argument("--retire-from-108", action="store_true", help="Safely move verified 10.8 tables (and unshared resources) into a reversible staging folder and remove their 10.8 Popper entries (uses --only or Verified tables in migration_state.json)")
+    parser.add_argument("--retire-staging", default=None, help=f"Staging folder root for --retire-from-108 / --list-retired / --restore-retired (default: <source-vpx>/{DEFAULT_RETIRE_STAGING_DIRNAME})")
+    parser.add_argument("--no-merge-stats", action="store_true", help="With --retire-from-108, do not merge 10.8 play count/time into the 10.9 Popper entry before removing the 10.8 row")
+    parser.add_argument("--no-retire-popper", action="store_true", help="With --retire-from-108, only move 10.8 files to staging and leave PUPDatabase.db untouched")
+    parser.add_argument("--list-retired", action="store_true", help="List tables currently staged in _retired_to_109/ and exit")
+    parser.add_argument("--restore-retired", default=None, metavar="TABLE_OR_BATCH::TABLE", help="Restore a previously retired table (files + Popper 10.8 rows) from staging (pass --execute to apply)")
     parser.add_argument("--self-test", action="store_true", help="Run parser checks and exit")
     return parser
 
@@ -9295,6 +10736,76 @@ def run(args: argparse.Namespace) -> int:
     if media_only and getattr(args, "no_media", False):
         args.no_media = False
     dry_run = not args.execute
+    if getattr(args, "list_retired", False):
+        layout = layout_for(args)
+        staging_root = (
+            Path(args.retire_staging)
+            if getattr(args, "retire_staging", None)
+            else default_retire_staging_root(layout.vpx_root)
+        )
+        batches = list_retired_batches(staging_root)
+        if not batches:
+            print(f"No retired tables found in {staging_root}")
+            return 0
+        print(f"Retired tables in {staging_root}:")
+        for b in batches:
+            print(f"\nBatch {b['batch']} ({b['created_at']}):")
+            for t in b["tables"]:
+                db_tag = " + Popper 10.8 row" if t["has_popper_row"] else ""
+                print(f"  - {t['stem']}  ({t['file_count']} item(s), {t['size']}{db_tag})")
+        return 0
+
+    if getattr(args, "restore_retired", None):
+        layout = layout_for(args)
+        staging_root = (
+            Path(args.retire_staging)
+            if getattr(args, "retire_staging", None)
+            else default_retire_staging_root(layout.vpx_root)
+        )
+        spec = str(args.restore_retired).strip()
+        req_batch: str | None = None
+        req_stem = spec
+        if "::" in spec:
+            req_batch, req_stem = spec.split("::", 1)
+            req_batch = req_batch.strip()
+            req_stem = req_stem.strip()
+        batches = list_retired_batches(staging_root)
+        match_batch: Path | None = None
+        match_table: dict[str, Any] | None = None
+        for b in batches:
+            if req_batch and b["batch"] != req_batch:
+                continue
+            for t in b["tables"]:
+                if t["stem"].casefold() == req_stem.casefold():
+                    match_batch = Path(b["batch_dir"])
+                    match_table = t
+                    break
+            if match_batch is not None:
+                break
+        if match_batch is None or match_table is None:
+            raise SystemExit(f"Retired table {spec!r} not found in {staging_root}")
+        if dry_run:
+            db_tag = " and Popper 10.8 DB row" if match_table["has_popper_row"] else ""
+            print(
+                f"[DRY-RUN] Would restore {match_table['stem']} from batch {match_batch.name} "
+                f"({match_table['file_count']} staged item(s), {match_table['size']}{db_tag})."
+            )
+            print("Pass --execute to apply the restore.")
+            return 0
+        res = restore_retired_table(
+            match_batch,
+            match_table["stem"],
+            popper_db=layout.popper_db,
+            dest_tables=layout.dest,
+        )
+        print(
+            f"Restored {res['stem']}: {res['restored_files']} file(s)/folder(s) moved back, "
+            f"{res['restored_db_rows']} Popper DB row(s) restored."
+        )
+        if res.get("db_backup"):
+            print(f"Popper DB backup: {res['db_backup']}")
+        return 0
+
     if dry_run and not args.dry_run:
         eprint("No --execute flag. Previewing only. Pass --execute to apply the plan.")
     refuse_writes_into_sources(args)
@@ -9323,7 +10834,7 @@ def run(args: argparse.Namespace) -> int:
     layout = layout_for(args)
     database = layout.popper_db
     try:
-        popper_games = load_popper_games(database)
+        popper_games = load_popper_games(database, prefer_109=media_only)
     except sqlite3.Error as exc:
         eprint(f"warning: could not read Popper database ({exc}); continuing without it")
         popper_games = {}
@@ -9389,6 +10900,68 @@ def run(args: argparse.Namespace) -> int:
             f"already migrated in destination: {len(already_migrated)} of {len(plans)} table(s) "
             f"({selected_existing} in current selection will be skipped)"
         )
+    if getattr(args, "retire_from_108", False):
+        if args.only:
+            target_stems = [p.stem for p in plans if p.selected]
+        else:
+            st_map = load_migration_state(cabinet.dest)
+            target_stems = [
+                entry["stem"]
+                for entry in st_map.values()
+                if entry.get("status") == "verified"
+            ]
+        if not target_stems:
+            eprint(
+                "No tables selected to retire. Pass --only \"<TableName>\" or mark tables "
+                "as Verified in the Web UI (saved in migration_state.json) first."
+            )
+            return 0
+        staging_root = (
+            Path(args.retire_staging)
+            if getattr(args, "retire_staging", None)
+            else default_retire_staging_root(cabinet.vpx_root)
+        )
+        retire_res = execute_retire_tables(
+            target_stems,
+            plans,
+            cabinet,
+            popper_db=database,
+            staging_root=staging_root,
+            retire_popper_db=not bool(getattr(args, "no_retire_popper", False)),
+            merge_stats=not bool(getattr(args, "no_merge_stats", False)),
+            dry_run=dry_run,
+        )
+        eligible_items = [it for it in retire_res.items if it.eligible]
+        skipped_items = [it for it in retire_res.items if not it.eligible]
+        prefix = "[DRY-RUN] " if dry_run else ""
+        print(
+            f"\n{prefix}Retire from 10.8 ({len(eligible_items)} eligible, "
+            f"{len(skipped_items)} skipped, staging: {retire_res.staging_root}):"
+        )
+        for it in eligible_items:
+            shared_note = f" | kept shared: {', '.join(it.kept_shared)}" if it.kept_shared else ""
+            db_note = " | remove 10.8 Popper row" if it.popper_108_game_id is not None else ""
+            print(
+                f"  [OK] {it.stem}: {len(it.retire_paths)} item(s) ({format_bytes(it.size_bytes)})"
+                f"{db_note}{shared_note}"
+            )
+        for it in skipped_items:
+            print(f"  [SKIP] {it.stem}: {it.reason}")
+        if not dry_run and retire_res.batch_dir is not None:
+            print(
+                f"\nStaged {retire_res.retired_count} table(s) ({retire_res.moved_paths_count} item(s)) "
+                f"into {retire_res.batch_dir}"
+            )
+            if retire_res.popper_removed_count:
+                print(
+                    f"Removed {retire_res.popper_removed_count} 10.8 Popper row(s) "
+                    f"(merged stats for {retire_res.stats_merged_count}); "
+                    f"backup: {retire_res.db_backup_path}"
+                )
+        elif dry_run:
+            print("\nDry-run only. Pass --execute to move these 10.8 files to staging.")
+        return 0
+
     failed_transfers = 0
     for plan in plans:
         if plan.selected:
@@ -9413,6 +10986,41 @@ def run(args: argparse.Namespace) -> int:
                 if table_failed == 0:
                     already_migrated.add(plan.stem)
                     partial_new_counts.pop(plan.stem, None)
+
+    if getattr(args, "popper_add_109", False):
+        if database is None or not database.is_file():
+            eprint("Popper database not found; cannot run --popper-add-109.")
+        else:
+            target_plans = [p for p in plans if p.selected] if args.only else list(plans)
+            copy_pl = not bool(getattr(args, "no_popper_playlists", False))
+            pop_res = execute_popper_add_109(
+                database,
+                target_plans,
+                cabinet.dest,
+                emu_name=str(getattr(args, "popper_emu_name", DEFAULT_POPPER_109_EMU_NAME)),
+                copy_playlists=copy_pl,
+                create_playlist=copy_pl,
+                dry_run=dry_run,
+                include_planned_unmigrated=dry_run,
+            )
+            to_add_n = sum(1 for it in pop_res.items if it.status == "add")
+            already_n = sum(1 for it in pop_res.items if it.status == "already_in_109")
+            not_mig_n = sum(1 for it in pop_res.items if it.status == "not_migrated")
+            emu_action = "create emulator" if pop_res.will_create_emulator else f"use emulator ID {pop_res.emu109_id}"
+            if dry_run:
+                print(
+                    f"\n[DRY-RUN] Popper 10.9 ({pop_res.emu_name}): would {emu_action}, "
+                    f"add {to_add_n} table(s) ({already_n} already in 10.9, {not_mig_n} not migrated)"
+                    + (", create SQL playlist" if (copy_pl and pop_res.will_create_playlist) else "")
+                )
+            else:
+                print(
+                    f"\nPopper 10.9 ({pop_res.emu_name}, EMUID={pop_res.emu109_id}): "
+                    f"added {pop_res.added_count} table(s), copied {pop_res.playlists_copied} playlist "
+                    f"membership(s) ({already_n} already in 10.9, {not_mig_n} not migrated)."
+                )
+                if pop_res.backup_path is not None:
+                    print(f"Popper DB backup: {pop_res.backup_path}")
 
     if getattr(args, "fix_vpx109_ini", False):
         ini_chk = cabinet.vpx109_ini_check
@@ -11073,6 +12681,249 @@ def run_self_test() -> int:
         _plan_cleanup_empty_pup(p_after)
         mig_after, part_after = detect_existing_migrations([p_after])
         assert "Bad Cats" in mig_after and not part_after, (mig_after, part_after)
+
+        # Transition workflow tests: .info merge, --update-media, Popper 10.9 importer,
+        # verification state, retire-to-staging with shared-ROM protection, and 1-click restore.
+        tr_root = cabinet_path / "transition_test"
+        tr_vpx = tr_root / "Visual Pinball"
+        tr_tables = tr_vpx / "Tables"
+        tr_roms = tr_vpx / "VPinMAME" / "roms"
+        tr_media = tr_root / "PinUPSystem" / "POPMedia" / "Visual Pinball X"
+        tr_dest = tr_root / "VisualPinball109" / "Tables"
+        tr_db = tr_root / "PinUPSystem" / "PUPDatabase.db"
+        for d in (tr_tables, tr_roms, tr_media / "Wheel", tr_dest, tr_db.parent):
+            d.mkdir(parents=True, exist_ok=True)
+
+        # Build a realistic synthetic PUPDatabase.db
+        tconn = sqlite3.connect(str(tr_db))
+        try:
+            tconn.executescript(
+                """
+                CREATE TABLE Emulators (
+                    EMUID INTEGER PRIMARY KEY AUTOINCREMENT,
+                    EmuName TEXT, Description TEXT, EmuDisplay TEXT,
+                    DirGames TEXT, DirMedia TEXT, DirMediaShare TEXT,
+                    DirGamesShare TEXT, DirRoms TEXT, DirRomsShare TEXT,
+                    EmuLaunchDir TEXT, GamesExt TEXT, ImageExt TEXT, VideoExt TEXT,
+                    Visible INTEGER, LaunchScript TEXT, PostScript TEXT,
+                    KeepDisplays TEXT, EscapeKeyCode INTEGER, EmuVolume INTEGER,
+                    CanPause INTEGER, AutoScanStartup INTEGER, SafeLaunch INTEGER,
+                    SafeReturn INTEGER, IgnoreFileScan TEXT
+                );
+                CREATE TABLE Games (
+                    GameID INTEGER PRIMARY KEY AUTOINCREMENT,
+                    EMUID INTEGER, GameName TEXT, GameFileName TEXT, GameDisplay TEXT,
+                    GameType TEXT, GameTheme TEXT, GameYear INTEGER, Manufact TEXT,
+                    NumPlayers INTEGER, Author TEXT, GAMEVER TEXT, IPDBNum TEXT,
+                    DesignedBy TEXT, CUSTOM2 TEXT,
+                    TAGS TEXT, ROM TEXT, VISIBLE INTEGER, ALTEXE TEXT,
+                    DateAdded TEXT, DateUpdated TEXT, GKeepDisplays TEXT
+                );
+                CREATE TABLE GamesStats (
+                    UniqueID INTEGER PRIMARY KEY AUTOINCREMENT,
+                    GameID INTEGER, LastPlayed TEXT, NumberPlays INTEGER,
+                    TimePlayedSecs INTEGER, HighScores TEXT
+                );
+                CREATE TABLE PlayLists (
+                    PlayListID INTEGER PRIMARY KEY AUTOINCREMENT,
+                    PlayName TEXT, PlayDisplay TEXT, Visible INTEGER,
+                    DisplayOrder INTEGER, PlayListParent INTEGER,
+                    PlayListType INTEGER, PlayListSQL TEXT, UseDefaults INTEGER,
+                    UglyList INTEGER, HideSysLists INTEGER
+                );
+                CREATE TABLE PlayListDetails (
+                    UniqueID INTEGER PRIMARY KEY AUTOINCREMENT,
+                    PlayListID INTEGER, GameID INTEGER, Visible INTEGER,
+                    DisplayOrder INTEGER, LastPlayed TEXT, NumPlayed INTEGER, isFav INTEGER
+                );
+                """
+            )
+            tconn.execute(
+                "INSERT INTO Emulators (EMUID, EmuName, DirGames, DirMedia, EmuLaunchDir, GamesExt, Visible, KeepDisplays) "
+                "VALUES (1, 'Visual Pinball X', ?, ?, ?, 'vpx', 1, '5')",
+                (str(tr_tables), str(tr_media), str(tr_vpx)),
+            )
+            tconn.execute(
+                "INSERT INTO Games (GameID, EMUID, GameName, GameFileName, GameDisplay, GameYear, Manufact, TAGS, ROM, VISIBLE, ALTEXE) "
+                "VALUES (10, 1, 'Alpha', 'Alpha.vpx', 'Alpha Table', 1995, 'Bally', 'WPC', 'shared_rom', 1, 'VPinballX_GL.exe')"
+            )
+            tconn.execute(
+                "INSERT INTO Games (GameID, EMUID, GameName, GameFileName, GameDisplay, GameYear, Manufact, TAGS, ROM, VISIBLE, ALTEXE) "
+                "VALUES (11, 1, 'Beta', 'Beta.vpx', 'Beta Table', 1996, 'Williams', 'WPC', 'shared_rom', 1, NULL)"
+            )
+            tconn.execute(
+                "INSERT INTO GamesStats (GameID, LastPlayed, NumberPlays, TimePlayedSecs) "
+                "VALUES (10, '2026-01-10 12:00:00', 7, 1400)"
+            )
+            tconn.execute(
+                "INSERT INTO PlayLists (PlayListID, PlayName, PlayDisplay, Visible, PlayListType) "
+                "VALUES (2, 'Favorites', 'Favorites', 1, 0)"
+            )
+            tconn.execute(
+                "INSERT INTO PlayListDetails (PlayListID, GameID, Visible, DisplayOrder, isFav) "
+                "VALUES (2, 10, 1, 1, 1)"
+            )
+            tconn.commit()
+        finally:
+            tconn.close()
+
+        # 1. merge_table_info preserves VPX-owned sections and merges Popper updates
+        orig_info = json.dumps(
+            {
+                "Info": {"Title": "Old Title", "Year": 1995},
+                "User": {"StartCount": 2, "Tags": ["CustomTag"]},
+                "VPX": {"TableHash": "abc123"},
+            },
+            indent=2,
+        )
+        pop_recs = load_popper_games(tr_db)
+        merged_txt, changed = merge_table_info(orig_info, pop_recs["alpha.vpx"], "Alpha", "shared_rom")
+        assert changed is True
+        merged_doc = json.loads(merged_txt)
+        assert merged_doc["VPX"] == {"TableHash": "abc123"}
+        assert merged_doc["Info"]["Title"] == "Alpha Table"
+        assert merged_doc["User"]["StartCount"] == 7
+        assert set(merged_doc["User"]["Tags"]) == {"CustomTag", "WPC"}
+        _again_txt, changed2 = merge_table_info(merged_txt, pop_recs["alpha.vpx"], "Alpha", "shared_rom")
+        assert changed2 is False
+
+        # Create 2 legacy 10.8 tables sharing one ROM + POPMedia wheel
+        vpx_a_bytes = build_compound_file({"GameStg": {"GameData": b'Const cGameName = "shared_rom"\n'}})
+        vpx_b_bytes = build_compound_file({"GameStg": {"GameData": b'Const cGameName = "shared_rom"\n'}})
+        (tr_tables / "Alpha.vpx").write_bytes(vpx_a_bytes)
+        (tr_tables / "Alpha.directb2s").write_text("<DirectB2SData/>", encoding="utf-8")
+        (tr_tables / "Beta.vpx").write_bytes(vpx_b_bytes)
+        (tr_tables / "Beta.directb2s").write_text("<DirectB2SData/>", encoding="utf-8")
+        (tr_roms / "shared_rom.zip").write_bytes(b"PK\x05\x06" + b"\x00" * 18)
+        (tr_media / "Wheel" / "Alpha.png").write_bytes(b"old-png")
+
+        tr_args = build_parser().parse_args(
+            [
+                "--no-config",
+                "--source-vpx", str(tr_vpx),
+                "--source-tables", str(tr_tables),
+                "--source-vpinmame", str(tr_vpx / "VPinMAME"),
+                "--source-roms", str(tr_roms),
+                "--source-popper-media", str(tr_media),
+                "--source-popper-db", str(tr_db),
+                "--dest-tables", str(tr_dest),
+            ]
+        )
+        tr_cab = Cabinet.open(tr_args)
+        p_alpha = analyze_table(tr_tables / "Alpha.vpx", tr_cab, pop_recs)
+        p_beta = analyze_table(tr_tables / "Beta.vpx", tr_cab, pop_recs)
+        apply_share_policy([p_alpha, p_beta], move=False, hardlink=False)
+        for tplan in (p_alpha, p_beta):
+            for tr in tplan.transfers:
+                execute_transfer(tr, dry_run=False)
+
+        # 2. --update-media detects updated Wheel PNG & refreshed .info
+        (tr_media / "Wheel" / "Alpha.png").write_bytes(b"new-larger-wheel-png-bytes")
+        (tr_dest / "Alpha" / "Alpha.info").write_text(orig_info, encoding="utf-8")
+        tr_args_upd = build_parser().parse_args(
+            [
+                "--no-config", "--media-only", "--update-media",
+                "--source-vpx", str(tr_vpx),
+                "--source-popper-media", str(tr_media),
+                "--source-popper-db", str(tr_db),
+                "--dest-tables", str(tr_dest),
+            ]
+        )
+        tr_cab_upd = Cabinet.open(tr_args_upd)
+        mplan = plan_media_only(tr_dest / "Alpha", tr_dest / "Alpha" / "Alpha.vpx", tr_cab_upd, pop_recs)
+        upd_actions = {(tr.kind, tr.action) for tr in mplan.transfers}
+        assert ("media", "UPDATE") in upd_actions and ("info", "UPDATE") in upd_actions, upd_actions
+        for tr in mplan.transfers:
+            assert execute_transfer(tr, dry_run=False) == "updated"
+        assert (tr_dest / "Alpha" / "medias" / "(Wheel) Alpha.png").read_bytes() == b"new-larger-wheel-png-bytes"
+        assert json.loads((tr_dest / "Alpha" / "Alpha.info").read_text(encoding="utf-8"))["VPX"] == {"TableHash": "abc123"}
+
+        # 3. Popper 10.9 importer creates emulator sharing POPMedia, clones Games (ALTEXE cleared) + playlists, idempotent
+        pop_dry = execute_popper_add_109(tr_db, [p_alpha, p_beta], tr_dest, dry_run=True)
+        assert pop_dry.will_create_emulator is True and pop_dry.backup_path is None
+        pop_run = execute_popper_add_109(tr_db, [p_alpha, p_beta], tr_dest, dry_run=False)
+        assert pop_run.added_count == 2 and pop_run.playlists_copied == 1
+        assert pop_run.emu109_id is not None and pop_run.backup_path is not None and pop_run.backup_path.is_file()
+        # Verify cloned row details in DB
+        vconn = sqlite3.connect(str(tr_db))
+        try:
+            row_a109 = vconn.execute(
+                "SELECT GameFileName, ALTEXE, GameName FROM Games WHERE EMUID = ? AND GameName = 'Alpha'",
+                (pop_run.emu109_id,),
+            ).fetchone()
+            assert row_a109 == ("Alpha\\Alpha.vpx", None, "Alpha"), row_a109
+            emu_media = vconn.execute(
+                "SELECT DirMedia FROM Emulators WHERE EMUID = ?", (pop_run.emu109_id,)
+            ).fetchone()
+            assert emu_media and emu_media[0] == str(tr_media)
+            # Record 10.9 play stat for Alpha so stats merge & prefer_109 can be tested
+            gid_a109 = vconn.execute(
+                "SELECT GameID FROM Games WHERE EMUID = ? AND GameName = 'Alpha'", (pop_run.emu109_id,)
+            ).fetchone()[0]
+            vconn.execute(
+                "INSERT INTO GamesStats (GameID, LastPlayed, NumberPlays, TimePlayedSecs) "
+                "VALUES (?, '2026-02-01 18:00:00', 2, 300)",
+                (gid_a109,),
+            )
+            vconn.commit()
+        finally:
+            vconn.close()
+        # Idempotent re-run adds 0
+        pop_rerun = execute_popper_add_109(tr_db, [p_alpha, p_beta], tr_dest, dry_run=False)
+        assert pop_rerun.added_count == 0
+        # prefer_109 picks up newer 10.9 last_run while keeping max start_count
+        pop_pref = load_popper_games(tr_db, prefer_109=True)
+        assert pop_pref["alpha.vpx"].start_count == 7
+        assert pop_pref["alpha.vpx"].last_run == "2026-02-01T18:00:00"
+
+        # 4. Verification state persistence
+        set_table_verification_state(tr_dest, "Alpha", "verified", "plays great")
+        loaded_st = load_migration_state(tr_dest)
+        assert loaded_st["alpha"]["status"] == "verified" and loaded_st["alpha"]["note"] == "plays great"
+
+        # 5. Retire Alpha only -> stages Alpha.vpx + Alpha.directb2s, KEEPS shared_rom.zip & POPMedia, merges 10.8 stats into 10.9
+        ret_res = execute_retire_tables(
+            ["Alpha"], [p_alpha, p_beta], tr_cab, popper_db=tr_db, dry_run=False
+        )
+        assert ret_res.retired_count == 1 and ret_res.popper_removed_count == 1 and ret_res.stats_merged_count == 1
+        assert not (tr_tables / "Alpha.vpx").exists()
+        assert (tr_roms / "shared_rom.zip").is_file(), "Shared ROM must stay in 10.8 while Beta still needs it"
+        assert (tr_media / "Wheel" / "Alpha.png").is_file(), "POPMedia must never be deleted on retire"
+        vconn = sqlite3.connect(str(tr_db))
+        try:
+            assert vconn.execute("SELECT COUNT(*) FROM Games WHERE GameID = 10").fetchone()[0] == 0
+            st109 = vconn.execute(
+                "SELECT NumberPlays, TimePlayedSecs FROM GamesStats WHERE GameID = ?", (gid_a109,)
+            ).fetchone()
+            assert st109 == (9, 1700), st109
+        finally:
+            vconn.close()
+
+        # 6. List retired batches & 1-click Restore brings back files, 10.8 DB row, and rolls back merged stats
+        batches = list_retired_batches(default_retire_staging_root(tr_vpx))
+        assert len(batches) == 1 and batches[0]["tables"][0]["stem"] == "Alpha", batches
+        restored = restore_retired_table(
+            Path(batches[0]["batch_dir"]), "Alpha", popper_db=tr_db, dest_tables=tr_dest
+        )
+        assert restored["restored_files"] >= 2 and restored["restored_db_rows"] >= 3, restored
+        assert (tr_tables / "Alpha.vpx").is_file()
+        assert list_retired_batches(default_retire_staging_root(tr_vpx)) == []
+        vconn = sqlite3.connect(str(tr_db))
+        try:
+            assert vconn.execute("SELECT COUNT(*) FROM Games WHERE GameID = 10").fetchone()[0] == 1
+            st109_after = vconn.execute(
+                "SELECT NumberPlays, TimePlayedSecs FROM GamesStats WHERE GameID = ?", (gid_a109,)
+            ).fetchone()
+            assert st109_after == (2, 300), st109_after
+        finally:
+            vconn.close()
+
+        # 7. Retiring BOTH Alpha and Beta together retires shared_rom.zip too
+        ret_both = execute_retire_tables(
+            ["Alpha", "Beta"], [p_alpha, p_beta], tr_cab, popper_db=tr_db, dry_run=False
+        )
+        assert ret_both.retired_count == 2
+        assert not (tr_roms / "shared_rom.zip").exists(), "Shared ROM should retire once no 10.8 table remains"
     print("self-test passed")
     return 0
 
