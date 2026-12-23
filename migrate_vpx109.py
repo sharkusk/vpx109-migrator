@@ -97,7 +97,7 @@ except ImportError:  # pure-Python CompoundFileReader handles .vpx and VPReg.stg
     olefile = None  # type: ignore[assignment]
 
 
-__version__ = "1.0.8-rc2"
+__version__ = "1.0.8-rc3"
 
 # Built-in Windows paths. A Popper emulator path that exists on disk is
 # preferred, and an explicit flag wins over both. Child folders follow
@@ -2120,7 +2120,19 @@ def merge_table_info(
 # ---------------------------------------------------------------------------
 
 POPPER_PROCESS_NAMES = frozenset(
-    {"pinupmenu.exe", "pinupdisplay.exe", "pinupplayer.exe", "popperconfig.exe"}
+    {
+        "pinupmenu.exe",
+        "pinupmenusetup.exe",
+        "pinupdisplay.exe",
+        "pinupdisplayx.exe",
+        "pinupplayer.exe",
+        "popperconfig.exe",
+        "popperdoctor.exe",
+        "popperoperatoredit.exe",
+        "popperautorecord.exe",
+        "popperautoqa.exe",
+        "poprunsql.exe",
+    }
 )
 DEFAULT_POPPER_109_EMU_NAME = "Visual Pinball X 10.9"
 DEFAULT_RETIRE_STAGING_DIRNAME = "_retired_to_109"
@@ -6544,6 +6556,29 @@ RESERVED_TABLE_SUBDIRS = frozenset(
 )
 
 
+_IGNORED_SIDECAR_FILES = frozenset({"thumbs.db", ".ds_store", "desktop.ini"})
+
+
+def _dir_is_music_only(path: Path) -> bool:
+    """True when ``path`` contains at least one file and every non-junk file is in ``AUDIO_EXT``."""
+
+    def _on_error(err: OSError) -> None:
+        raise err
+
+    has_audio = False
+    try:
+        for _root, _dirs, files in os.walk(path, onerror=_on_error):
+            for fn in files:
+                if fn.casefold() in _IGNORED_SIDECAR_FILES:
+                    continue
+                if Path(fn).suffix.casefold() not in AUDIO_EXT:
+                    return False
+                has_audio = True
+    except OSError:
+        return False
+    return has_audio
+
+
 def _dir_has_vpx(path: Path) -> bool:
     """True when ``path`` directly contains a ``.vpx`` (i.e. it is a table folder, not a sidecar)."""
 
@@ -6576,8 +6611,9 @@ def find_sibling_sidecars(
 
     A folder is claimed when it is named after the table (``<stem>``, ``<stem>.UltraDMD``,
     ``<stem>.Flex``, ``<stem>_*``) or when its name appears as a quoted path in the script
-    (e.g. ``"TheATeam"``, ``".\\\\TheATeam.UltraDMD"``). Table folders, install folders and the
-    generic ``UltraDMD``/``FlexDMD`` folders are never claimed.
+    (e.g. ``"TheATeam"``, ``".\\\\TheATeam.UltraDMD"``). Table folders, install folders,
+    music-only folders (handled by the music migrator) and the generic ``UltraDMD``/``FlexDMD``
+    folders are never claimed.
     """
 
     stem_cf = plan.stem.casefold()
@@ -6596,7 +6632,7 @@ def find_sibling_sidecars(
             )
             if not (by_stem or name in quoted):
                 continue
-            if _dir_has_vpx(path):
+            if _dir_has_vpx(path) or _dir_is_music_only(path):
                 continue
             found[source_key(path)] = path
     return found
@@ -6611,15 +6647,43 @@ def find_orphan_sidecar_dirs(plans: Sequence["TablePlan"], cabinet: "Cabinet") -
         for tr in plan.transfers
         if tr.kind in {"dmd", "sidecar"} and tr.source is not None
     }
-    parents = [plan.vpx.parent for plan in plans] + [cabinet.tables]
+    scan_dirs = _sidecar_scan_dirs([plan.vpx.parent for plan in plans] + [cabinet.tables])
+    stop_keys = {source_key(d) for d in scan_dirs}
+    music_claimed_keys: set[str] = set()
+    music_claimed_names: set[str] = set()
+    for plan in plans:
+        music_root = plan.dest_dir / "music"
+        for tr in plan.transfers:
+            if tr.kind != "music":
+                continue
+            if tr.source is not None:
+                cur = tr.source.parent
+                for _ in range(4):
+                    ckey = source_key(cur)
+                    if ckey in stop_keys or cur == cur.parent:
+                        break
+                    music_claimed_keys.add(ckey)
+                    cur = cur.parent
+            try:
+                rel = tr.dest.relative_to(music_root)
+            except ValueError:
+                continue
+            if len(rel.parts) >= 2:
+                music_claimed_names.add(rel.parts[0].casefold())
+
     orphans: dict[str, str] = {}
-    for directory in _sidecar_scan_dirs(parents):
+    for directory in scan_dirs:
         for name, path in cabinet.cache.list(directory).items():
             if not path.is_dir() or name in GENERIC_DMD_NAMES or name in RESERVED_TABLE_SUBDIRS:
                 continue
-            if source_key(path) in claimed or _dir_has_vpx(path):
+            pkey = source_key(path)
+            if pkey in claimed or _dir_has_vpx(path):
                 continue
-            orphans[source_key(path)] = path.name
+            if _dir_is_music_only(path) and (
+                pkey in music_claimed_keys or name in music_claimed_names
+            ):
+                continue
+            orphans[pkey] = path.name
     return sorted(orphans.values(), key=str.casefold)
 
 
@@ -12568,6 +12632,15 @@ def run_self_test() -> int:
         for folder in ("Taxi (Williams 1988).UltraDMD", "Taxi (Williams 1988).Flex", "TheATeam", "Stray Folder", "Music"):
             (sc_tables / folder).mkdir(parents=True)
             (sc_tables / folder / "asset.png").write_bytes(b"png")
+        (sc_tables / "TheATeam" / "sfx.wav").write_bytes(b"wav")
+        (sc_tables / "Jaws").mkdir(parents=True)
+        (sc_tables / "Jaws" / "theme.mp3").write_bytes(b"mp3")
+        (sc_tables / "Jaws" / "Thumbs.db").write_bytes(b"junk")
+        (sc_tables / "StrayMusic").mkdir(parents=True)
+        (sc_tables / "StrayMusic" / "song.mp3").write_bytes(b"mp3")
+        assert _dir_is_music_only(sc_tables / "Jaws")
+        assert _dir_is_music_only(sc_tables / "StrayMusic")
+        assert not _dir_is_music_only(sc_tables / "TheATeam")
         (sc_tables / "Taxi (Williams 1988).vpx").write_bytes(b"vpx")
         sc_cab = Cabinet(
             vpx_root=cabinet_path, vpinmame=cabinet_path, tables=sc_tables, music=cabinet_path,
@@ -12582,12 +12655,19 @@ def run_self_test() -> int:
             stem="Taxi (Williams 1988)", vpx=sc_tables / "Taxi (Williams 1988).vpx",
             dest_dir=cabinet_path / "sc_dest" / "Taxi (Williams 1988)",
         )
-        sc_info = ScriptInfo(quoted=[".\\\\TheATeam", "asset.png"])
+        sc_info = ScriptInfo(quoted=[".\\\\TheATeam", "Jaws", "asset.png"])
+        assert {p.name for p in find_sibling_sidecars(sc_plan, sc_cab, sc_info).values()} == {
+            "Taxi (Williams 1988).UltraDMD",
+            "Taxi (Williams 1988).Flex",
+            "TheATeam",
+        }
         _plan_dmd(sc_plan, sc_cab, sc_info, "")
         sc_names = {tr.dest.name for tr in sc_plan.transfers if tr.kind in {"dmd", "sidecar"}}
         assert sc_names == {"Taxi (Williams 1988).UltraDMD", "Taxi (Williams 1988).Flex", "TheATeam"}, sc_names
+        assert find_orphan_sidecar_dirs([sc_plan], sc_cab) == ["Jaws", "Stray Folder", "StrayMusic"]
+        assert _plan_music(sc_plan, sc_cab, "Jaws/theme.mp3")
         sc_orphans = find_orphan_sidecar_dirs([sc_plan], sc_cab)
-        assert sc_orphans == ["Stray Folder"], sc_orphans
+        assert sc_orphans == ["Stray Folder", "StrayMusic"], sc_orphans
         assert "Stray Folder" in (format_orphan_sidecars_html(sc_orphans) or "")
         apply_share_policy([sc_plan], True)
         assert all(
