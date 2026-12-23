@@ -1044,8 +1044,46 @@ class MigratorAppState:
             "transition": self._transition_payload(),
         }
 
+    def _resume_hint(self) -> dict[str, Any] | None:
+        if self.last_plans:
+            return None
+        dest_raw = (self.paths.get("dest_tables") or "").strip()
+        dest = Path(dest_raw) if dest_raw else None
+        db = self._resolved_popper_db()
+        snap = core.load_popper_109_status(db, dest)
+        vstate = core.load_migration_state(dest)
+        batches = core.list_retired_batches(self._retire_staging_root())
+        in_109 = len({g.game_id for g in snap.games_109.values()})
+        verified = sum(1 for v in vstate.values() if v.get("status") == "verified")
+        played = len({g.game_id for g in snap.games_109.values() if g.plays > 0})
+        staged = sum(len(b.get("tables") or []) for b in batches)
+        if not (snap.emu109_id is not None or in_109 or verified or staged):
+            return None
+        return {
+            "emu109_name": snap.emu109_name or core.DEFAULT_POPPER_109_EMU_NAME,
+            "in_popper_109_count": in_109,
+            "verified_count": verified,
+            "played_109_count": played,
+            "retired_count": staged,
+        }
+
+    def refresh_transition(self) -> dict[str, Any]:
+        with self.lock:
+            self._refresh_transition_meta()
+            mode_label = (
+                self.last_size_estimate.mode_label
+                if self.last_size_estimate is not None
+                else str(self.options.get("mode", "copy"))
+            )
+            return {
+                "scan_summary": self._summary_payload(),
+                "tables": self._serialize_all_tables(mode_label),
+            }
+
     def get_state_payload(self, include_tables: bool = True) -> dict[str, Any]:
         with self.lock:
+            if include_tables and self.last_plans and self.job["status"] != "running":
+                self._refresh_transition_meta()
             est = self.last_size_estimate
             mode_label = est.mode_label if est is not None else str(self.options.get("mode", "copy"))
             payload: dict[str, Any] = {
@@ -1057,6 +1095,7 @@ class MigratorAppState:
                 "has_browse": self.has_browse,
                 "job": dict(self.job),
                 "scan_summary": self._summary_payload(),
+                "resume_hint": self._resume_hint(),
             }
             if include_tables:
                 payload["tables"] = self._serialize_all_tables(mode_label)
@@ -2049,7 +2088,7 @@ def render_spa_html(
   th.sortable:hover {{ color:var(--text); }}
   tr.hidden {{ display:none; }}
   tr.row-unchecked {{ opacity:.62; }}
-  tr.row-migrated {{ opacity:.78; background:rgba(63,185,80,.04); }}
+  tr.row-migrated {{ background:rgba(63,185,80,.05); }}
   .chk-col {{ width:34px; text-align:center; }}
   .size-col {{ white-space:nowrap; }}
   .msg-col {{ min-width:190px; }}
@@ -2072,11 +2111,21 @@ def render_spa_html(
   .b-shared {{ background:rgba(227,179,65,.18); color:var(--warn); }}
   .b-empty {{ background:rgba(139,151,168,.15); color:var(--muted); }}
   .b-popper {{ background:rgba(88,166,255,.18); color:#79c0ff; }}
-  .verify-bar {{ display:flex; align-items:center; gap:5px; flex-wrap:wrap; margin-top:5px; }}
-  .verify-btn {{ padding:2px 7px; font-size:11px; border-radius:4px; background:var(--card2); color:var(--muted); border:1px solid var(--border); }}
-  .verify-btn.is-verified {{ background:rgba(63,185,80,.2); color:#7ee787; border-color:rgba(63,185,80,.5); font-weight:600; }}
-  .verify-btn.is-needs-fix {{ background:rgba(227,179,65,.2); color:#ffd66b; border-color:rgba(227,179,65,.5); font-weight:600; }}
-  .verify-note {{ width:170px !important; padding:2px 6px !important; font-size:11px !important; }}
+  .verify-bar {{
+    display:flex; align-items:center; gap:6px; flex-wrap:wrap; margin-top:7px;
+    padding:5px 8px; border-radius:6px; background:rgba(15,19,26,.85); border:1px solid #2b384d;
+  }}
+  .verify-lbl {{ font-size:11px; font-weight:600; color:#9eb0c7; text-transform:uppercase; letter-spacing:.03em; margin-right:2px; }}
+  .verify-btn {{
+    padding:4px 10px; font-size:12px; font-weight:600; border-radius:5px;
+    background:#1f2a3c; color:#e6edf3; border:1px solid #415575; cursor:pointer;
+  }}
+  .verify-btn:hover {{ background:#293850; border-color:var(--accent); }}
+  .verify-btn.is-verified {{ background:#238636; color:#ffffff; border-color:#3fb950; }}
+  .verify-btn.is-verified:hover {{ background:#2ea043; border-color:#56d364; }}
+  .verify-btn.is-needs-fix {{ background:#9e6a03; color:#ffffff; border-color:#e3b341; }}
+  .verify-btn.is-needs-fix:hover {{ background:#bb8009; border-color:#f2cc60; }}
+  .verify-note {{ width:180px !important; padding:4px 7px !important; font-size:12px !important; }}
   .retired-row {{ display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap; padding:6px 8px; border-radius:6px; background:var(--card2); border:1px solid #202938; font-size:12px; }}
   .xfer-list {{ margin:6px 0 0; padding-left:16px; font-size:12px; }}
   .xfer-list li {{ margin:2px 0; }}
@@ -2133,6 +2182,10 @@ def render_spa_html(
 </div>
 
 <div id="banner" class="banner"></div>
+<div id="resume-banner" class="banner banner-info" style="display:none;">
+  <span id="resume-banner-text"></span>
+  <button id="btn-resume-transition" type="button" class="btn-primary btn-sm">Scan &amp; Resume Verify / Retire</button>
+</div>
 
 <section class="panel" id="paths-panel">
   <div class="panel-header">
@@ -2279,12 +2332,14 @@ def render_spa_html(
       <div class="row" style="justify-content:space-between; flex-wrap:wrap; gap:10px; margin-bottom:10px;">
         <div id="transition-summary" class="muted" style="font-size:12px;"></div>
         <div class="row">
+          <button id="btn-transition-refresh" type="button" class="btn-sm" title="Re-read Popper 10.9 play counts and verification state without rescanning">Refresh Status</button>
           <button id="btn-popper-add" type="button" class="btn-primary btn-sm">Add Migrated to Popper 10.9&hellip;</button>
-          <button id="btn-retire-verified" type="button" class="btn-sm">Retire Verified from 10.8&hellip;</button>
+          <button id="btn-verify-played" type="button" class="btn-sm" style="display:none;" title="Mark all migrated tables that have been played in VPX 10.9 as Verified">Mark Played as Verified</button>
+          <button id="btn-retire-verified" type="button" class="btn-sm">Retire Verified from 10.8 (0)&hellip;</button>
         </div>
       </div>
-      <div class="muted" style="font-size:12px; margin-bottom:8px;">
-        Test migrated tables in VPX 10.9 over as many sessions as you like. Mark verified tables <strong>&check; Verified</strong> below (saved to <code>migration_state.json</code> even while Popper is open), then close Popper and click <strong>Retire Verified from 10.8</strong> to safely stage 10.8 files into <code>_retired_to_109/</code> and remove old 10.8 Popper rows (<code>POPMedia</code> and shared 10.8 assets are never deleted).
+      <div id="retire-hint" class="muted" style="font-size:12px; margin-bottom:8px;">
+        Test migrated tables in VPX 10.9 over as many sessions as you like. Click <strong>&#x2610; Mark Verified</strong> in the <strong>10.9 Review</strong> bar under any tested table below (saved to <code>migration_state.json</code> even while Popper is open), then close Popper and click <strong>Retire Verified from 10.8</strong> to safely stage 10.8 files into <code>_retired_to_109/</code> and remove old 10.8 Popper rows (<code>POPMedia</code> and shared 10.8 assets are never deleted).
       </div>
       <div id="retired-wrap" style="display:none; margin-top:10px;">
         <div style="font-size:12px; font-weight:600; margin-bottom:6px;">Staged / Retired from 10.8 (<code id="retired-staging-path"></code>)</div>
@@ -2366,14 +2421,12 @@ def render_spa_html(
   <div class="modal modal-wide">
     <h3>Add Migrated Tables to PinUP Popper (VPX 10.9)</h3>
     <div class="muted" style="font-size:13px;">Creates/updates a VPX 10.9 emulator sharing your existing <code>POPMedia</code> folder, clones table metadata &amp; manual playlists, and backs up <code>PUPDatabase.db</code> first.</div>
-    <div class="grid-2" style="margin-top:10px;">
-      <div class="field">
-        <label><span>Popper 10.9 Emulator Name</span></label>
-        <input id="popper-emu-name" type="text" value="Visual Pinball X 10.9">
-      </div>
-      <div class="field" style="justify-content:flex-end;">
-        <label class="toggle" style="margin-top:16px;"><input id="popper-copy-playlists" type="checkbox" checked><span>Clone manual playlists &amp; create 10.9 SQL playlist</span></label>
-      </div>
+    <div class="field" style="margin-top:10px;">
+      <label><span>Popper 10.9 Emulator Name</span></label>
+      <input id="popper-emu-name" type="text" value="Visual Pinball X 10.9">
+    </div>
+    <div class="row" style="margin-top:10px;">
+      <label class="toggle" title="Copies your 10.9 tables into any custom/manual Popper playlists (like Favorites) that their 10.8 counterparts belonged to, and creates a dedicated auto-updating &quot;Visual Pinball X 10.9&quot; playlist so you can browse only your 10.9 tables while testing."><input id="popper-copy-playlists" type="checkbox" checked><span>Include in existing custom playlists (e.g. Favorites) &amp; create a &ldquo;VPX 10.9&rdquo; playlist</span></label>
     </div>
     <div id="popper-preview-details" class="modal-meta">Loading preview&hellip;</div>
     <div class="modal-actions">
@@ -2979,10 +3032,30 @@ def render_spa_html(
 
     if (checklist !== null) renderChecklist(checklist || []);
     renderVpx109IniCheck(summary && summary.vpx109_ini_check ? summary.vpx109_ini_check : null);
+    renderResumeBanner(null);
     renderTransitionPanel(summary);
     renderSummaryAndPills(summary);
     renderTableRows();
     updateSelectionSummary();
+  }}
+
+  let transitionAutoOpened = false;
+
+  function renderResumeBanner(hint) {{
+    const el = document.getElementById('resume-banner');
+    const txt = document.getElementById('resume-banner-text');
+    if (!el || !txt) return;
+    if (!hint || tables.length > 0) {{
+      el.style.display = 'none';
+      return;
+    }}
+    const bits = [];
+    if (hint.in_popper_109_count > 0) bits.push(`${{hint.in_popper_109_count}} table(s) in ${{esc(hint.emu109_name)}}`);
+    if (hint.played_109_count > 0) bits.push(`${{hint.played_109_count}} played in 10.9`);
+    if (hint.verified_count > 0) bits.push(`${{hint.verified_count}} verified`);
+    if (hint.retired_count > 0) bits.push(`${{hint.retired_count}} staged in _retired_to_109`);
+    txt.innerHTML = `<strong>10.8 &rarr; 10.9 transition in progress:</strong> ${{bits.join(' &middot; ')}}`;
+    el.style.display = 'flex';
   }}
 
   function renderTransitionPanel(summary) {{
@@ -2990,6 +3063,7 @@ def render_spa_html(
     const badge = document.getElementById('transition-badge');
     const sumEl = document.getElementById('transition-summary');
     const btnPop = document.getElementById('btn-popper-add');
+    const btnVerPlayed = document.getElementById('btn-verify-played');
     const btnRet = document.getElementById('btn-retire-verified');
     const retWrap = document.getElementById('retired-wrap');
     const retPathEl = document.getElementById('retired-staging-path');
@@ -2997,12 +3071,18 @@ def render_spa_html(
     if (!box) return;
     const tr = summary && summary.transition ? summary.transition : null;
     const anyMigrated = tables.some(t => t.migrated || t.partial_new > 0);
+    const notInPop109 = tables.filter(t => (t.migrated || t.partial_new > 0) && !t.in_popper_109).length;
+    const playedUnverified = tables.filter(t => t.plays_109 > 0 && t.verify_status !== 'verified');
     const retiredCnt = tr ? Number(tr.retired_count || 0) : 0;
     if (!tr || (!anyMigrated && !tr.has_popper_db && retiredCnt === 0)) {{
       box.style.display = 'none';
       return;
     }}
     box.style.display = 'block';
+    if (!transitionAutoOpened && (anyMigrated || retiredCnt > 0)) {{
+      box.open = true;
+      transitionAutoOpened = true;
+    }}
     const parts = [];
     if (tr.emu109_id != null) {{
       parts.push(`Popper 10.9: <strong>${{esc(tr.emu109_name)}}</strong> (ID ${{tr.emu109_id}}, ${{tr.in_popper_109_count}} table(s))`);
@@ -3033,15 +3113,35 @@ def render_spa_html(
 
     if (btnPop) {{
       btnPop.disabled = !tr.has_popper_db || !anyMigrated;
+      if (tr.has_popper_db && anyMigrated && notInPop109 === 0 && tr.emu109_id != null) {{
+        btnPop.className = 'btn-sm';
+        btnPop.textContent = 'Popper 10.9 Up to Date \u2713';
+      }} else {{
+        btnPop.className = 'btn-primary btn-sm';
+        btnPop.textContent = notInPop109 > 0
+          ? `Add Migrated to Popper 10.9 (${{notInPop109}})\u2026`
+          : 'Add Migrated to Popper 10.9\u2026';
+      }}
       btnPop.title = !tr.has_popper_db
         ? 'Configure PUPDatabase.db in Step 1 first'
         : (!anyMigrated ? 'Migrate at least one table first' : '');
     }}
+    if (btnVerPlayed) {{
+      if (playedUnverified.length > 0) {{
+        btnVerPlayed.style.display = 'inline-block';
+        btnVerPlayed.textContent = `Mark Played as Verified (${{playedUnverified.length}})`;
+      }} else {{
+        btnVerPlayed.style.display = 'none';
+      }}
+    }}
     if (btnRet) {{
-      btnRet.disabled = Boolean(summary && summary.media_only) || Number(tr.verified_count || 0) === 0;
+      const vCnt = Number(tr.verified_count || 0);
+      btnRet.disabled = Boolean(summary && summary.media_only) || vCnt === 0;
+      btnRet.textContent = `Retire Verified from 10.8 (${{vCnt}})\u2026`;
+      btnRet.className = (!btnRet.disabled && vCnt > 0) ? 'btn-ok btn-sm' : 'btn-sm';
       btnRet.title = (summary && summary.media_only)
         ? 'Run a full cabinet scan (not Sync Media Only) to retire 10.8 tables'
-        : (Number(tr.verified_count || 0) === 0 ? 'Mark at least one migrated table Verified below first' : '');
+        : (vCnt === 0 ? 'Click Mark Verified on at least one migrated table below first' : '');
     }}
     const emuInp = document.getElementById('popper-emu-name');
     if (emuInp && tr.emu109_name && !emuInp.dataset.touched) {{
@@ -3198,11 +3298,14 @@ def render_spa_html(
       }}
 
       const showVerify = Boolean(t.migrated || t.partial_new > 0 || t.verify_status);
+      const verLabel = t.verify_status === 'verified' ? '&check; Verified' : '&#x2610; Mark Verified';
+      const fixLabel = t.verify_status === 'needs_fix' ? '&#x26A0; Needs Fix' : 'Flag Needs Fix';
       const verifyHtml = showVerify ? `
         <div class="verify-bar">
-          <button type="button" class="verify-btn ${{t.verify_status === 'verified' ? 'is-verified' : ''}}" data-vstem="${{esc(t.stem)}}" data-vstatus="verified" title="Mark verified in VPX 10.9 (saved in migration_state.json)">&check; Verified</button>
-          <button type="button" class="verify-btn ${{t.verify_status === 'needs_fix' ? 'is-needs-fix' : ''}}" data-vstem="${{esc(t.stem)}}" data-vstatus="needs_fix" title="Flag this table as needing attention in VPX 10.9">&#x26A0; Needs Fix</button>
-          <input type="text" class="verify-note" data-nstem="${{esc(t.stem)}}" value="${{esc(t.verify_note || '')}}" placeholder="Note (e.g. DMD size)...">
+          <span class="verify-lbl">10.9 Review:</span>
+          <button type="button" class="verify-btn ${{t.verify_status === 'verified' ? 'is-verified' : ''}}" data-vstem="${{esc(t.stem)}}" data-vstatus="verified" title="Mark verified in VPX 10.9 so it can be retired from 10.8 (saved in migration_state.json)">${{verLabel}}</button>
+          <button type="button" class="verify-btn ${{t.verify_status === 'needs_fix' ? 'is-needs-fix' : ''}}" data-vstem="${{esc(t.stem)}}" data-vstatus="needs_fix" title="Flag this table as needing adjustments in VPX 10.9">${{fixLabel}}</button>
+          <input type="text" class="verify-note" data-nstem="${{esc(t.stem)}}" value="${{esc(t.verify_note || '')}}" placeholder="Review note...">
         </div>` : '';
 
       const xferItems = t.transfers.map(tr => {{
@@ -3531,6 +3634,7 @@ def render_spa_html(
     if (appState.tables && appState.tables.length) {{
       renderResults(appState.scan_summary, appState.tables, appState.checklist);
     }}
+    renderResumeBanner(appState.resume_hint || null);
     if (appState.job && appState.job.status === 'running') {{
       pollJob();
     }}
@@ -3756,6 +3860,39 @@ def render_spa_html(
   }});
   document.getElementById('btn-fs-select').addEventListener('click', commitFsSelection);
   document.getElementById('btn-execute').addEventListener('click', openConfirmModal);
+  document.getElementById('btn-resume-transition').addEventListener('click', () => triggerScan(false));
+  document.getElementById('btn-transition-refresh').addEventListener('click', async () => {{
+    hideBanner();
+    try {{
+      const res = await api('/api/refresh-transition', {{ method: 'POST', body: '{{}}' }});
+      if (res.scan_summary) appState.scan_summary = res.scan_summary;
+      if (res.tables) renderResults(res.scan_summary, res.tables, null, true);
+      showBanner('Refreshed Popper 10.9 play counts and verification state.', 'ok');
+    }} catch (err) {{
+      showBanner(err.message, 'err');
+    }}
+  }});
+  document.getElementById('btn-verify-played').addEventListener('click', async () => {{
+    hideBanner();
+    const targets = tables.filter(t => t.plays_109 > 0 && t.verify_status !== 'verified');
+    if (!targets.length) return;
+    try {{
+      let lastRes = null;
+      for (const t of targets) {{
+        lastRes = await api('/api/table-status', {{
+          method: 'POST',
+          body: JSON.stringify({{ stem: t.stem, status: 'verified', note: t.verify_note || '' }}),
+        }});
+      }}
+      if (lastRes) {{
+        appState.scan_summary = lastRes.scan_summary;
+        renderResults(lastRes.scan_summary, lastRes.tables, null, true);
+      }}
+      showBanner(`Marked ${{targets.length}} played 10.9 table(s) as Verified.`, 'ok');
+    }} catch (err) {{
+      showBanner(err.message, 'err');
+    }}
+  }});
   document.getElementById('popper-emu-name').addEventListener('input', (ev) => {{ ev.target.dataset.touched = '1'; }});
   document.getElementById('btn-popper-add').addEventListener('click', () => {{
     document.getElementById('popper-modal').classList.add('open');
@@ -4147,6 +4284,9 @@ def make_handler(state: MigratorAppState, shutdown_fn: Any) -> type[BaseHTTPRequ
                         note=str(body.get("note") or ""),
                     )
                     self._send_json(res)
+                    return
+                if path == "/api/refresh-transition":
+                    self._send_json(state.refresh_transition())
                     return
                 if path == "/api/popper-add-109":
                     stems_arg = body.get("stems")
