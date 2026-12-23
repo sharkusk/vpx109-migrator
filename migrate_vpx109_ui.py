@@ -1550,6 +1550,7 @@ class MigratorAppState:
                 "backup_path": str(res.backup_path) if res.backup_path else "",
                 "popper_running": core.is_popper_running(),
                 "sample_add": [it.stem for it in to_add[:25]],
+                "warnings": list(res.warnings),
             }
             if not dry_run:
                 out["scan_summary"] = self._summary_payload()
@@ -3321,12 +3322,16 @@ def render_spa_html(
       const sample = (res.sample_add && res.sample_add.length)
         ? `<div class="muted" style="font-size:12px; margin-top:6px;">Tables to add: ${{res.sample_add.map(s => `<code>${{esc(s)}}</code>`).join(', ')}}${{res.to_add_count > res.sample_add.length ? ` &hellip; (+${{res.to_add_count - res.sample_add.length}} more)` : ''}}</div>`
         : '';
+      const warnsHtml = (res.warnings && res.warnings.length)
+        ? res.warnings.map(w => `<div class="msg msg-info" style="margin-top:8px;"><span class="tag tag-info">NOTE</span><span>${{esc(w)}}</span></div>`).join('')
+        : '';
       det.innerHTML = `
         ${{runningWarn}}
         <div><strong>Emulator:</strong> ${{emuLine}}</div>
         <div><strong>Migrated tables to add:</strong> <strong>${{res.to_add_count}}</strong> (${{res.already_count}} already in Popper 10.9, ${{res.not_migrated_count}} not yet migrated)</div>
         <div><strong>Playlists:</strong> ${{copyPl ? `${{res.playlists_to_copy}} manual playlist membership(s) to clone${{plLine}}` : 'Skipped'}}</div>
         <div class="muted" style="font-size:12px;">A timestamped SQLite backup (<code>PUPDatabase.db.bak-...</code>) is written before any changes.</div>
+        ${{warnsHtml}}
         ${{sample}}
       `;
       btnGo.disabled = (res.to_add_count === 0 && !res.will_create_emulator) || (res.popper_running && res.popper_running.length > 0);

@@ -2407,6 +2407,46 @@ def plan_popper_add_109(
                 if not any(pat.search(_text(r[0])) for r in sql_rows):
                     will_create_playlist = True
 
+        warnings: list[str] = []
+        if emu109_id is None and legacy_ids:
+            emu_cols_cf = {c.casefold(): c for c in _db_table_columns(conn, "Emulators")}
+            ls_col = emu_cols_cf.get("launchscript")
+            ps_col = emu_cols_cf.get("postscript")
+            custom_reasons: list[str] = []
+            if ls_col or ps_col:
+                sel_cols = [c for c in (ls_col, ps_col) if c]
+                row_sc = conn.execute(
+                    f"SELECT {_quote_cols(sel_cols)} FROM Emulators WHERE EMUID = ?",
+                    (legacy_ids[0],),
+                ).fetchone()
+                if row_sc:
+                    combined = "\n".join(_text(v) for v in row_sc)
+                    if re.search(r"^\s*call\s+", combined, re.I | re.M):
+                        custom_reasons.append("custom CALL batch script(s)")
+                    if "[altmode]" in combined.casefold():
+                        custom_reasons.append("[ALTMODE] switching")
+                    if any(tok in combined.casefold() for tok in ("[custom1]", "[custom2]", "[custom3]")):
+                        custom_reasons.append("[CUSTOM1..3] launch vars")
+            game_cols_cf = {c.casefold() for c in _db_table_columns(conn, "Games")}
+            if "altrunmode" in game_cols_cf and legacy_ids:
+                ph = ",".join("?" for _ in legacy_ids)
+                alt_cnt = conn.execute(
+                    f"SELECT COUNT(*) FROM Games WHERE EMUID IN ({ph}) "
+                    "AND AltRunMode IS NOT NULL AND TRIM(AltRunMode) != ''",
+                    legacy_ids,
+                ).fetchone()[0]
+                if alt_cnt and "[ALTMODE] switching" not in custom_reasons:
+                    custom_reasons.append(f"{alt_cnt} table(s) with AltRunMode")
+            if custom_reasons:
+                warnings.append(
+                    "Your 10.8 Popper emulator uses "
+                    + ", ".join(custom_reasons)
+                    + ". Those legacy 10.8 scripts are not copied because VPX 10.9 uses per-table "
+                    "folders and built-in plugins (customize the new 10.9 emulator once in Popper "
+                    "Setup if needed, e.g. -c Plugin.PUP.Enable=0 or -c Plugin.AltSound.Enable=0; "
+                    "future imports will not overwrite your scripts)."
+                )
+
         items: list[PopperImportItem] = []
         for plan in plans:
             vpx_name = plan.vpx.name
@@ -2463,6 +2503,7 @@ def plan_popper_add_109(
         will_create_emulator=(emu109_id is None),
         will_create_playlist=will_create_playlist,
         items=items,
+        warnings=warnings,
     )
 
 
@@ -11021,6 +11062,8 @@ def run(args: argparse.Namespace) -> int:
                 )
                 if pop_res.backup_path is not None:
                     print(f"Popper DB backup: {pop_res.backup_path}")
+            for w in pop_res.warnings:
+                print(f"  Note: {w}")
 
     if getattr(args, "fix_vpx109_ini", False):
         ini_chk = cabinet.vpx109_ini_check
@@ -12739,8 +12782,8 @@ def run_self_test() -> int:
                 """
             )
             tconn.execute(
-                "INSERT INTO Emulators (EMUID, EmuName, DirGames, DirMedia, EmuLaunchDir, GamesExt, Visible, KeepDisplays) "
-                "VALUES (1, 'Visual Pinball X', ?, ?, ?, 'vpx', 1, '5')",
+                "INSERT INTO Emulators (EMUID, EmuName, DirGames, DirMedia, EmuLaunchDir, GamesExt, Visible, KeepDisplays, LaunchScript) "
+                "VALUES (1, 'Visual Pinball X', ?, ?, ?, 'vpx', 1, '5', 'CALL [STARTDIR]Scripts\\vpx_launch.bat \"[ALTMODE]\"')",
                 (str(tr_tables), str(tr_media), str(tr_vpx)),
             )
             tconn.execute(
@@ -12841,6 +12884,7 @@ def run_self_test() -> int:
         # 3. Popper 10.9 importer creates emulator sharing POPMedia, clones Games (ALTEXE cleared) + playlists, idempotent
         pop_dry = execute_popper_add_109(tr_db, [p_alpha, p_beta], tr_dest, dry_run=True)
         assert pop_dry.will_create_emulator is True and pop_dry.backup_path is None
+        assert any("custom CALL" in w and "[ALTMODE]" in w for w in pop_dry.warnings), pop_dry.warnings
         pop_run = execute_popper_add_109(tr_db, [p_alpha, p_beta], tr_dest, dry_run=False)
         assert pop_run.added_count == 2 and pop_run.playlists_copied == 1
         assert pop_run.emu109_id is not None and pop_run.backup_path is not None and pop_run.backup_path.is_file()

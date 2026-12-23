@@ -23,3 +23,16 @@ Or run directly from GitHub without downloading first:
 irm https://raw.githubusercontent.com/sharkusk/vpx109-migrator/main/scripts/reset_rc_scoreview.ps1 -OutFile reset_rc_scoreview.ps1
 powershell -ExecutionPolicy Bypass -File .\reset_rc_scoreview.ps1 -DryRun
 ```
+
+## `vpx109_altmode_launch.bat`
+
+Optional PinUP Popper Launch Script example for VPX 10.9 supporting `[ALTMODE]` (`backglass`, `origsound`, `altsound`) via VPX 10.9 command-line plugin overrides (`-c Plugin.PUP.Enable=0`, `-c Plugin.AltSound.Enable=0`) — no registry edits or `restore_settings.bat` required. Paste into **Popper Setup → Emulators → Visual Pinball X 10.9 → Launch Script**.
+
+## `hiscore_vpx109.bat`
+
+Optional VPX 10.9 per-table-folder HiScore script for PinUP Popper's Close Script (reads `pinmame\nvram\`, `user\VPReg.stg`, `user\*.txt`, and `pinmame\alias.txt` from the table's subfolder using `[GAMEFULLNAME]`, without modifying 10.8's `pinemhi.ini`).
+
+Call from Popper's VPX 10.9 Close Script after `PUPCLOSER.EXE`:
+```bat
+CALL "[STARTDIR]Scripts\hiscore_vpx109.bat" "[?ROM?]" "[GAMENAME]" "[?GameType?]" "[GAMEFULLNAME]"
+```
