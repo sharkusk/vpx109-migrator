@@ -317,12 +317,29 @@ def _default_options() -> dict[str, Any]:
         "empty_vpreg": False,
         "split_parents": True,
         "parked_b2s": "auto",
-        "migrate_dmd_positions": False,
+        "fulldmd_mode": "pup-video",
+        "migrate_dmd_positions": True,
         "force_dmd_ini": False,
         "generate_nix": False,
         "dmd_origin": "",
         "html_report": True,
     }
+
+
+def _merge_options(base: dict[str, Any], incoming: dict[str, Any]) -> dict[str, Any]:
+    opts = dict(base)
+    for opt_key in _default_options():
+        if opt_key in incoming:
+            opts[opt_key] = incoming[opt_key]
+    if "fulldmd_mode" in incoming:
+        opts["fulldmd_mode"] = core.normalize_fulldmd_mode(
+            str(incoming.get("fulldmd_mode") or ""),
+            generate_nix=bool(incoming.get("generate_nix", opts.get("generate_nix", False))),
+        )
+    elif bool(incoming.get("generate_nix", False)):
+        opts["fulldmd_mode"] = "nix"
+    opts["generate_nix"] = opts.get("fulldmd_mode") == "nix"
+    return opts
 
 
 def _describe_paths(paths: dict[str, str], provenance: dict[str, str] | None = None) -> dict[str, dict[str, Any]]:
@@ -789,11 +806,14 @@ class MigratorAppState:
         args.empty_vpreg = bool(options.get("empty_vpreg", False))
         args.no_split_parents = not bool(options.get("split_parents", True))
         args.parked_b2s = str(options.get("parked_b2s", "auto")).strip() or "auto"
-        args.migrate_dmd_positions = bool(options.get("migrate_dmd_positions", False))
-        args.force_dmd_ini = bool(options.get("force_dmd_ini", False)) and (
-            args.migrate_dmd_positions or bool(options.get("generate_nix", False))
+        fulldmd_mode = core.normalize_fulldmd_mode(
+            str(options.get("fulldmd_mode") or ""),
+            generate_nix=bool(options.get("generate_nix", False)),
         )
-        args.generate_nix = bool(options.get("generate_nix", False))
+        args.fulldmd_mode = fulldmd_mode
+        args.generate_nix = fulldmd_mode == "nix"
+        args.migrate_dmd_positions = bool(options.get("migrate_dmd_positions", True))
+        args.force_dmd_ini = bool(options.get("force_dmd_ini", False))
         args.dmd_origin = str(options.get("dmd_origin", "") or "").strip() or None
         args.no_html = not bool(options.get("html_report", True))
         args.execute = bool(execute)
@@ -826,10 +846,23 @@ class MigratorAppState:
             if current_dest in {"", core.DEFAULT_DEST_TABLES, self._last_suggested_dest}:
                 self.paths["dest_tables"] = suggested_dest
             self._last_suggested_dest = suggested_dest
+            dest_raw = (self.paths.get("dest_tables") or "").strip()
+            dest_path = Path(dest_raw) if dest_raw else None
+            restored_options = False
+            if dest_path is not None and (
+                dest_path.is_dir() or core.migration_state_path(dest_path).is_file()
+            ):
+                saved_opts = core.load_last_scan_options(dest_path)
+                if saved_opts:
+                    self.options = _merge_options(self.options, saved_opts)
+                    restored_options = True
             return {
                 "paths": dict(self.paths),
                 "path_meta": _describe_paths(self.paths, self.provenance),
                 "scan_root": self.scan_root,
+                "options": dict(self.options),
+                "restored_options": restored_options,
+                "resume_hint": self._resume_hint(),
             }
 
     def load_config(self, cfg_path: Path) -> dict[str, Any]:
@@ -843,11 +876,7 @@ class MigratorAppState:
             if loaded.paths.get("dest_tables"):
                 self.paths["dest_tables"] = loaded.paths["dest_tables"]
             self.paths["report"] = loaded.paths.get("report", "")
-            opts = _default_options()
-            for opt_key in opts:
-                if opt_key in loaded.options:
-                    opts[opt_key] = loaded.options[opt_key]
-            self.options = opts
+            self.options = _merge_options(_default_options(), loaded.options)
             self.exclude = set(loaded.exclude)
             self.rom_overrides = dict(loaded.rom_overrides)
             self.pup_overrides = dict(loaded.pup_overrides)
@@ -868,9 +897,7 @@ class MigratorAppState:
                     self.provenance[key] = self.provenance.get(key, "manual")
             self.paths["dest_tables"] = (paths.get("dest_tables") or "").strip() or core.DEFAULT_DEST_TABLES
             self.paths["report"] = (paths.get("report") or "").strip()
-            for k in _default_options():
-                if k in options:
-                    self.options[k] = options[k]
+            self.options = _merge_options(self.options, options)
 
             discovered: dict[str, core.DiscoveredPath] = {}
             for key, _lbl, kind in core.PATH_CONFIG_KEYS:
@@ -898,11 +925,12 @@ class MigratorAppState:
                 empty_vpreg=bool(self.options.get("empty_vpreg", False)),
                 split_parents=bool(self.options.get("split_parents", True)),
                 parked_b2s=str(self.options.get("parked_b2s", "auto")),
-                migrate_dmd_positions=bool(self.options.get("migrate_dmd_positions", False)),
+                migrate_dmd_positions=bool(self.options.get("migrate_dmd_positions", True)),
                 force_dmd_ini=bool(self.options.get("force_dmd_ini", False)),
                 generate_nix=bool(self.options.get("generate_nix", False)),
                 dmd_origin=str(self.options.get("dmd_origin", "") or ""),
                 html_report=bool(self.options.get("html_report", True)),
+                fulldmd_mode=str(self.options.get("fulldmd_mode", "pup-video")),
             )
             if self.paths["report"]:
                 content = content.replace("report =\n", f"report = {self.paths['report']}\n", 1)
@@ -1052,12 +1080,21 @@ class MigratorAppState:
         db = self._resolved_popper_db()
         snap = core.load_popper_109_status(db, dest)
         vstate = core.load_migration_state(dest)
+        last_opts = core.load_last_scan_options(dest)
+        if last_opts:
+            if "fulldmd_mode" in last_opts:
+                last_opts["fulldmd_mode"] = core.normalize_fulldmd_mode(
+                    str(last_opts.get("fulldmd_mode") or ""),
+                    generate_nix=bool(last_opts.get("generate_nix", False)),
+                )
+            elif bool(last_opts.get("generate_nix", False)):
+                last_opts["fulldmd_mode"] = "nix"
         batches = core.list_retired_batches(self._retire_staging_root())
         in_109 = len({g.game_id for g in snap.games_109.values()})
         verified = sum(1 for v in vstate.values() if v.get("status") == "verified")
         played = len({g.game_id for g in snap.games_109.values() if g.plays > 0})
         staged = sum(len(b.get("tables") or []) for b in batches)
-        if not (snap.emu109_id is not None or in_109 or verified or staged):
+        if not (snap.emu109_id is not None or in_109 or verified or staged or last_opts):
             return None
         return {
             "emu109_name": snap.emu109_name or core.DEFAULT_POPPER_109_EMU_NAME,
@@ -1065,6 +1102,7 @@ class MigratorAppState:
             "verified_count": verified,
             "played_109_count": played,
             "retired_count": staged,
+            "last_options": last_opts,
         }
 
     def refresh_transition(self) -> dict[str, Any]:
@@ -1133,9 +1171,7 @@ class MigratorAppState:
                 self.paths["dest_tables"] = (paths.get("dest_tables") or "").strip() or core.DEFAULT_DEST_TABLES
             if "report" in paths:
                 self.paths["report"] = (paths.get("report") or "").strip()
-            for k in _default_options():
-                if k in options:
-                    self.options[k] = options[k]
+            self.options = _merge_options(self.options, options)
 
             args = self._build_args(self.paths, self.options, media_only=media_only, execute=False)
             try:
@@ -1320,6 +1356,13 @@ class MigratorAppState:
                 self.last_orphans = orphans
                 self.migrated_stems = existing_migrated
                 self.partial_new_counts = partial_new_counts
+                if not media_only and (
+                    cabinet.dest.is_dir() or core.migration_state_path(cabinet.dest).is_file()
+                ):
+                    try:
+                        core.save_last_scan_options(cabinet.dest, dict(self.options))
+                    except OSError:
+                        pass
                 self._refresh_transition_meta()
                 self.allowed_open_paths.add(str(cabinet.dest.resolve()))
                 self.job["status"] = "done"
@@ -1536,6 +1579,7 @@ class MigratorAppState:
         dry_run: bool = True,
         emu_name: str = core.DEFAULT_POPPER_109_EMU_NAME,
         copy_playlists: bool = True,
+        clear_keep_displays: bool = True,
         stems: list[str] | None = None,
     ) -> dict[str, Any]:
         """Preview or execute adding migrated 10.9 tables to PinUP Popper's database."""
@@ -1559,6 +1603,7 @@ class MigratorAppState:
                     emu_name=emu_name.strip() or core.DEFAULT_POPPER_109_EMU_NAME,
                     copy_playlists=bool(copy_playlists),
                     create_playlist=bool(copy_playlists),
+                    clear_keep_displays=bool(clear_keep_displays),
                     dry_run=bool(dry_run),
                     include_planned_unmigrated=False,
                 )
@@ -1574,12 +1619,32 @@ class MigratorAppState:
             to_add = [it for it in res.items if it.status == "add"]
             already = [it for it in res.items if it.status == "already_in_109"]
             not_mig = [it for it in res.items if it.status == "not_migrated"]
+            needs_kd_clear = False
+            if dry_run and bool(clear_keep_displays) and res.emu109_id is not None:
+                try:
+                    chk_conn = sqlite3.connect(str(db))
+                    try:
+                        chk_cols = {c.casefold(): c for c in core._db_table_columns(chk_conn, "Emulators")}
+                        if "keepdisplays" in chk_cols:
+                            kd_col = chk_cols["keepdisplays"]
+                            row = chk_conn.execute(
+                                f'SELECT "{kd_col}" FROM Emulators WHERE EMUID = ?',
+                                (res.emu109_id,),
+                            ).fetchone()
+                            if row and str(row[0] or "").strip():
+                                needs_kd_clear = True
+                    finally:
+                        chk_conn.close()
+                except sqlite3.Error:
+                    pass
             out: dict[str, Any] = {
                 "dry_run": bool(dry_run),
                 "emu_name": res.emu_name,
                 "emu109_id": res.emu109_id,
                 "will_create_emulator": res.will_create_emulator,
                 "will_create_playlist": res.will_create_playlist and bool(copy_playlists),
+                "clear_keep_displays": bool(clear_keep_displays),
+                "needs_keep_displays_clear": needs_kd_clear,
                 "to_add_count": len(to_add),
                 "already_count": len(already),
                 "not_migrated_count": len(not_mig),
@@ -1929,6 +1994,11 @@ class MigratorAppState:
                 report_paths["html_path"] = str(report_html.resolve())
 
             with self.lock:
+                if not self.last_media_only and self.last_dest is not None:
+                    try:
+                        core.save_last_scan_options(self.last_dest, dict(self.options))
+                    except OSError:
+                        pass
                 self._refresh_transition_meta()
                 for rp in report_paths.values():
                     self.allowed_open_paths.add(rp)
@@ -2044,6 +2114,13 @@ def render_spa_html(
   .toggle-grid {{ display:grid; grid-template-columns:repeat(auto-fit,minmax(240px,1fr)); gap:8px; margin-bottom:12px; }}
   .toggle {{ display:flex; align-items:center; gap:8px; font-size:13px; padding:6px 9px; border-radius:6px; background:var(--card2); border:1px solid #202938; cursor:pointer; }}
   .toggle input {{ accent-color:var(--accent); }}
+  .opt-group {{ background:rgba(15,19,26,.45); border:1px solid #222c3c; border-radius:8px; padding:11px 12px; margin-bottom:10px; }}
+  .opt-group-title {{ font-size:12px; font-weight:700; color:#b8c7dc; text-transform:uppercase; letter-spacing:.04em; margin:0 0 8px; }}
+  .opt-card {{ display:flex; align-items:flex-start; gap:9px; padding:8px 10px; border-radius:7px; background:var(--card2); border:1px solid #202938; cursor:pointer; }}
+  .opt-card input {{ margin-top:3px; accent-color:var(--accent); flex:0 0 auto; }}
+  .opt-card.disabled {{ opacity:.5; cursor:not-allowed; }}
+  .opt-title {{ font-weight:600; font-size:13px; color:var(--text); }}
+  .opt-desc {{ font-size:11.5px; color:var(--muted); margin-top:2px; line-height:1.35; }}
   details.adv {{ margin-top:12px; }}
   details.adv > summary {{ cursor:pointer; color:var(--accent); font-size:13px; font-weight:500; user-select:none; }}
   .progress-wrap {{ display:none; padding:10px 20px 8px; border-bottom:1px solid var(--border); }}
@@ -2244,41 +2321,135 @@ def render_spa_html(
   </div>
 
   <div class="lockable">
-    <div class="toggle-grid">
-      <label class="toggle"><input id="opt-copy_media" type="checkbox" checked><span>Include Popper media (<code>medias/</code>)</span></label>
-      <label class="toggle" id="lbl-update_media" title="When syncing media &amp; .info, replace existing files in medias/ if the Popper copy is newer or differs in size."><input id="opt-update_media" type="checkbox"><span>Replace updated <code>medias/</code> files (newer/changed)</span></label>
-      <label class="toggle" id="lbl-skip_menu_media"><input id="opt-skip_menu_media" type="checkbox"><span>Skip Popper <code>Menu</code> media folder</span></label>
-      <label class="toggle"><input id="opt-recursive" type="checkbox"><span>Scan subfolders (<code>--recursive</code>)</span></label>
-      <label class="toggle"><input id="opt-include_tests" type="checkbox"><span>Include IgnoreFileScan tables</span></label>
-      <label class="toggle"><input id="opt-split_parents" type="checkbox" checked><span>Include split-set parent ROM zips</span></label>
-      <label class="toggle"><input id="opt-empty_vpreg" type="checkbox"><span>Create empty <code>VPReg.stg</code> (skip split)</span></label>
-      <label class="toggle" title="Converts virtualdmd enabled=false to ScoreViewOutput=0 and custom DMD positions/sizes into monitor-relative [ScoreView] settings in &lt;TableName&gt;.ini (merging safely with any existing table .ini)."><input id="opt-migrate_dmd_positions" type="checkbox"><span>Migrate <code>DmdDevice.ini</code> overrides &rarr; <code>[ScoreView]</code></span></label>
-      <label class="toggle" title="Generates dual-mode &lt;TableName&gt;.nix FullDMD layouts from Popper's in-game KeepDisplays media (e.g. Menu screen 5, skipping browsing DMD attract videos and GKeepDisplays=NONE). Uses bundled tools\\ffmpeg.exe, PATH, or PinUPSystem\\Recordings\\ffmpeg.exe for .mp4 videos."><input id="opt-generate_nix" type="checkbox"><span>Generate Nixie <code>.nix</code> FullDMD layouts (from Popper <code>KeepDisplays</code>)</span></label>
+    <div class="opt-group">
+      <div class="opt-group-title">Display &amp; FullDMD (3rd Screen)</div>
+      <div class="muted" style="font-size:12px; margin-bottom:6px;">FullDMD background mode (from Popper <code>KeepDisplays</code> media):</div>
+      <div class="mode-grid" id="fulldmd-mode-grid" style="margin-bottom:10px;">
+        <label class="mode-card active" data-fulldmd="pup-video">
+          <input type="radio" name="fulldmd_mode" value="pup-video" checked>
+          <div>
+            <div class="mode-title">Animated Video (FullDMD PuP-Pack)</div>
+            <div class="mode-desc">Loops Popper FullDMD .mp4 videos natively inside VPX 10.9 (falls back to static .nix for non-ROM, static PNG, or existing Backglass PuP-Packs).</div>
+          </div>
+        </label>
+        <label class="mode-card" data-fulldmd="nix">
+          <input type="radio" name="fulldmd_mode" value="nix">
+          <div>
+            <div class="mode-title">Static PNG (<code>.nix</code>)</div>
+            <div class="mode-desc">Lightweight static FullDMD image behind your DMD via Nixie (zero video decode cost; works on ROM &amp; non-ROM tables).</div>
+          </div>
+        </label>
+        <label class="mode-card" data-fulldmd="none">
+          <input type="radio" name="fulldmd_mode" value="none">
+          <div>
+            <div class="mode-title">Off (Plain DMD)</div>
+            <div class="mode-desc">No generated FullDMD background (lowest GPU/disk usage; Popper can still play behind a 4:1 cutout).</div>
+          </div>
+        </label>
+      </div>
+
+      <div class="toggle-grid" style="grid-template-columns:repeat(auto-fit,minmax(280px,1fr)); margin-bottom:8px;">
+        <label class="opt-card" id="lbl-migrate_dmd_positions">
+          <input id="opt-migrate_dmd_positions" type="checkbox" checked>
+          <div>
+            <div class="opt-title">Migrate <code>DmdDevice.ini</code> overrides &rarr; <code>[ScoreView]</code></div>
+            <div class="opt-desc">Converts legacy per-ROM DMD positions, disabled DMDs, and 3-screen B2S priorities into per-table <code>.ini</code> files.</div>
+          </div>
+        </label>
+        <label class="opt-card" id="lbl-force_dmd_ini">
+          <input id="opt-force_dmd_ini" type="checkbox">
+          <div>
+            <div class="opt-title">Update existing 10.9 <code>.ini</code> / FullDMD files</div>
+            <div class="opt-desc">Re-applies display changes to already-migrated tables and removes generated FullDMD PuP-Packs if switched to Static/Off.</div>
+          </div>
+        </label>
+      </div>
+
+      <div class="row" id="row-dmd_origin" style="gap:8px; margin-top:2px;">
+        <label for="opt-dmd_origin" class="muted" style="font-size:12px;">DMD monitor origin (<code>X,Y</code>):</label>
+        <input id="opt-dmd_origin" type="text" placeholder="Auto on Windows / VPinballX.ini (e.g. 6400,0)" style="width:290px; max-width:100%;">
+      </div>
     </div>
 
-    <div class="row" id="row-dmd_origin" style="margin:6px 0 10px 0; display:none; flex-wrap:wrap; gap:12px;">
-      <label class="toggle" title="Merges [ScoreView] into already-existing 10.9 &lt;TableName&gt;.ini files (and updates .nix layouts) without overwriting your other 10.9 table settings."><input id="opt-force_dmd_ini" type="checkbox"><span>Update existing 10.9 <code>.ini</code> / <code>.nix</code> files</span></label>
-      <div class="row" style="gap:6px;">
-        <label for="opt-dmd_origin" class="muted" style="font-size:12px;">DMD monitor origin (optional <code>X,Y</code>):</label>
-        <input id="opt-dmd_origin" type="text" placeholder="Auto on Windows / VPinballX.ini (e.g. 6400,0)" style="width:270px;">
+    <div class="opt-group">
+      <div class="opt-group-title">Popper Media &amp; .info</div>
+      <div class="toggle-grid" style="margin-bottom:0;">
+        <label class="opt-card" id="lbl-copy_media">
+          <input id="opt-copy_media" type="checkbox" checked>
+          <div>
+            <div class="opt-title">Include Popper media (<code>medias/</code>)</div>
+            <div class="opt-desc">Copies wheel, playfield, backglass, topper, and ScoreView artwork for VPX 10.9&#39;s built-in frontend.</div>
+          </div>
+        </label>
+        <label class="opt-card" id="lbl-update_media">
+          <input id="opt-update_media" type="checkbox">
+          <div>
+            <div class="opt-title">Replace updated <code>medias/</code> files</div>
+            <div class="opt-desc">Overwrites existing <code>medias/</code> files when Popper&#39;s copy is newer or differs in size.</div>
+          </div>
+        </label>
+        <label class="opt-card" id="lbl-skip_menu_media">
+          <input id="opt-skip_menu_media" type="checkbox">
+          <div>
+            <div class="opt-title">Skip Popper <code>Menu</code> media folder</div>
+            <div class="opt-desc">Skips copying Popper&#39;s Menu videos into <code>medias/</code> to save space.</div>
+          </div>
+        </label>
       </div>
     </div>
 
-    <div class="row" style="justify-content:space-between;">
-      <div class="row">
-        <label for="opt-parked_b2s" class="muted" style="font-size:12px;">Parked backglasses:</label>
-        <select id="opt-parked_b2s" style="width:auto; min-width:190px;">
-          <option value="auto">Auto-detect XML (default)</option>
-          <option value="none">Disabled (none)</option>
-          <option value=".BG,.directb2s.bak">Custom suffixes...</option>
-        </select>
-        <input id="opt-parked_b2s_custom" type="text" placeholder=".BG,.directb2s.bak" style="width:170px; display:none;">
+    <details class="adv" id="adv-scan-opts" style="margin-top:4px; margin-bottom:10px;">
+      <summary>Advanced Table &amp; Asset Options</summary>
+      <div class="opt-group" style="margin-top:8px; margin-bottom:0;">
+        <div class="toggle-grid" style="margin-bottom:8px;">
+          <label class="opt-card" id="lbl-recursive">
+            <input id="opt-recursive" type="checkbox">
+            <div>
+              <div class="opt-title">Scan subfolders (<code>--recursive</code>)</div>
+              <div class="opt-desc">Also find <code>.vpx</code> files nested inside subdirectories of your 10.8 Tables folder.</div>
+            </div>
+          </label>
+          <label class="opt-card" id="lbl-include_tests">
+            <input id="opt-include_tests" type="checkbox">
+            <div>
+              <div class="opt-title">Include <code>IgnoreFileScan</code> tables</div>
+              <div class="opt-desc">Also include tables listed in Popper&#39;s IgnoreFileScan exclusion list (e.g. test tables).</div>
+            </div>
+          </label>
+          <label class="opt-card" id="lbl-split_parents">
+            <input id="opt-split_parents" type="checkbox" checked>
+            <div>
+              <div class="opt-title">Include split-set parent ROM zips</div>
+              <div class="opt-desc">Automatically copies required parent ROM zips alongside clone ROMs.</div>
+            </div>
+          </label>
+          <label class="opt-card" id="lbl-empty_vpreg">
+            <input id="opt-empty_vpreg" type="checkbox">
+            <div>
+              <div class="opt-title">Create empty <code>VPReg.stg</code> (skip split)</div>
+              <div class="opt-desc">Start tables with a blank registry instead of splitting high scores from 10.8&#39;s shared <code>VPReg.stg</code>.</div>
+            </div>
+          </label>
+        </div>
+        <div style="padding:8px 10px; border-radius:7px; background:var(--card2); border:1px solid #202938;">
+          <div class="row" style="gap:8px;">
+            <label for="opt-parked_b2s" class="opt-title">Parked backglasses:</label>
+            <select id="opt-parked_b2s" style="width:auto; min-width:190px;">
+              <option value="auto">Auto-detect XML (default)</option>
+              <option value="none">Disabled (none)</option>
+              <option value=".BG,.directb2s.bak">Custom suffixes...</option>
+            </select>
+            <input id="opt-parked_b2s_custom" type="text" placeholder=".BG,.directb2s.bak" style="width:170px; display:none;">
+          </div>
+          <div class="opt-desc">Restores renamed backglasses (e.g. <code>.BG</code>, <code>.directb2s.bak</code>) as <code>.directb2s</code> inside each 10.9 table folder.</div>
+        </div>
       </div>
-      <div class="row">
-        <span class="muted" style="font-size:12px;">Read-only &mdash; no files are modified until Step 3</span>
-        <button id="btn-scan" type="button" class="btn-primary">Scan Cabinet</button>
-        <button id="btn-scan-media" type="button" title="Refresh .info metadata/play stats from Popper and sync missing (or updated) media into already-migrated 10.9 folders.">Sync Media &amp; .info</button>
-      </div>
+    </details>
+
+    <div class="row" style="justify-content:flex-end; margin-top:4px;">
+      <span class="muted" style="font-size:12px;">Read-only &mdash; no files are modified until Step 3</span>
+      <button id="btn-scan" type="button" class="btn-primary">Scan Cabinet</button>
+      <button id="btn-scan-media" type="button" title="Refresh .info metadata/play stats from Popper and sync missing (or updated) media into already-migrated 10.9 folders.">Sync Media &amp; .info</button>
     </div>
   </div>
 </section>
@@ -2425,8 +2596,21 @@ def render_spa_html(
       <label><span>Popper 10.9 Emulator Name</span></label>
       <input id="popper-emu-name" type="text" value="Visual Pinball X 10.9">
     </div>
-    <div class="row" style="margin-top:10px;">
-      <label class="toggle" title="Copies your 10.9 tables into any custom/manual Popper playlists (like Favorites) that their 10.8 counterparts belonged to, and creates a dedicated auto-updating &quot;Visual Pinball X 10.9&quot; playlist so you can browse only your 10.9 tables while testing."><input id="popper-copy-playlists" type="checkbox" checked><span>Include in existing custom playlists (e.g. Favorites) &amp; create a &ldquo;VPX 10.9&rdquo; playlist</span></label>
+    <div style="display:flex; flex-direction:column; gap:8px; margin-top:10px;">
+      <label class="opt-card">
+        <input id="popper-copy-playlists" type="checkbox" checked>
+        <div>
+          <div class="opt-title">Include in existing custom playlists (e.g. Favorites) &amp; create a &ldquo;VPX 10.9&rdquo; playlist</div>
+          <div class="opt-desc">Clones manual playlist memberships from 10.8 and creates an auto-updating &ldquo;Visual Pinball X 10.9&rdquo; playlist for testing.</div>
+        </div>
+      </label>
+      <label class="opt-card">
+        <input id="popper-clear-keep-displays" type="checkbox" checked>
+        <div>
+          <div class="opt-title">Let VPX 10.9 drive its own displays (clear Popper <code>KeepDisplays</code> on 10.9)</div>
+          <div class="opt-desc">Clears KeepDisplays on the 10.9 emulator only (leaves 10.8 untouched) so Popper stops decoding FullDMD videos underneath VPX 10.9.</div>
+        </div>
+      </label>
     </div>
     <div id="popper-preview-details" class="modal-meta">Loading preview&hellip;</div>
     <div class="modal-actions">
@@ -2585,14 +2769,26 @@ def render_spa_html(
     return out;
   }}
 
+  function normalizeFulldmdModeJS(raw, genNix) {{
+    const v = String(raw == null ? '' : raw).trim().toLowerCase();
+    if (!v) return genNix ? 'nix' : 'pup-video';
+    if (v === 'none' || v === 'off' || v === 'false' || v === '0') return 'none';
+    if (v === 'nix' || v === 'static' || v === 'png') return 'nix';
+    if (v === 'pup-video' || v === 'pup_video' || v === 'pup' || v === 'video' || v === 'animated') return 'pup-video';
+    return genNix ? 'nix' : 'pup-video';
+  }}
+
   function collectOptions() {{
     const modeRadio = document.querySelector('input[name="mode"]:checked');
+    const fulldmdRadio = document.querySelector('input[name="fulldmd_mode"]:checked');
+    const fulldmdMode = fulldmdRadio ? fulldmdRadio.value : 'pup-video';
     const selParked = document.getElementById('opt-parked_b2s').value;
     const parked = (selParked === 'auto' || selParked === 'none')
       ? selParked
       : (document.getElementById('opt-parked_b2s_custom').value.trim() || '.BG,.directb2s.bak');
     return {{
       mode: modeRadio ? modeRadio.value : 'copy',
+      fulldmd_mode: fulldmdMode,
       copy_media: document.getElementById('opt-copy_media').checked,
       update_media: document.getElementById('opt-update_media').checked,
       skip_menu_media: document.getElementById('opt-skip_menu_media').checked,
@@ -2602,7 +2798,7 @@ def render_spa_html(
       empty_vpreg: document.getElementById('opt-empty_vpreg').checked,
       migrate_dmd_positions: document.getElementById('opt-migrate_dmd_positions').checked,
       force_dmd_ini: document.getElementById('opt-force_dmd_ini').checked,
-      generate_nix: document.getElementById('opt-generate_nix').checked,
+      generate_nix: fulldmdMode === 'nix',
       dmd_origin: (document.getElementById('opt-dmd_origin').value || '').trim(),
       parked_b2s: parked,
       html_report: true,
@@ -2615,9 +2811,15 @@ def render_spa_html(
       r.checked = r.value === mode;
       r.closest('.mode-card').classList.toggle('active', r.checked);
     }});
-    for (const k of ['copy_media', 'update_media', 'skip_menu_media', 'recursive', 'include_tests', 'split_parents', 'empty_vpreg', 'migrate_dmd_positions', 'force_dmd_ini', 'generate_nix']) {{
+    const fulldmdMode = normalizeFulldmdModeJS(opts.fulldmd_mode, Boolean(opts.generate_nix));
+    document.querySelectorAll('input[name="fulldmd_mode"]').forEach(r => {{
+      r.checked = r.value === fulldmdMode;
+      const card = r.closest('.mode-card');
+      if (card) card.classList.toggle('active', r.checked);
+    }});
+    for (const k of ['copy_media', 'update_media', 'skip_menu_media', 'recursive', 'include_tests', 'split_parents', 'empty_vpreg', 'migrate_dmd_positions', 'force_dmd_ini']) {{
       const el = document.getElementById('opt-' + k);
-      if (el) el.checked = Boolean(opts[k]);
+      if (el) el.checked = (k in opts) ? Boolean(opts[k]) : el.defaultChecked;
     }}
     const dmdOrigEl = document.getElementById('opt-dmd_origin');
     if (dmdOrigEl) dmdOrigEl.value = String(opts.dmd_origin || '');
@@ -2631,6 +2833,10 @@ def render_spa_html(
       sel.value = '.BG,.directb2s.bak';
       custom.value = parked;
       custom.style.display = 'inline-block';
+    }}
+    const advEl = document.getElementById('adv-scan-opts');
+    if (advEl && (opts.recursive || opts.include_tests || opts.split_parents === false || opts.empty_vpreg || parked !== 'auto')) {{
+      advEl.open = true;
     }}
     syncDependentScanOptions();
   }}
@@ -2769,15 +2975,30 @@ def render_spa_html(
     const lblUpd = document.getElementById('lbl-update_media');
     if (updMedia) updMedia.disabled = scanLocked;
     if (lblUpd) lblUpd.classList.toggle('disabled', scanLocked);
+
+    const fulldmdRadio = document.querySelector('input[name="fulldmd_mode"]:checked');
+    const fulldmdMode = fulldmdRadio ? fulldmdRadio.value : 'pup-video';
+    document.querySelectorAll('input[name="fulldmd_mode"]').forEach(r => {{
+      r.disabled = scanLocked;
+      const card = r.closest('.mode-card');
+      if (card) card.classList.toggle('active', r.checked);
+    }});
+
     const migDmd = document.getElementById('opt-migrate_dmd_positions').checked;
-    const genNix = document.getElementById('opt-generate_nix').checked;
-    const anyDmd = migDmd || genNix;
+    const anyDmd = migDmd || fulldmdMode !== 'none';
     const rowOrigin = document.getElementById('row-dmd_origin');
     const inpOrigin = document.getElementById('opt-dmd_origin');
     const chkForce = document.getElementById('opt-force_dmd_ini');
+    const lblForce = document.getElementById('lbl-force_dmd_ini');
     if (rowOrigin) rowOrigin.style.display = anyDmd ? 'flex' : 'none';
     if (inpOrigin) inpOrigin.disabled = scanLocked || !anyDmd;
-    if (chkForce) chkForce.disabled = scanLocked || !anyDmd;
+    if (chkForce) chkForce.disabled = scanLocked;
+    if (lblForce) lblForce.classList.toggle('disabled', scanLocked);
+
+    document.querySelectorAll('#scan-panel .opt-card').forEach(card => {{
+      const inp = card.querySelector('input');
+      if (inp) card.classList.toggle('disabled', inp.disabled);
+    }});
   }}
 
   function setScanLocked(locked) {{
@@ -2810,7 +3031,7 @@ def render_spa_html(
         const el = document.getElementById(id);
         if (el) el.disabled = true;
       }}
-      document.querySelectorAll('input[name="mode"]').forEach(r => r.disabled = true);
+      document.querySelectorAll('input[name="mode"], input[name="fulldmd_mode"]').forEach(r => r.disabled = true);
     }} else {{
       document.querySelectorAll('#paths-panel button, #scan-panel button').forEach(el => el.disabled = false);
       setScanLocked(tables.length > 0);
@@ -3040,21 +3261,30 @@ def render_spa_html(
   }}
 
   let transitionAutoOpened = false;
+  let lastResumeHint = null;
 
   function renderResumeBanner(hint) {{
+    lastResumeHint = hint || null;
     const el = document.getElementById('resume-banner');
     const txt = document.getElementById('resume-banner-text');
+    const btn = document.getElementById('btn-resume-transition');
     if (!el || !txt) return;
     if (!hint || tables.length > 0) {{
       el.style.display = 'none';
       return;
     }}
+    const hasLastOpts = Boolean(hint.last_options && Object.keys(hint.last_options).length > 0);
     const bits = [];
     if (hint.in_popper_109_count > 0) bits.push(`${{hint.in_popper_109_count}} table(s) in ${{esc(hint.emu109_name)}}`);
     if (hint.played_109_count > 0) bits.push(`${{hint.played_109_count}} played in 10.9`);
     if (hint.verified_count > 0) bits.push(`${{hint.verified_count}} verified`);
     if (hint.retired_count > 0) bits.push(`${{hint.retired_count}} staged in _retired_to_109`);
-    txt.innerHTML = `<strong>10.8 &rarr; 10.9 transition in progress:</strong> ${{bits.join(' &middot; ')}}`;
+    if (!bits.length && hasLastOpts) bits.push('previous VPX 10.9 scan/migration found');
+    const optsNote = hasLastOpts ? ' <span class="muted">(restores your last scan options)</span>' : '';
+    txt.innerHTML = `<strong>10.8 &rarr; 10.9 transition in progress:</strong> ${{bits.join(' &middot; ')}}${{optsNote}}`;
+    if (btn) {{
+      btn.title = hasLastOpts ? 'Restores your last-used Step 2 scan options and scans the cabinet' : '';
+    }}
     el.style.display = 'flex';
   }}
 
@@ -3411,9 +3641,10 @@ def render_spa_html(
     try {{
       const emuName = document.getElementById('popper-emu-name').value.trim() || 'Visual Pinball X 10.9';
       const copyPl = document.getElementById('popper-copy-playlists').checked;
+      const clearKd = document.getElementById('popper-clear-keep-displays').checked;
       const res = await api('/api/popper-add-109', {{
         method: 'POST',
-        body: JSON.stringify({{ dry_run: true, emu_name: emuName, copy_playlists: copyPl }}),
+        body: JSON.stringify({{ dry_run: true, emu_name: emuName, copy_playlists: copyPl, clear_keep_displays: clearKd }}),
       }});
       const runningWarn = (res.popper_running && res.popper_running.length)
         ? `<div style="color:var(--err); font-weight:600;">PinUP Popper is currently running (${{esc(res.popper_running.join(', '))}}). Close Popper before updating the database.</div>`
@@ -3422,6 +3653,9 @@ def render_spa_html(
         ? `Will create new emulator <strong>${{esc(res.emu_name)}}</strong> (sharing existing 10.8 <code>POPMedia</code>)`
         : `Will reuse existing emulator <strong>${{esc(res.emu_name)}}</strong> (ID ${{res.emu109_id}})`;
       const plLine = res.will_create_playlist ? ' + create VPX 10.9 SQL playlist' : '';
+      const dispLine = clearKd
+        ? 'VPX 10.9 drives its own displays (KeepDisplays cleared on 10.9 only)'
+        : 'Popper keeps driving KeepDisplays overlays';
       const sample = (res.sample_add && res.sample_add.length)
         ? `<div class="muted" style="font-size:12px; margin-top:6px;">Tables to add: ${{res.sample_add.map(s => `<code>${{esc(s)}}</code>`).join(', ')}}${{res.to_add_count > res.sample_add.length ? ` &hellip; (+${{res.to_add_count - res.sample_add.length}} more)` : ''}}</div>`
         : '';
@@ -3433,11 +3667,12 @@ def render_spa_html(
         <div><strong>Emulator:</strong> ${{emuLine}}</div>
         <div><strong>Migrated tables to add:</strong> <strong>${{res.to_add_count}}</strong> (${{res.already_count}} already in Popper 10.9, ${{res.not_migrated_count}} not yet migrated)</div>
         <div><strong>Playlists:</strong> ${{copyPl ? `${{res.playlists_to_copy}} manual playlist membership(s) to clone${{plLine}}` : 'Skipped'}}</div>
+        <div><strong>Displays:</strong> ${{dispLine}}</div>
         <div class="muted" style="font-size:12px;">A timestamped SQLite backup (<code>PUPDatabase.db.bak-...</code>) is written before any changes.</div>
         ${{warnsHtml}}
         ${{sample}}
       `;
-      btnGo.disabled = (res.to_add_count === 0 && !res.will_create_emulator) || (res.popper_running && res.popper_running.length > 0);
+      btnGo.disabled = (res.to_add_count === 0 && !res.will_create_emulator && !res.needs_keep_displays_clear) || (res.popper_running && res.popper_running.length > 0);
     }} catch (err) {{
       det.innerHTML = `<div style="color:var(--err);">${{esc(err.message)}}</div>`;
     }}
@@ -3663,7 +3898,7 @@ def render_spa_html(
   // Wire UI events
   document.getElementById('opt-copy_media').addEventListener('change', syncDependentScanOptions);
   document.getElementById('opt-migrate_dmd_positions').addEventListener('change', syncDependentScanOptions);
-  document.getElementById('opt-generate_nix').addEventListener('change', syncDependentScanOptions);
+  document.querySelectorAll('input[name="fulldmd_mode"]').forEach(r => r.addEventListener('change', syncDependentScanOptions));
   document.getElementById('btn-unlock-paths').addEventListener('click', unlockForRescan);
   document.getElementById('btn-unlock-scan').addEventListener('click', unlockForRescan);
   document.getElementById('btn-recheck-vpx109-ini').addEventListener('click', async () => {{
@@ -3700,7 +3935,7 @@ def render_spa_html(
     }}
   }});
   document.querySelectorAll('input[name="mode"]').forEach(r => r.addEventListener('change', async () => {{
-    document.querySelectorAll('.mode-card').forEach(c => c.classList.toggle('active', c.querySelector('input').checked));
+    document.querySelectorAll('#mode-grid .mode-card').forEach(c => c.classList.toggle('active', c.querySelector('input').checked));
     if (!tables.length) return;
     try {{
       const res = await api('/api/set-mode', {{
@@ -3734,6 +3969,13 @@ def render_spa_html(
       appState.paths = Object.assign(appState.paths, res.paths);
       if (res.paths && res.paths.dest_tables) {{
         document.getElementById('path-dest_tables').value = res.paths.dest_tables;
+      }}
+      if (res.restored_options && res.options) {{
+        appState.options = Object.assign(appState.options || {{}}, res.options);
+        applyOptionsToUI(appState.options);
+      }}
+      if ('resume_hint' in res) {{
+        renderResumeBanner(res.resume_hint || null);
       }}
       renderPathFields(res.path_meta, appState.paths, appState.has_browse);
       showBanner('Auto-discovery complete. Review detected paths below and click Scan Cabinet.', 'ok');
@@ -3860,7 +4102,12 @@ def render_spa_html(
   }});
   document.getElementById('btn-fs-select').addEventListener('click', commitFsSelection);
   document.getElementById('btn-execute').addEventListener('click', openConfirmModal);
-  document.getElementById('btn-resume-transition').addEventListener('click', () => triggerScan(false));
+  document.getElementById('btn-resume-transition').addEventListener('click', () => {{
+    if (lastResumeHint && lastResumeHint.last_options && Object.keys(lastResumeHint.last_options).length > 0) {{
+      applyOptionsToUI(Object.assign({{}}, collectOptions(), lastResumeHint.last_options));
+    }}
+    triggerScan(false);
+  }});
   document.getElementById('btn-transition-refresh').addEventListener('click', async () => {{
     hideBanner();
     try {{
@@ -3900,6 +4147,7 @@ def render_spa_html(
   }});
   document.getElementById('btn-popper-refresh').addEventListener('click', loadPopperPreview);
   document.getElementById('popper-copy-playlists').addEventListener('change', loadPopperPreview);
+  document.getElementById('popper-clear-keep-displays').addEventListener('change', loadPopperPreview);
   document.getElementById('btn-popper-cancel').addEventListener('click', () => {{
     document.getElementById('popper-modal').classList.remove('open');
   }});
@@ -3910,9 +4158,10 @@ def render_spa_html(
     try {{
       const emuName = document.getElementById('popper-emu-name').value.trim() || 'Visual Pinball X 10.9';
       const copyPl = document.getElementById('popper-copy-playlists').checked;
+      const clearKd = document.getElementById('popper-clear-keep-displays').checked;
       const res = await api('/api/popper-add-109', {{
         method: 'POST',
-        body: JSON.stringify({{ dry_run: false, emu_name: emuName, copy_playlists: copyPl }}),
+        body: JSON.stringify({{ dry_run: false, emu_name: emuName, copy_playlists: copyPl, clear_keep_displays: clearKd }}),
       }});
       document.getElementById('popper-modal').classList.remove('open');
       if (res.scan_summary) appState.scan_summary = res.scan_summary;
@@ -4294,6 +4543,7 @@ def make_handler(state: MigratorAppState, shutdown_fn: Any) -> type[BaseHTTPRequ
                         dry_run=bool(body.get("dry_run", True)),
                         emu_name=str(body.get("emu_name") or core.DEFAULT_POPPER_109_EMU_NAME),
                         copy_playlists=bool(body.get("copy_playlists", True)),
+                        clear_keep_displays=bool(body.get("clear_keep_displays", True)),
                         stems=[str(s) for s in stems_arg] if isinstance(stems_arg, list) else None,
                     )
                     self._send_json(res)
@@ -4506,8 +4756,8 @@ def run_ui_self_test() -> int:
                 """
             )
             pconn.execute(
-                "INSERT INTO Emulators (EMUID, EmuName, DirGames, DirMedia, EmuLaunchDir, GamesExt, Visible) "
-                "VALUES (1, 'Visual Pinball X', ?, ?, ?, 'vpx', 1)",
+                "INSERT INTO Emulators (EMUID, EmuName, DirGames, DirMedia, EmuLaunchDir, GamesExt, Visible, KeepDisplays) "
+                "VALUES (1, 'Visual Pinball X', ?, ?, ?, 'vpx', 1, '0,1,5')",
                 (str(tables_dir), str(pop_media), str(vpx_dir)),
             )
             pconn.execute(
@@ -4577,11 +4827,13 @@ def run_ui_self_test() -> int:
             assert Path(disc["paths"]["source_roms"]) == roms_dir
             assert Path(disc["paths"]["dest_tables"]) == root.resolve().parent / "VisualPinball109" / "Tables"
 
-            # 4. Save & reload config
+            # 4. Save & reload config (including new fulldmd_mode & migrate_dmd_positions defaults + legacy generate_nix fallback)
             cfg_file = root / "ui_test.ini"
             paths = dict(disc["paths"])
             paths["dest_tables"] = str(dest_dir)
             opts = _default_options()
+            assert opts["fulldmd_mode"] == "pup-video", opts
+            assert opts["migrate_dmd_positions"] is True, opts
             opts["mode"] = "copy"
             saved = post_json(
                 "/api/save-config",
@@ -4591,8 +4843,15 @@ def run_ui_self_test() -> int:
             # Reload saved config via API and via fresh MigratorAppState startup (regression check for lock deadlock)
             reloaded = post_json("/api/load-config", {"config_path": str(cfg_file)})
             assert Path(reloaded["paths"]["dest_tables"]) == dest_dir
+            assert reloaded["options"]["fulldmd_mode"] == "pup-video"
+            assert reloaded["options"]["migrate_dmd_positions"] is True
             fresh_state = MigratorAppState(config_path=cfg_file, no_config=False)
             assert Path(fresh_state.paths["dest_tables"]) == dest_dir
+            assert fresh_state.options["fulldmd_mode"] == "pup-video"
+            legacy_cfg = root / "legacy_nix.ini"
+            legacy_cfg.write_text("[options]\nmode = copy\ngenerate_nix = true\n", encoding="utf-8")
+            legacy_state = MigratorAppState(config_path=legacy_cfg, no_config=False)
+            assert legacy_state.options["fulldmd_mode"] == "nix", legacy_state.options
 
             # 5. Scan cabinet and poll until complete
             post_json("/api/scan", {"paths": paths, "options": opts, "media_only": False})
@@ -4673,8 +4932,10 @@ def run_ui_self_test() -> int:
                 assert "Attack from Mars (Bally 1995)" in cum_html
                 assert "Medieval Madness (Williams 1997)" in cum_html
 
-            # 8c. Fresh rescan after migration detects BOTH tables on disk as already migrated
-            post_json("/api/scan", {"paths": paths, "options": opts, "media_only": False})
+            # 8c. Fresh rescan with custom Step 2 options detects BOTH tables as migrated & persists last_options
+            custom_opts = dict(opts, skip_menu_media=True, recursive=True)
+            assert core.load_last_scan_options(dest_dir).get("mode") == "copy"
+            post_json("/api/scan", {"paths": paths, "options": custom_opts, "media_only": False})
             for _ in range(50):
                 with urllib.request.urlopen(base + "/api/job") as r:
                     job_data = json.loads(r.read().decode("utf-8"))
@@ -4683,6 +4944,13 @@ def run_ui_self_test() -> int:
                 time.sleep(0.05)
             assert job_data["job"]["status"] == "done", job_data
             assert all(t["migrated"] is True and t["selected"] is False for t in job_data["tables"]), job_data["tables"]
+            saved_last = core.load_last_scan_options(dest_dir)
+            assert saved_last.get("skip_menu_media") is True and saved_last.get("recursive") is True, saved_last
+            resumed_state = MigratorAppState(scan_root=vpx_dir, no_config=True)
+            assert Path(resumed_state.paths["dest_tables"]).resolve() == dest_dir.resolve()
+            assert resumed_state.options["skip_menu_media"] is True and resumed_state.options["recursive"] is True
+            resumed_hint = resumed_state._resume_hint()
+            assert resumed_hint is not None and resumed_hint["last_options"]["skip_menu_media"] is True, resumed_hint
 
             # 8d. VPX 10.9 VPinballX.ini Health Check & Optional Fixer API
             test_vpx_ini = root / "VPinballX_test_ui.ini"
@@ -4705,11 +4973,30 @@ def run_ui_self_test() -> int:
             assert "Priority.Nixie = 30" in fixed_txt and "ScoreViewFullScreen = 0" in fixed_txt
 
             # 8e. Multi-day transition API: Popper 10.9 import -> Verified status -> Retire -> Restore
-            pop_prev = post_json("/api/popper-add-109", {"dry_run": True, "copy_playlists": True})
+            pop_prev = post_json(
+                "/api/popper-add-109",
+                {"dry_run": True, "copy_playlists": True, "clear_keep_displays": True},
+            )
             assert pop_prev["will_create_emulator"] is True and pop_prev["to_add_count"] == 2, pop_prev
-            pop_exec = post_json("/api/popper-add-109", {"dry_run": False, "copy_playlists": True})
+            assert pop_prev["clear_keep_displays"] is True, pop_prev
+            pop_exec = post_json(
+                "/api/popper-add-109",
+                {"dry_run": False, "copy_playlists": True, "clear_keep_displays": True},
+            )
             assert pop_exec["added_count"] == 2 and Path(pop_exec["backup_path"]).is_file(), pop_exec
+            assert pop_exec["clear_keep_displays"] is True, pop_exec
             assert all(t["in_popper_109"] is True for t in pop_exec["tables"]), pop_exec["tables"]
+            vconn = sqlite3.connect(str(popper_db))
+            try:
+                kd_108 = vconn.execute("SELECT KeepDisplays FROM Emulators WHERE EMUID = 1").fetchone()
+                kd_109 = vconn.execute(
+                    "SELECT KeepDisplays FROM Emulators WHERE EMUID = ?",
+                    (pop_exec["emu109_id"],),
+                ).fetchone()
+                assert kd_108 is not None and kd_108[0] == "0,1,5", kd_108
+                assert kd_109 is not None and (kd_109[0] or "") == "", kd_109
+            finally:
+                vconn.close()
 
             st_res = post_json(
                 "/api/table-status",

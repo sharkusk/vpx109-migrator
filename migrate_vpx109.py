@@ -97,7 +97,7 @@ except ImportError:  # pure-Python CompoundFileReader handles .vpx and VPReg.stg
     olefile = None  # type: ignore[assignment]
 
 
-__version__ = "1.0.8-rc3"
+__version__ = "1.0.8-rc4"
 
 # Built-in Windows paths. A Popper emulator path that exists on disk is
 # preferred, and an explicit flag wins over both. Child folders follow
@@ -218,7 +218,7 @@ GENERIC_DMD_NAMES = {"flexdmd", "ultradmd", "dmd"}
 PUP_PLACEHOLDERS = {"pup-pack_name", "yourgame", "puppackname", "puppack_name"}
 NIX_IMAGE_EXT = {".png", ".jpg", ".jpeg", ".webp"}
 NIX_VIDEO_EXT = {".mp4", ".mkv", ".avi", ".mov", ".webm"}
-MUTABLE_KINDS = {"nvram", "cfg", "vpreg", "ini", "info", "alias", "user", "nix", "nix_bg"}
+MUTABLE_KINDS = {"nvram", "cfg", "vpreg", "ini", "info", "alias", "user", "nix", "nix_bg", "pup_fulldmd_cfg"}
 
 SCRIPT_START = re.compile(
     r"(?i)(?:option\s+explicit|executeglobal\s+gettextfile|(?<![\w])cgamename\s*=|sub\s+table\d*_init)"
@@ -2527,13 +2527,14 @@ def execute_popper_add_109(
     emu_name: str = DEFAULT_POPPER_109_EMU_NAME,
     copy_playlists: bool = True,
     create_playlist: bool = True,
+    clear_keep_displays: bool = True,
     dry_run: bool = False,
     include_planned_unmigrated: bool = False,
 ) -> PopperImportPlan:
     """Add migrated VPX 10.9 tables to PinUP Popper's ``PUPDatabase.db`` inside a single transaction.
 
     Refuses to run while PinUP Popper is open, always writes a timestamped backup first,
-    shares the existing 10.8 ``POPMedia`` folder, clones ``Games`` + ``PlayListDetails``,
+    shares the existing 10.8 ``POPMedia`` folder, clones ``Games`` + ``PlayListDetails`` + ``GamesExtra``,
     and runs ``PRAGMA integrity_check`` after commit.
     """
 
@@ -2545,7 +2546,32 @@ def execute_popper_add_109(
         include_planned_unmigrated=include_planned_unmigrated,
     )
     to_add = [it for it in import_plan.items if it.status == "add"]
-    if dry_run or (not to_add and not import_plan.will_create_emulator):
+    if dry_run:
+        return import_plan
+    needs_keep_displays_clear = False
+    if (
+        not to_add
+        and not import_plan.will_create_emulator
+        and clear_keep_displays
+        and import_plan.emu109_id is not None
+    ):
+        try:
+            chk_conn = sqlite3.connect(str(database))
+            try:
+                chk_cols = {c.casefold(): c for c in _db_table_columns(chk_conn, "Emulators")}
+                if "keepdisplays" in chk_cols:
+                    kd_col = chk_cols["keepdisplays"]
+                    row = chk_conn.execute(
+                        f'SELECT "{kd_col}" FROM Emulators WHERE EMUID = ?',
+                        (import_plan.emu109_id,),
+                    ).fetchone()
+                    if row and str(row[0] or "").strip():
+                        needs_keep_displays_clear = True
+            finally:
+                chk_conn.close()
+        except sqlite3.Error:
+            pass
+    if not to_add and not import_plan.will_create_emulator and not needs_keep_displays_clear:
         return import_plan
 
     running = is_popper_running()
@@ -2570,6 +2596,8 @@ def execute_popper_add_109(
         pld_cols = _db_table_columns(conn, "PlayListDetails") if has_pld else []
         has_pl = _db_has_table(conn, "PlayLists")
         pl_cols = _db_table_columns(conn, "PlayLists") if has_pl else []
+        has_extra = _db_has_table(conn, "GamesExtra")
+        extra_cols = _db_table_columns(conn, "GamesExtra") if has_extra else []
 
         with conn:
             emu109, legacy = _find_vpx_emulators(conn, dest_tables, emu_name=emu_name)
@@ -2616,7 +2644,7 @@ def execute_popper_add_109(
                     elif cl == "postscript":
                         emu_vals[col] = VPX109_POPPER_POST_SCRIPT
                     elif cl == "keepdisplays":
-                        emu_vals[col] = legacy_emu_row.get(col, "")
+                        emu_vals[col] = "" if clear_keep_displays else legacy_emu_row.get(col, "")
                     elif cl == "escapekeycode":
                         emu_vals[col] = legacy_emu_row.get(col, 27)
                     elif cl == "emuvolume":
@@ -2638,6 +2666,12 @@ def execute_popper_add_109(
             else:
                 emu109_id = emu109[0]
                 import_plan.emu109_id = emu109_id
+                if clear_keep_displays and "keepdisplays" in emu_col_map:
+                    kd_col = emu_col_map["keepdisplays"]
+                    conn.execute(
+                        f'UPDATE Emulators SET "{kd_col}" = ? WHERE EMUID = ?',
+                        ("", emu109_id),
+                    )
 
             added = 0
             pl_copied = 0
@@ -2679,6 +2713,8 @@ def execute_popper_add_109(
                 ):
                     if key_cf in game_col_map:
                         gvals[game_col_map[key_cf]] = val
+                if clear_keep_displays and "gkeepdisplays" in game_col_map:
+                    gvals[game_col_map["gkeepdisplays"]] = None
                 if "gamename" in game_col_map and not gvals.get(game_col_map["gamename"]):
                     gvals[game_col_map["gamename"]] = item.stem
                 if "gamedisplay" in game_col_map and not gvals.get(game_col_map["gamedisplay"]):
@@ -2692,6 +2728,29 @@ def execute_popper_add_109(
                 )
                 new_game_id = int(cur.lastrowid)
                 added += 1
+
+                if has_extra and extra_cols and item.source_game_id is not None:
+                    ex_rows = conn.execute(
+                        f"SELECT {_quote_cols(extra_cols)} FROM GamesExtra WHERE GameID = ?",
+                        (item.source_game_id,),
+                    ).fetchall()
+                    for er in ex_rows:
+                        evals: dict[str, Any] = {}
+                        for col, val in zip(extra_cols, er):
+                            cl = col.casefold()
+                            if cl == "uniqueid":
+                                continue
+                            if cl == "gameid":
+                                evals[col] = new_game_id
+                            else:
+                                evals[col] = val
+                        if evals:
+                            e_cols_sql = ", ".join(f'"{c}"' for c in evals)
+                            e_ph_sql = ", ".join("?" for _ in evals)
+                            conn.execute(
+                                f"INSERT OR REPLACE INTO GamesExtra ({e_cols_sql}) VALUES ({e_ph_sql})",
+                                list(evals.values()),
+                            )
 
                 if copy_playlists and has_pld and item.source_game_id is not None:
                     pl_rows = conn.execute(
@@ -2799,15 +2858,46 @@ def load_migration_state(dest_tables: Path | None) -> dict[str, dict[str, str]]:
     return out
 
 
-def save_migration_state(dest_tables: Path, state: dict[str, dict[str, str]]) -> Path:
+def load_last_scan_options(dest_tables: Path | None) -> dict[str, Any]:
+    """Load last-used Web UI scan options stored in ``migration_state.json``."""
+
+    if dest_tables is None:
+        return {}
     path = migration_state_path(dest_tables)
-    payload = {
+    if not path.is_file():
+        return {}
+    try:
+        raw = json.loads(read_text(path))
+    except (OSError, ValueError):
+        return {}
+    opts = raw.get("last_options") if isinstance(raw, dict) else None
+    return dict(opts) if isinstance(opts, dict) else {}
+
+
+def save_migration_state(
+    dest_tables: Path,
+    state: dict[str, dict[str, str]],
+    *,
+    last_options: dict[str, Any] | None = None,
+) -> Path:
+    path = migration_state_path(dest_tables)
+    opts = load_last_scan_options(dest_tables) if last_options is None else dict(last_options)
+    payload: dict[str, Any] = {
         "version": 1,
         "updated_at": datetime.now().strftime("%Y-%m-%dT%H:%M:%SZ"),
         "tables": state,
     }
+    if opts:
+        payload["last_options"] = opts
     _atomic_write_bytes(path, (json.dumps(payload, indent=2, ensure_ascii=False) + "\n").encode("utf-8"))
     return path
+
+
+def save_last_scan_options(dest_tables: Path, options: dict[str, Any]) -> Path:
+    """Persist last-used scan options in ``migration_state.json`` alongside per-table verification state."""
+
+    state = load_migration_state(dest_tables)
+    return save_migration_state(dest_tables, state, last_options=dict(options))
 
 
 def set_table_verification_state(
@@ -2882,7 +2972,7 @@ class RetirePlan:
     stats_merged_count: int = 0
 
 
-_NEVER_RETIRE_KINDS = frozenset({"media", "nix_bg", "vpreg", "alias"})
+_NEVER_RETIRE_KINDS = frozenset({"media", "nix_bg", "pup_fulldmd", "vpreg", "alias"})
 
 
 def plan_retire_tables(
@@ -3106,6 +3196,8 @@ def execute_retire_tables(
             game_cols = _db_table_columns(conn, "Games")
             has_stats = _db_has_table(conn, "GamesStats")
             stats_cols = _db_table_columns(conn, "GamesStats") if has_stats else []
+            stats_col_map = {c.casefold(): c for c in stats_cols}
+            hs_col = stats_col_map.get("highscores")
             has_pld = _db_has_table(conn, "PlayListDetails")
             pld_cols = _db_table_columns(conn, "PlayListDetails") if has_pld else []
             has_extra = _db_has_table(conn, "GamesExtra")
@@ -3167,37 +3259,83 @@ def execute_retire_tables(
                         last_108 = max(
                             (str(r.get("LastPlayed") or "") for r in s_rows), default=""
                         )
-                        if merged_plays > 0 or merged_secs > 0:
+                        hs_108 = ""
+                        if hs_col:
+                            for r in s_rows:
+                                raw_hs = r.get(hs_col)
+                                if raw_hs is not None and str(raw_hs).strip():
+                                    hs_108 = str(raw_hs)
+                                    break
+                        if merged_plays > 0 or merged_secs > 0 or bool(hs_108):
                             existing_109_stat = conn.execute(
                                 "SELECT UniqueID, NumberPlays, TimePlayedSecs, LastPlayed "
                                 "FROM GamesStats WHERE GameID = ? ORDER BY UniqueID LIMIT 1",
                                 (item.popper_109_game_id,),
                             ).fetchone()
+                            did_merge = False
                             if existing_109_stat is not None:
                                 uid, cur_p, cur_s, cur_lp = existing_109_stat
                                 new_lp = max(str(cur_lp or ""), last_108) or None
-                                conn.execute(
-                                    "UPDATE GamesStats SET NumberPlays = ?, TimePlayedSecs = ?, LastPlayed = ? "
-                                    "WHERE UniqueID = ?",
-                                    (
-                                        int(cur_p or 0) + merged_plays,
-                                        int(cur_s or 0) + merged_secs,
-                                        new_lp,
-                                        uid,
-                                    ),
-                                )
+                                cur_hs = ""
+                                if hs_col:
+                                    cur_hs_row = conn.execute(
+                                        f'SELECT "{hs_col}" FROM GamesStats WHERE UniqueID = ?',
+                                        (uid,),
+                                    ).fetchone()
+                                    cur_hs = str(cur_hs_row[0] or "").strip() if cur_hs_row else ""
+                                carry_hs = bool(hs_col and hs_108 and not cur_hs)
+                                if carry_hs and hs_col:
+                                    conn.execute(
+                                        f'UPDATE GamesStats SET NumberPlays = ?, TimePlayedSecs = ?, LastPlayed = ?, "{hs_col}" = ? '
+                                        "WHERE UniqueID = ?",
+                                        (
+                                            int(cur_p or 0) + merged_plays,
+                                            int(cur_s or 0) + merged_secs,
+                                            new_lp,
+                                            hs_108,
+                                            uid,
+                                        ),
+                                    )
+                                    did_merge = True
+                                elif merged_plays > 0 or merged_secs > 0:
+                                    conn.execute(
+                                        "UPDATE GamesStats SET NumberPlays = ?, TimePlayedSecs = ?, LastPlayed = ? "
+                                        "WHERE UniqueID = ?",
+                                        (
+                                            int(cur_p or 0) + merged_plays,
+                                            int(cur_s or 0) + merged_secs,
+                                            new_lp,
+                                            uid,
+                                        ),
+                                    )
+                                    did_merge = True
                             else:
-                                conn.execute(
-                                    "INSERT INTO GamesStats (GameID, LastPlayed, NumberPlays, TimePlayedSecs) "
-                                    "VALUES (?, ?, ?, ?)",
-                                    (
-                                        item.popper_109_game_id,
-                                        last_108 or None,
-                                        merged_plays,
-                                        merged_secs,
-                                    ),
-                                )
-                            retire_plan.stats_merged_count += 1
+                                if hs_col and hs_108:
+                                    conn.execute(
+                                        f'INSERT INTO GamesStats (GameID, LastPlayed, NumberPlays, TimePlayedSecs, "{hs_col}") '
+                                        "VALUES (?, ?, ?, ?, ?)",
+                                        (
+                                            item.popper_109_game_id,
+                                            last_108 or None,
+                                            merged_plays,
+                                            merged_secs,
+                                            hs_108,
+                                        ),
+                                    )
+                                else:
+                                    conn.execute(
+                                        "INSERT INTO GamesStats (GameID, LastPlayed, NumberPlays, TimePlayedSecs) "
+                                        "VALUES (?, ?, ?, ?)",
+                                        (
+                                            item.popper_109_game_id,
+                                            last_108 or None,
+                                            merged_plays,
+                                            merged_secs,
+                                        ),
+                                    )
+                                did_merge = True
+                            if did_merge:
+                                retire_plan.stats_merged_count += 1
 
                     if has_pld:
                         conn.execute("DELETE FROM PlayListDetails WHERE GameID = ?", (gid108,))
@@ -6301,9 +6439,11 @@ def render_config_ini(
     generate_nix: bool = False,
     dmd_origin: str = "",
     html_report: bool = True,
+    fulldmd_mode: str | None = None,
 ) -> str:
     """Format a human-readable, commented ``migrate_vpx109.ini`` file."""
 
+    resolved_fulldmd = normalize_fulldmd_mode(fulldmd_mode, generate_nix=generate_nix)
     lines: list[str] = [
         "# migrate_vpx109.ini - generated by migrate_vpx109.py --init",
         "# Edit any path or option below, then run:",
@@ -6345,6 +6485,8 @@ def render_config_ini(
             f"parked_b2s = {parked_b2s}",
             f"migrate_dmd_positions = {'true' if migrate_dmd_positions else 'false'}",
             f"force_dmd_ini = {'true' if force_dmd_ini else 'false'}",
+            "# FullDMD background mode on ScoreView: none | nix | pup-video",
+            f"fulldmd_mode = {resolved_fulldmd}",
             f"generate_nix = {'true' if generate_nix else 'false'}",
             "# Optional: DMD monitor origin X,Y (e.g. 6400,0) when migrating DmdDevice.ini off-cabinet",
             f"dmd_origin = {dmd_origin}",
@@ -6414,6 +6556,8 @@ def load_config_ini(path: Path) -> ConfigOverrides:
                 cfg.options["parked_b2s"] = cleaned
             elif k == "dmd_origin":
                 cfg.options["dmd_origin"] = cleaned
+            elif k == "fulldmd_mode":
+                cfg.options["fulldmd_mode"] = normalize_fulldmd_mode(cleaned)
     if parser.has_section("exclude"):
         for table_name, val in parser.items("exclude"):
             if _parse_bool(val, True):
@@ -6466,6 +6610,12 @@ def apply_config_to_args(
         args.parked_b2s = str(cfg.options["parked_b2s"])
     if "dmd_origin" in cfg.options and "dmd_origin" not in explicit_dests:
         args.dmd_origin = str(cfg.options["dmd_origin"]) or None
+    if (
+        "fulldmd_mode" in cfg.options
+        and "fulldmd_mode" not in explicit_dests
+        and not ("generate_nix" in explicit_dests and str(cfg.options["fulldmd_mode"]) == "none")
+    ):
+        args.fulldmd_mode = str(cfg.options["fulldmd_mode"])
     args._config_overrides = cfg
 
 
@@ -6950,10 +7100,16 @@ def _table_file_transfers(
                 b2s_rom_override = cabinet.b2s_settings[candidate.casefold()]
                 break
 
+    effective_fulldmd = normalize_fulldmd_mode(
+        cabinet.fulldmd_mode if cabinet.fulldmd_mode != "none" else None,
+        generate_nix=cabinet.generate_nix,
+    )
+    has_fulldmd = effective_fulldmd in {"nix", "pup-video"}
+
     b2s_tr = next((tr for tr in plan.transfers if tr.kind == "directb2s" and tr.source is not None), None)
     b2s_has_3rd_dmd, b2s_self_contained_dmd = (
         directb2s_dmd_info(b2s_tr.source)
-        if ((cabinet.migrate_dmd_positions or cabinet.generate_nix) and b2s_tr is not None and b2s_tr.source is not None)
+        if ((cabinet.migrate_dmd_positions or has_fulldmd) and b2s_tr is not None and b2s_tr.source is not None)
         else (False, False)
     )
 
@@ -7163,7 +7319,7 @@ def _table_file_transfers(
         if matched_key is not None:
             matched_dmd_ov = cabinet.dmddevice_overrides.get(matched_key)
             summary = matched_dmd_ov.summary if matched_dmd_ov is not None else cabinet.dmddevice_settings[matched_key]
-            if (cabinet.migrate_dmd_positions or cabinet.generate_nix) and matched_dmd_ov is not None:
+            if (cabinet.migrate_dmd_positions or has_fulldmd) and matched_dmd_ov is not None:
                 matched_sv_plan = build_scoreview_override(
                     matched_dmd_ov,
                     global_override=cabinet.dmddevice_global_override,
@@ -7241,10 +7397,113 @@ def _table_file_transfers(
             f"set Priority.PUP=40 in {plan.stem}.ini [ScoreView]{displays_note}"
         )
 
-    # Plan optional dual-mode Nixie .nix FullDMD layout (static PNG on direct launch, DMD-only on Popper)
+    # Clean up generated FullDMD video PuP-Pack folders when switching back to 'none' or 'nix'
+    if effective_fulldmd in {"none", "nix"} and cabinet.force_dmd_ini:
+        dest_pup_root = dest / "pupvideos"
+        if dest_pup_root.is_dir():
+            try:
+                pup_children = sorted(
+                    (Path(e.path) for e in os.scandir(dest_pup_root) if e.is_dir(follow_symlinks=False)),
+                    key=lambda p: p.name.casefold(),
+                )
+            except OSError:
+                pup_children = []
+            for child in pup_children:
+                if (child / FULLDMD_PUP_MARKER).is_file():
+                    plan.transfers.append(
+                        Transfer(
+                            "REMOVE",
+                            None,
+                            child,
+                            "pup_fulldmd_cleanup",
+                            "remove generated FullDMD video PuP-Pack",
+                        )
+                    )
+
+    # Plan optional animated video FullDMD PuP-Pack (single-config animated background + displays.pup DMD overlay)
+    pup_video_planned = False
+    if (
+        effective_fulldmd == "pup-video"
+        and plan.rom
+        and plan.pup_dir is None
+        and not use_b2s_scoreview
+        and not use_pup_scoreview
+        and not (matched_dmd_ov and matched_dmd_ov.enabled is False)
+    ):
+        _static_img, video_bg, _existing_bg = _find_dmd_bg_media()
+        pup_gen_dir = dest / "pupvideos" / plan.rom
+        has_real_user_pup = (
+            pup_gen_dir.is_dir()
+            and not (pup_gen_dir / FULLDMD_PUP_MARKER).is_file()
+            and _dir_has_real_files(pup_gen_dir)
+        )
+        if video_bg is not None and not has_real_user_pup:
+            _cw, _ch, def_dx, def_dy, def_dw, def_dh = cabinet.default_dmd_cutout
+            cut_x, cut_y, cut_w, cut_h = def_dx, def_dy, def_dw, def_dh
+            if matched_sv_plan is not None and matched_sv_plan.status == "migrated" and matched_sv_plan.settings:
+                svs = matched_sv_plan.settings
+                if "ScoreViewWndX" in svs and "ScoreViewWndY" in svs and "ScoreViewDisplay" not in svs:
+                    cut_x = int(svs["ScoreViewWndX"])
+                    cut_y = int(svs["ScoreViewWndY"])
+                if "ScoreViewWidth" in svs:
+                    cut_w = int(svs["ScoreViewWidth"])
+                if "ScoreViewHeight" in svs:
+                    cut_h = int(svs["ScoreViewHeight"])
+            vid_name = f"bg{video_bg.suffix.casefold()}"
+            vid_dest = pup_gen_dir / "FullDMD" / vid_name
+            if cabinet.force_dmd_ini and vid_dest.is_file() and _media_needs_update(video_bg, vid_dest):
+                _add(plan, "UPDATE", video_bg, vid_dest, "pup_fulldmd", "update FullDMD video background")
+            else:
+                _add(plan, "COPY", video_bg, vid_dest, "pup_fulldmd", "FullDMD video background")
+            for fname, fbytes in render_fulldmd_pup_files(vid_name, (cut_x, cut_y, cut_w, cut_h)).items():
+                fdest = pup_gen_dir / fname
+                if cabinet.force_dmd_ini and fdest.is_file():
+                    try:
+                        changed = fdest.read_bytes() != fbytes
+                    except OSError:
+                        changed = True
+                    if changed:
+                        plan.transfers.append(
+                            Transfer(
+                                "UPDATE",
+                                None,
+                                fdest,
+                                "pup_fulldmd_cfg",
+                                "update FullDMD video PuP-Pack config",
+                                payload=fbytes,
+                            )
+                        )
+                    else:
+                        _add(plan, "CREATE", None, fdest, "pup_fulldmd_cfg", "FullDMD video PuP-Pack", payload=fbytes)
+                else:
+                    _add(plan, "CREATE", None, fdest, "pup_fulldmd_cfg", "FullDMD video PuP-Pack", payload=fbytes)
+            existing_ini_path = dest / f"{plan.stem}.ini"
+            cur_pup_prio = ""
+            if existing_ini_path.is_file():
+                try:
+                    cur_pup_prio = read_ini_values(existing_ini_path).get("scoreview", {}).get("priority.pup", "")
+                except OSError:
+                    cur_pup_prio = ""
+            _apply_scoreview_ini(
+                {"Priority.PUP": "40"},
+                "Priority.PUP=40 (FullDMD video PuP-Pack)",
+                "Prioritize FullDMD video PuP-Pack on ScoreView",
+                "FullDMD PuP-Pack",
+                force_update=bool(cabinet.force_dmd_ini) or (existing_ini_path.is_file() and not cur_pup_prio),
+            )
+            pup_video_planned = True
+            dmd_ini_handled = True
+            plan.warnings.append(
+                f"generated pupvideos/{plan.rom} FullDMD video PuP-Pack from {video_bg.name} "
+                f"(Priority.PUP=40; DMD overlay {cut_x},{cut_y} {cut_w}x{cut_h})"
+            )
+
+    # Plan optional dual-mode Nixie .nix FullDMD layout (static PNG on direct launch, DMD-only on Popper,
+    # or fallback under pup-video for non-ROM tables, static PNG backgrounds, and Backglass-only PuP-Packs)
     nix_planned = False
     if (
-        cabinet.generate_nix
+        effective_fulldmd in {"nix", "pup-video"}
+        and not pup_video_planned
         and not use_b2s_scoreview
         and not use_pup_scoreview
         and not (matched_dmd_ov and matched_dmd_ov.enabled is False)
@@ -7415,23 +7674,26 @@ def _table_file_transfers(
                 # When a FullDMD .nix layout is active AND this override sets a windowed cutout on the
                 # DMD monitor, write the windowed cutout into `<TableName>_Popper.ini` so direct launches
                 # keep Fullscreen 16:9 (.nix static PNG) while Popper launches use the 4:1 windowed cutout!
+                # When a FullDMD video PuP-Pack is planned, `displays.pup` already positions the DMD on
+                # the 1920x1080 ScoreView, so no windowed cutout INI override is written.
                 is_windowed_cutout = sv.settings.get("ScoreViewFullScreen") == "0" and "ScoreViewDisplay" not in sv.settings
-                target_ini = f"{plan.stem}_Popper.ini" if (nix_planned and is_windowed_cutout) else f"{plan.stem}.ini"
-                _apply_scoreview_ini(
-                    sv.settings,
-                    sv.description,
-                    f"Migrated from VPinMAME/DmdDevice.ini [{matched_dmd_ov.section}]",
-                    "DmdDevice.ini",
-                    ini_filename=target_ini,
-                )
-                if sv.status == "migrated":
-                    plan.warnings.append(
-                        f"migrated DmdDevice.ini [{matched_dmd_ov.section}] override to {target_ini} [ScoreView] ({sv.description})"
+                if not (pup_video_planned and is_windowed_cutout):
+                    target_ini = f"{plan.stem}_Popper.ini" if (nix_planned and is_windowed_cutout) else f"{plan.stem}.ini"
+                    _apply_scoreview_ini(
+                        sv.settings,
+                        sv.description,
+                        f"Migrated from VPinMAME/DmdDevice.ini [{matched_dmd_ov.section}]",
+                        "DmdDevice.ini",
+                        ini_filename=target_ini,
                     )
-                else:
-                    plan.warnings.append(
-                        f"DmdDevice.ini override needs display check: wrote {target_ini} [ScoreView] ({sv.description}), but {sv.note}"
-                    )
+                    if sv.status == "migrated":
+                        plan.warnings.append(
+                            f"migrated DmdDevice.ini [{matched_dmd_ov.section}] override to {target_ini} [ScoreView] ({sv.description})"
+                        )
+                    else:
+                        plan.warnings.append(
+                            f"DmdDevice.ini override needs display check: wrote {target_ini} [ScoreView] ({sv.description}), but {sv.note}"
+                        )
             elif sv.status == "matches_global":
                 if use_b2s_scoreview:
                     dmd_ini_handled = True
@@ -7460,7 +7722,7 @@ def _table_file_transfers(
                 plan.warnings.append(
                     f"DmdDevice.ini has per-ROM override ({summary}); review 10.9 ScoreView settings"
                 )
-        elif not nix_planned:
+        elif not nix_planned and not pup_video_planned:
             plan.warnings.append(
                 f"DmdDevice.ini has per-ROM override ({summary}); review 10.9 ScoreView settings"
             )
@@ -8002,6 +8264,25 @@ class PupScreensInfo:
     has_displays_pup: bool = False
 
 
+FULLDMD_MODES = ("none", "nix", "pup-video")
+FULLDMD_PUP_MARKER = ".vpx109-fulldmd-pup"
+
+
+def normalize_fulldmd_mode(raw: str | None, *, generate_nix: bool = False) -> str:
+    """Normalize a FullDMD background mode string to ``'none'``, ``'nix'``, or ``'pup-video'``."""
+
+    val = (raw or "").strip().casefold()
+    if not val:
+        return "nix" if generate_nix else "none"
+    if val in {"none", "off", "false", "0"}:
+        return "none"
+    if val in {"nix", "static", "png"}:
+        return "nix"
+    if val in {"pup-video", "pup_video", "pup", "video", "animated"}:
+        return "pup-video"
+    return "nix" if generate_nix else "none"
+
+
 def render_pup_displays_json(cutout: tuple[int, int, int, int]) -> str:
     """Render a VPX 10.9 ``displays.pup`` JSON file placing the default DMD over ScoreView."""
 
@@ -8018,6 +8299,37 @@ def render_pup_displays_json(cutout: tuple[int, int, int, int]) -> str:
         ]
     }
     return json.dumps(payload, indent=4) + "\n"
+
+
+def render_fulldmd_pup_files(
+    video_filename: str, cutout: tuple[int, int, int, int]
+) -> dict[str, bytes]:
+    """Render minimal FullDMD background PuP-Pack CSVs + ``displays.pup`` + cleanup marker."""
+
+    screens = (
+        "ScreenNum,ScreenDes,PlayList,PlayFile,Loopit,Active,Priority,CustomPos\r\n"
+        "5,FullDMD,FullDMD," + video_filename + ",1,ForceBack,,\r\n"
+    ).encode("utf-8")
+    playlists = (
+        "ScreenNum,Folder,Descript,AlphaSort,RestSeconds,Volume,Priority,Function\r\n"
+        "5,FullDMD,FullDMD,1,0,0,1,0\r\n"
+    ).encode("utf-8")
+    triggers = (
+        "ID,Active,Descript,Trigger,ScreenNum,PlayList,PlayFile,Volume,Priority,Length,Counter,RestSeconds,Loop,Defaults\r\n"
+        "1,1,FullDMD BG,D0,5,FullDMD," + video_filename + ",0,1,,,,SetBG,0\r\n"
+    ).encode("utf-8")
+    displays = render_pup_displays_json(cutout).encode("utf-8")
+    marker = (
+        b"Generated by vpx109-migrator (FullDMD video background).\n"
+        b"Safe to remove when switching FullDMD mode to Static PNG or Off.\n"
+    )
+    return {
+        "screens.pup": screens,
+        "playlists.pup": playlists,
+        "triggers.pup": triggers,
+        "displays.pup": displays,
+        FULLDMD_PUP_MARKER: marker,
+    }
 
 
 def inspect_pup_screens(pup_dir: Path) -> PupScreensInfo:
@@ -8456,7 +8768,7 @@ def apply_share_policy(
             transfer.shared = shared
             if hardlink and transfer.kind not in MUTABLE_KINDS:
                 transfer.action = "LINK"
-            elif effective_move and not shared and transfer.kind != "vpreg":
+            elif effective_move and not shared and transfer.kind not in {"vpreg", "pup_fulldmd", "nix_bg"}:
                 transfer.action = "MOVE"
             else:
                 transfer.action = "COPY"
@@ -8720,6 +9032,7 @@ class Cabinet:
     dmddevice_global: str | None = None
     migrate_dmd_positions: bool = False
     force_dmd_ini: bool = False
+    fulldmd_mode: str = "none"
     generate_nix: bool = False
     ffmpeg_path: str | None = None
     default_dmd_cutout: tuple[int, int, int, int, int, int] = (1920, 1080, 72, 588, 1776, 444)
@@ -8756,7 +9069,11 @@ class Cabinet:
         copy_media = True if media_only else (not bool(getattr(args, "no_media", False)))
         force_dmd = bool(getattr(args, "force_dmd_ini", False))
         migrate_dmd = bool(getattr(args, "migrate_dmd_positions", False)) or force_dmd
-        gen_nix = bool(getattr(args, "generate_nix", False))
+        fulldmd_mode = normalize_fulldmd_mode(
+            getattr(args, "fulldmd_mode", None),
+            generate_nix=bool(getattr(args, "generate_nix", False)),
+        )
+        gen_nix = fulldmd_mode in {"nix", "pup-video"}
         raw_dmd_origin = getattr(args, "dmd_origin", None)
         explicit_dmd_origin: tuple[int, int] | None = None
         if raw_dmd_origin:
@@ -8877,6 +9194,7 @@ class Cabinet:
             dmddevice_global=dmd_global_str,
             migrate_dmd_positions=migrate_dmd,
             force_dmd_ini=force_dmd,
+            fulldmd_mode=fulldmd_mode,
             generate_nix=gen_nix,
             ffmpeg_path=ffmpeg_bin,
             default_dmd_cutout=default_cutout,
@@ -9099,7 +9417,12 @@ def execute_transfer(transfer: Transfer, dry_run: bool) -> str:
             return "planned"
         if not transfer.dest.exists():
             return "skipped-missing"
-        if not transfer.dest.is_dir() or _dir_has_real_files(transfer.dest):
+        is_marked_fulldmd_pup = (
+            transfer.kind == "pup_fulldmd_cleanup"
+            and transfer.dest.is_dir()
+            and (transfer.dest / FULLDMD_PUP_MARKER).is_file()
+        )
+        if not is_marked_fulldmd_pup and (not transfer.dest.is_dir() or _dir_has_real_files(transfer.dest)):
             return "skipped-not-empty"
         shutil.rmtree(transfer.dest)
         parent = transfer.dest.parent
@@ -9161,7 +9484,7 @@ def execute_transfer(transfer: Transfer, dry_run: bool) -> str:
             data = transfer.payload if transfer.payload is not None else empty_compound_file()
             _atomic_write_bytes(transfer.dest, data)
             return "created"
-        if transfer.kind in {"ini", "nix", "pup_displays"} and transfer.payload is not None:
+        if transfer.kind in {"ini", "nix", "pup_displays", "pup_fulldmd_cfg"} and transfer.payload is not None:
             _atomic_write_bytes(transfer.dest, transfer.payload)
             return "created"
         return "skipped"
@@ -9285,7 +9608,7 @@ def _transfer_create_size(transfer: Transfer) -> int:
         return len(transfer.note.encode("ascii", errors="replace"))
     if transfer.action == "EXTRACT":
         return 262144  # Estimated ~256 KB PNG extracted frame
-    if transfer.kind in {"ini", "nix", "pup_displays"} and transfer.payload is not None:
+    if transfer.kind in {"ini", "nix", "pup_displays", "pup_fulldmd_cfg"} and transfer.payload is not None:
         return len(transfer.payload)
     return 0
 
@@ -10504,12 +10827,19 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--parked-b2s", default="auto", help="Restore parked backglasses as .directb2s: 'auto' (XML-sniff any parked file, default), 'none', or comma-separated suffixes like '.BG,.directb2s.bak'")
     parser.add_argument("--migrate-dmd-positions", action="store_true", help="Convert VPinMAME/DmdDevice.ini per-ROM overrides (disabled DMDs and custom positions/sizes) into per-table [ScoreView] sections in <TableName>.ini")
     parser.add_argument("--force-dmd-ini", action="store_true", help="Also merge [ScoreView] into already-existing 10.9 <TableName>.ini files (preserves all other 10.9 table settings; implies --migrate-dmd-positions)")
+    parser.add_argument(
+        "--fulldmd-mode",
+        choices=list(FULLDMD_MODES),
+        default=None,
+        help="FullDMD background mode on ScoreView: 'none' (Off / 4:1 DMD only), 'nix' (Static PNG <TableName>.nix layout), or 'pup-video' (Animated Video FullDMD PuP-Pack from Popper media + automatic .nix fallback)",
+    )
     parser.add_argument("--generate-nix", action="store_true", help="Generate dual-mode Nixie <TableName>.nix FullDMD layouts from Popper DMD media (16:9 static PNG for direct launch + 4:1 DMD-only for Popper .mp4; uses ffmpeg/PinUPSystem\\Recordings\\ffmpeg.exe if present)")
     parser.add_argument("--dmd-origin", default=None, help="Optional DMD monitor origin X,Y (e.g. 6400,0) for --migrate-dmd-positions when running off-cabinet (auto-detected on Windows or from VPX 10.9 VPinballX.ini)")
     parser.add_argument("--vpx109-ini", default=None, help="Optional path to VPX 10.9 global VPinballX.ini (auto-detected from %%APPDATA%%\\VPinballX\\10.9\\VPinballX.ini on Windows)")
     parser.add_argument("--fix-vpx109-ini", action="store_true", help="Apply recommended Tier 1 fixes (ScoreView priorities, Windowed mode, DOFPath, Frontend TableFolders) to VPX 10.9 VPinballX.ini with an automatic timestamped backup")
     parser.add_argument("--popper-add-109", action="store_true", help="Opt-in: create/update a VPX 10.9 emulator in PUPDatabase.db (sharing existing POPMedia) and import migrated 10.9 tables (Popper must be closed; automatic SQLite backup)")
     parser.add_argument("--popper-emu-name", default=DEFAULT_POPPER_109_EMU_NAME, help=f"Emulator name to use with --popper-add-109 (default: {DEFAULT_POPPER_109_EMU_NAME!r})")
+    parser.add_argument("--popper-keep-displays", action="store_true", help="With --popper-add-109, copy 10.8's KeepDisplays setting onto the 10.9 emulator instead of clearing it so Popper keeps driving overlays behind VPX 10.9")
     parser.add_argument("--no-popper-playlists", action="store_true", help="With --popper-add-109, skip cloning manual playlist memberships and creating a VPX 10.9 SQL playlist")
     parser.add_argument("--retire-from-108", action="store_true", help="Safely move verified 10.8 tables (and unshared resources) into a reversible staging folder and remove their 10.8 Popper entries (uses --only or Verified tables in migration_state.json)")
     parser.add_argument("--retire-staging", default=None, help=f"Staging folder root for --retire-from-108 / --list-retired / --restore-retired (default: <source-vpx>/{DEFAULT_RETIRE_STAGING_DIRNAME})")
@@ -10557,6 +10887,16 @@ def run_init(args: argparse.Namespace, explicit_dests: set[str] | None = None) -
         else suggest_dest_tables(discovered, scan_root)
     )
     mode = "hardlink" if args.hardlink else ("move" if args.move else "copy")
+    init_migrate_dmd = (
+        bool(args.migrate_dmd_positions or args.force_dmd_ini)
+        if (explicit_dests and ("migrate_dmd_positions" in explicit_dests or "force_dmd_ini" in explicit_dests))
+        else True
+    )
+    init_fulldmd_mode = (
+        normalize_fulldmd_mode(args.fulldmd_mode, generate_nix=bool(args.generate_nix))
+        if (explicit_dests and ("fulldmd_mode" in explicit_dests or "generate_nix" in explicit_dests))
+        else "pup-video"
+    )
     content = render_config_ini(
         discovered,
         dest_tables=dest_tables,
@@ -10568,11 +10908,12 @@ def run_init(args: argparse.Namespace, explicit_dests: set[str] | None = None) -
         empty_vpreg=bool(args.empty_vpreg),
         split_parents=not args.no_split_parents,
         parked_b2s=args.parked_b2s,
-        migrate_dmd_positions=bool(args.migrate_dmd_positions or args.force_dmd_ini),
+        migrate_dmd_positions=init_migrate_dmd,
         force_dmd_ini=bool(args.force_dmd_ini),
         generate_nix=bool(args.generate_nix),
         dmd_origin=str(args.dmd_origin or ""),
         html_report=not args.no_html,
+        fulldmd_mode=init_fulldmd_mode,
     )
     _atomic_write_bytes(out_path, content.encode("utf-8"))
     print(f"\nWrote config file: {out_path.resolve()}")
@@ -10724,6 +11065,7 @@ def run_interactive(args: argparse.Namespace) -> int:
             copy_media=copy_media,
             migrate_dmd_positions=migrate_dmd,
             force_dmd_ini=force_dmd,
+            fulldmd_mode=fulldmd_mode,
             generate_nix=gen_nix,
             dmd_origin=dmd_origin_str,
         )
@@ -11105,6 +11447,7 @@ def run(args: argparse.Namespace) -> int:
                 emu_name=str(getattr(args, "popper_emu_name", DEFAULT_POPPER_109_EMU_NAME)),
                 copy_playlists=copy_pl,
                 create_playlist=copy_pl,
+                clear_keep_displays=not bool(getattr(args, "popper_keep_displays", False)),
                 dry_run=dry_run,
                 include_planned_unmigrated=dry_run,
             )
@@ -12859,6 +13202,10 @@ def run_self_test() -> int:
                     PlayListID INTEGER, GameID INTEGER, Visible INTEGER,
                     DisplayOrder INTEGER, LastPlayed TEXT, NumPlayed INTEGER, isFav INTEGER
                 );
+                CREATE TABLE GamesExtra (
+                    GameID INTEGER PRIMARY KEY,
+                    gNotes TEXT
+                );
                 """
             )
             tconn.execute(
@@ -12867,16 +13214,19 @@ def run_self_test() -> int:
                 (str(tr_tables), str(tr_media), str(tr_vpx)),
             )
             tconn.execute(
-                "INSERT INTO Games (GameID, EMUID, GameName, GameFileName, GameDisplay, GameYear, Manufact, TAGS, ROM, VISIBLE, ALTEXE) "
-                "VALUES (10, 1, 'Alpha', 'Alpha.vpx', 'Alpha Table', 1995, 'Bally', 'WPC', 'shared_rom', 1, 'VPinballX_GL.exe')"
+                "INSERT INTO Games (GameID, EMUID, GameName, GameFileName, GameDisplay, GameYear, Manufact, TAGS, ROM, VISIBLE, ALTEXE, GKeepDisplays) "
+                "VALUES (10, 1, 'Alpha', 'Alpha.vpx', 'Alpha Table', 1995, 'Bally', 'WPC', 'shared_rom', 1, 'VPinballX_GL.exe', '5')"
             )
             tconn.execute(
                 "INSERT INTO Games (GameID, EMUID, GameName, GameFileName, GameDisplay, GameYear, Manufact, TAGS, ROM, VISIBLE, ALTEXE) "
                 "VALUES (11, 1, 'Beta', 'Beta.vpx', 'Beta Table', 1996, 'Williams', 'WPC', 'shared_rom', 1, NULL)"
             )
             tconn.execute(
-                "INSERT INTO GamesStats (GameID, LastPlayed, NumberPlays, TimePlayedSecs) "
-                "VALUES (10, '2026-01-10 12:00:00', 7, 1400)"
+                "INSERT INTO GamesStats (GameID, LastPlayed, NumberPlays, TimePlayedSecs, HighScores) "
+                "VALUES (10, '2026-01-10 12:00:00', 7, 1400, '1. GC 50,000,000')"
+            )
+            tconn.execute(
+                "INSERT INTO GamesExtra (GameID, gNotes) VALUES (10, 'Custom cabinet note for Alpha')"
             )
             tconn.execute(
                 "INSERT INTO PlayLists (PlayListID, PlayName, PlayDisplay, Visible, PlayListType) "
@@ -12972,18 +13322,24 @@ def run_self_test() -> int:
         vconn = sqlite3.connect(str(tr_db))
         try:
             row_a109 = vconn.execute(
-                "SELECT GameFileName, ALTEXE, GameName FROM Games WHERE EMUID = ? AND GameName = 'Alpha'",
+                "SELECT GameFileName, ALTEXE, GameName, GKeepDisplays FROM Games WHERE EMUID = ? AND GameName = 'Alpha'",
                 (pop_run.emu109_id,),
             ).fetchone()
-            assert row_a109 == ("Alpha\\Alpha.vpx", None, "Alpha"), row_a109
+            assert row_a109 == ("Alpha\\Alpha.vpx", None, "Alpha", None), row_a109
             emu_media = vconn.execute(
-                "SELECT DirMedia FROM Emulators WHERE EMUID = ?", (pop_run.emu109_id,)
+                "SELECT DirMedia, KeepDisplays FROM Emulators WHERE EMUID = ?", (pop_run.emu109_id,)
             ).fetchone()
-            assert emu_media and emu_media[0] == str(tr_media)
+            assert emu_media == (str(tr_media), ""), emu_media
             # Record 10.9 play stat for Alpha so stats merge & prefer_109 can be tested
             gid_a109 = vconn.execute(
                 "SELECT GameID FROM Games WHERE EMUID = ? AND GameName = 'Alpha'", (pop_run.emu109_id,)
             ).fetchone()[0]
+            extra_a109 = vconn.execute(
+                "SELECT gNotes FROM GamesExtra WHERE GameID = ?", (gid_a109,)
+            ).fetchone()
+            assert extra_a109 == ("Custom cabinet note for Alpha",), extra_a109
+            # Simulate an older rc1..rc3 10.9 emulator with KeepDisplays='5' and verify re-run clears it
+            vconn.execute("UPDATE Emulators SET KeepDisplays = '5' WHERE EMUID = ?", (pop_run.emu109_id,))
             vconn.execute(
                 "INSERT INTO GamesStats (GameID, LastPlayed, NumberPlays, TimePlayedSecs) "
                 "VALUES (?, '2026-02-01 18:00:00', 2, 300)",
@@ -12992,18 +13348,37 @@ def run_self_test() -> int:
             vconn.commit()
         finally:
             vconn.close()
-        # Idempotent re-run adds 0
+        # Idempotent re-run adds 0 and clears stale KeepDisplays on existing 10.9 emulator
         pop_rerun = execute_popper_add_109(tr_db, [p_alpha, p_beta], tr_dest, dry_run=False)
         assert pop_rerun.added_count == 0
+        vconn = sqlite3.connect(str(tr_db))
+        try:
+            kd_after = vconn.execute(
+                "SELECT KeepDisplays FROM Emulators WHERE EMUID = ?", (pop_run.emu109_id,)
+            ).fetchone()
+            assert kd_after == ("",), kd_after
+        finally:
+            vconn.close()
         # prefer_109 picks up newer 10.9 last_run while keeping max start_count
         pop_pref = load_popper_games(tr_db, prefer_109=True)
         assert pop_pref["alpha.vpx"].start_count == 7
         assert pop_pref["alpha.vpx"].last_run == "2026-02-01T18:00:00"
 
-        # 4. Verification state persistence
+        # 4. Verification state + last_options persistence (mutual preservation)
+        assert load_last_scan_options(tr_dest) == {}
+        save_last_scan_options(tr_dest, {"recursive": True, "skip_menu_media": True, "mode": "copy"})
+        assert load_last_scan_options(tr_dest) == {
+            "recursive": True,
+            "skip_menu_media": True,
+            "mode": "copy",
+        }
         set_table_verification_state(tr_dest, "Alpha", "verified", "plays great")
         loaded_st = load_migration_state(tr_dest)
         assert loaded_st["alpha"]["status"] == "verified" and loaded_st["alpha"]["note"] == "plays great"
+        assert load_last_scan_options(tr_dest)["recursive"] is True
+        save_last_scan_options(tr_dest, {"recursive": True, "generate_nix": True, "mode": "copy"})
+        assert load_migration_state(tr_dest)["alpha"]["status"] == "verified"
+        assert load_last_scan_options(tr_dest)["generate_nix"] is True
 
         # 5. Retire Alpha only -> stages Alpha.vpx + Alpha.directb2s, KEEPS shared_rom.zip & POPMedia, merges 10.8 stats into 10.9
         ret_res = execute_retire_tables(
@@ -13017,9 +13392,9 @@ def run_self_test() -> int:
         try:
             assert vconn.execute("SELECT COUNT(*) FROM Games WHERE GameID = 10").fetchone()[0] == 0
             st109 = vconn.execute(
-                "SELECT NumberPlays, TimePlayedSecs FROM GamesStats WHERE GameID = ?", (gid_a109,)
+                "SELECT NumberPlays, TimePlayedSecs, HighScores FROM GamesStats WHERE GameID = ?", (gid_a109,)
             ).fetchone()
-            assert st109 == (9, 1700), st109
+            assert st109 == (9, 1700, "1. GC 50,000,000"), st109
         finally:
             vconn.close()
 
@@ -13048,6 +13423,138 @@ def run_self_test() -> int:
         )
         assert ret_both.retired_count == 2
         assert not (tr_roms / "shared_rom.zip").exists(), "Shared ROM should retire once no 10.8 table remains"
+
+        # 8. FullDMD pup-video mode: ROM + Menu .mp4 -> PuP-Pack + displays.pup + Priority.PUP=40;
+        #    non-ROM / static PNG -> .nix fallback; never touches real PuP-Pack; marker-only cleanup
+        assert normalize_fulldmd_mode(None, generate_nix=False) == "none"
+        assert normalize_fulldmd_mode(None, generate_nix=True) == "nix"
+        assert normalize_fulldmd_mode("animated") == "pup-video"
+        fd_root = cabinet_path / "fulldmd_test"
+        fd_tables = fd_root / "Visual Pinball" / "Tables"
+        fd_vpm = fd_root / "Visual Pinball" / "VPinMAME"
+        fd_roms = fd_vpm / "roms"
+        fd_media = fd_root / "PinUPSystem" / "POPMedia" / "Visual Pinball X"
+        fd_pup = fd_root / "PinUPSystem" / "PUPVideos"
+        fd_dest = fd_root / "VPX109" / "Tables"
+        for p in (fd_tables, fd_roms, fd_media / "Menu", fd_pup):
+            p.mkdir(parents=True, exist_ok=True)
+        (fd_roms / "afm_113b.zip").write_bytes(b"PK\x05\x06" + b"\x00" * 18)
+        (fd_roms / "mm_109c.zip").write_bytes(b"PK\x05\x06" + b"\x00" * 18)
+        (fd_roms / "tz_94h.zip").write_bytes(b"PK\x05\x06" + b"\x00" * 18)
+        (fd_vpm / "DmdDevice.ini").write_text(
+            "[virtualdmd]\nleft = 6472\ntop = 588\nwidth = 1776\nheight = 444\n\n"
+            "[afm_113b]\nvirtualdmd left = 6510\nvirtualdmd top = 620\nvirtualdmd width = 1696\nvirtualdmd height = 424\n",
+            encoding="utf-8",
+        )
+        # ROM table with Menu .mp4
+        (fd_tables / "AFM.vpx").write_bytes(
+            build_compound_file({"GameStg": {"GameData": b'Const cGameName = "afm_113b"\n'}})
+        )
+        (fd_tables / "AFM.directb2s").write_text("<DirectB2SData/>", encoding="utf-8")
+        (fd_media / "Menu" / "AFM.mp4").write_bytes(b"fake-mp4-video")
+        # Non-ROM table with static Menu .png -> falls back to .nix
+        (fd_tables / "OrigTable.vpx").write_bytes(
+            build_compound_file({"GameStg": {"GameData": b"Sub Table1_Init\nEnd Sub\n"}})
+        )
+        (fd_tables / "OrigTable.directb2s").write_text("<DirectB2SData/>", encoding="utf-8")
+        (fd_media / "Menu" / "OrigTable.png").write_bytes(b"fake-png")
+        # ROM table with static Menu .png -> falls back to .nix
+        (fd_tables / "MMStatic.vpx").write_bytes(
+            build_compound_file({"GameStg": {"GameData": b'Const cGameName = "mm_109c"\n'}})
+        )
+        (fd_tables / "MMStatic.directb2s").write_text("<DirectB2SData/>", encoding="utf-8")
+        (fd_media / "Menu" / "MMStatic.png").write_bytes(b"fake-png-mm")
+        # ROM table with pre-existing real user PuP-Pack in destination (no marker) -> NEVER overwritten
+        (fd_tables / "TZRealPup.vpx").write_bytes(
+            build_compound_file({"GameStg": {"GameData": b'Const cGameName = "tz_94h"\n'}})
+        )
+        (fd_tables / "TZRealPup.directb2s").write_text("<DirectB2SData/>", encoding="utf-8")
+        (fd_media / "Menu" / "TZRealPup.mp4").write_bytes(b"tz-mp4")
+        real_pup_dest = fd_dest / "TZRealPup" / "pupvideos" / "tz_94h"
+        real_pup_dest.mkdir(parents=True, exist_ok=True)
+        (real_pup_dest / "screens.pup").write_text("user-real-screens\r\n", encoding="utf-8")
+
+        fd_args = build_parser().parse_args(
+            [
+                "--no-config",
+                "--fulldmd-mode", "pup-video",
+                "--migrate-dmd-positions",
+                "--dmd-origin", "6400,0",
+                "--source-vpx", str(fd_root / "Visual Pinball"),
+                "--source-tables", str(fd_tables),
+                "--source-vpinmame", str(fd_vpm),
+                "--source-roms", str(fd_roms),
+                "--source-popper-media", str(fd_media),
+                "--source-pupvideos", str(fd_pup),
+                "--dest-tables", str(fd_dest),
+            ]
+        )
+        fd_cab = Cabinet.open(fd_args)
+        assert fd_cab.fulldmd_mode == "pup-video" and fd_cab.generate_nix is True
+        fd_cab.ffmpeg_path = None  # keep self-test deterministic across hosts with/without ffmpeg
+        p_afm = analyze_table(fd_tables / "AFM.vpx", fd_cab, {})
+        p_orig = analyze_table(fd_tables / "OrigTable.vpx", fd_cab, {})
+        p_mm_png = analyze_table(fd_tables / "MMStatic.vpx", fd_cab, {})
+        p_tz_real = analyze_table(fd_tables / "TZRealPup.vpx", fd_cab, {})
+
+        # Verify --move never moves pup_fulldmd out of POPMedia, while --hardlink links it
+        apply_share_policy([p_afm], move=True, hardlink=False)
+        afm_vid_tr = next(t for t in p_afm.transfers if t.kind == "pup_fulldmd")
+        assert afm_vid_tr.action == "COPY", afm_vid_tr.action
+        apply_share_policy([p_afm], move=False, hardlink=True)
+        assert afm_vid_tr.action == "LINK", afm_vid_tr.action
+        apply_share_policy([p_afm, p_orig, p_mm_png, p_tz_real], move=False, hardlink=False)
+        for tplan in (p_afm, p_orig, p_mm_png, p_tz_real):
+            for tr in tplan.transfers:
+                execute_transfer(tr, dry_run=False)
+
+        afm_pup = fd_dest / "AFM" / "pupvideos" / "afm_113b"
+        assert (afm_pup / "FullDMD" / "bg.mp4").read_bytes() == b"fake-mp4-video"
+        assert (afm_pup / FULLDMD_PUP_MARKER).is_file()
+        assert "5,FullDMD,FullDMD,bg.mp4,1,ForceBack,," in (afm_pup / "screens.pup").read_text(encoding="utf-8")
+        assert "5,FullDMD,FullDMD,1,0,0,1,0" in (afm_pup / "playlists.pup").read_text(encoding="utf-8")
+        assert "1,1,FullDMD BG,D0,5,FullDMD,bg.mp4,0,1,,,,SetBG,0" in (afm_pup / "triggers.pup").read_text(encoding="utf-8")
+        disp_json = json.loads((afm_pup / "displays.pup").read_text(encoding="utf-8"))
+        assert disp_json == {
+            "Displays": [{"Target": "ScoreView", "X": 110, "Y": 620, "W": 1696, "H": 424}]
+        }, disp_json
+        afm_ini_vals = read_ini_values(fd_dest / "AFM" / "AFM.ini").get("scoreview", {})
+        assert afm_ini_vals.get("priority.pup") == "40", afm_ini_vals
+        assert "scoreviewwndx" not in afm_ini_vals
+        assert not (fd_dest / "AFM" / "AFM_Popper.ini").exists()
+        assert not (fd_dest / "AFM" / "AFM.nix").exists()
+
+        # Non-ROM and static PNG tables fell back to .nix
+        assert (fd_dest / "OrigTable" / "OrigTable.nix").is_file()
+        assert (fd_dest / "MMStatic" / "MMStatic.nix").is_file()
+        # Real user PuP-Pack without marker was NOT overwritten
+        assert (real_pup_dest / "screens.pup").read_text(encoding="utf-8").strip() == "user-real-screens"
+        assert not (real_pup_dest / FULLDMD_PUP_MARKER).exists()
+
+        # Switching back to fulldmd_mode="none" with force_dmd_ini=True cleans up ONLY marker folders
+        fd_off_args = build_parser().parse_args(
+            [
+                "--no-config",
+                "--fulldmd-mode", "none",
+                "--force-dmd-ini",
+                "--source-vpx", str(fd_root / "Visual Pinball"),
+                "--source-tables", str(fd_tables),
+                "--source-vpinmame", str(fd_vpm),
+                "--source-roms", str(fd_roms),
+                "--source-popper-media", str(fd_media),
+                "--source-pupvideos", str(fd_pup),
+                "--dest-tables", str(fd_dest),
+            ]
+        )
+        fd_off_cab = Cabinet.open(fd_off_args)
+        p_afm_off = analyze_table(fd_tables / "AFM.vpx", fd_off_cab, {})
+        p_tz_off = analyze_table(fd_tables / "TZRealPup.vpx", fd_off_cab, {})
+        assert not any(t.kind == "pup_fulldmd_cleanup" for t in p_tz_off.transfers)
+        cleanup_trs = [t for t in p_afm_off.transfers if t.kind == "pup_fulldmd_cleanup"]
+        assert len(cleanup_trs) == 1 and cleanup_trs[0].action == "REMOVE"
+        assert execute_transfer(cleanup_trs[0], dry_run=False) == "removed"
+        assert not afm_pup.exists()
+        assert (real_pup_dest / "screens.pup").is_file()
     print("self-test passed")
     return 0
 
