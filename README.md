@@ -37,13 +37,16 @@ python3 migrate_vpx109.py
 
 ## ✨ New & Improved
 
-- **Opt-In Popper 10.9 Import & Multi-Day Retire-to-Staging:** Add migrated tables straight into a new `"Visual Pinball X 10.9"` Popper emulator (sharing your existing `POPMedia` and cloning playlists/metadata), track `Verified` / `Needs Fix` notes across sessions in `migration_state.json` alongside live "Played in 10.9" badges, and safely retire verified 10.8 tables into `_retired_to_109/` (keeping shared 10.8 ROMs/assets and `POPMedia` intact, merging 10.8 play stats into 10.9, with 1-click Restore).
-- **Media & `.info` Sync Refresh (`Sync Media & .info` / `--update-media`):** Re-sync updated Popper media (newer or changed size) and refresh `<TableName>.info` metadata & play stats in already-migrated 10.9 folders without clobbering VPX-owned keys.
-- **Sibling Sidecar Folders & `--include-ignored`:** Migrates `.UltraDMD`, `.Flex`, table-named, and script-quoted resource folders next to `.vpx` files, lists any unclaimed folders for review, and renames `--include-tests` → `--include-ignored` (alias kept).
 - **Windows Portable ZIPs:** Ready-to-run builds (slim `11 MB` or bundled with `ffmpeg.exe`) — no Python install needed.
 - **`VPinballX.ini` Health Check & Fixer:** Checks `%APPDATA%\VPinballX\10.9\VPinballX.ini` (`[ScoreView]`, `[Backglass]`, and `[Topper]` rendering priorities, Windowed ScoreView, `DOFPath`, Frontend folder) and applies selected fixes with a timestamped backup — or warns if run off-cabinet / before 10.9 has been launched.
 - **`DmdDevice.ini`, `B2STableSettings.xml` & PinMAME Overrides:** Auto-migrates `[ScoreView]`, `[Plugin.B2S]`, and `[Plugin.PinMAME] Cheat=1` into per-table `.ini` files (preserving existing 10.9 tweaks), and auto-fixes off-DMD-screen `DmdDevice.ini` overrides on 3-screen B2S tables (like *Diner*).
 - **Frontend `(ScoreView)` Videos, Dual-Mode `.nix` & PuP FullDMD (`displays.pup`):** Maps Popper's full-screen `FullDMD`/`Menu` videos to `(ScoreView)` for VPX 10.9's Mini Frontend, keeps `.nix` static frames as `(Nixie)`, sets `Priority.B2S = 40` / `Priority.PUP = 40` + `displays.pup`, cleans empty `PUPVideos` folders, and checks Serum `.cROMc` and DirectOutput before you launch.
+
+### 🚧 Coming Soon *(testing in [`v1.0.8` pre-release](https://github.com/sharkusk/vpx109-migrator/releases))*
+
+- **Opt-In Popper 10.9 Import & Multi-Day Retire-to-Staging:** Add migrated tables straight into a new `"Visual Pinball X 10.9"` Popper emulator (sharing your existing `POPMedia` and cloning playlists/metadata), track `Verified` / `Needs Fix` notes across sessions in `migration_state.json` alongside live "Played in 10.9" badges, and safely retire verified 10.8 tables into `_retired_to_109/` (keeping shared 10.8 ROMs/assets and `POPMedia` intact, merging 10.8 play stats into 10.9, with 1-click Restore).
+- **Media & `.info` Sync Refresh (`Sync Media & .info` / `--update-media`):** Re-sync updated Popper media (newer or changed size) and refresh `<TableName>.info` metadata & play stats in already-migrated 10.9 folders without clobbering VPX-owned keys.
+- **Sibling Sidecar Folders & `--include-ignored`:** Migrates `.UltraDMD`, `.Flex`, table-named, and script-quoted resource folders next to `.vpx` files, lists any unclaimed folders for review, and renames `--include-tests` → `--include-ignored` (alias kept).
 
 ---
 
@@ -92,8 +95,8 @@ At a glance, the migrator handles every piece of a legacy cabinet — click any 
 - **Aliases & Saves:** Follows `VPMAlias.txt` + `VPMAlias.*.txt`, generates per-table `pinmame/alias.txt`, copies `nvram/`, `cfg/`, and `samples/`, and seeds aliased saves from the base ROM when needed.
 - **Per-Table `VPReg.stg` Splitting:** Pure-Python MS-CFB v3/v4 reader/writer isolates each table's `SaveValue`/`LoadValue` registry keys into its own `user/VPReg.stg` (or writes an empty registry with `--empty-vpreg`).
 - **Colorizations, AltSound, PuP-Packs, Music & DMDs:** Splits `altcolor/` into `serum/<rom>/` and `vni/<rom>/` (renaming `pin2dmd.*` to match the active ROM), preserves `Music/` subfolders and dynamic `PlayMusic` folders, copies **UltraDMD** (`SetProjectFolder`) and **FlexDMD** (`.ProjectFolder =`) folders, external non-core `.vbs` scripts, `.pov`/`.ini`/`.directb2s`, and XML-sniffs parked backglasses (`.directb2s.bak`, `.directb2s.disabled`, `.BG`, etc.) to restore them cleanly.
-- **Popper Media & `.info`:** Copies per-table media into `medias/(Type) <Table>.ext`, writes VPX 10.9 `<Table>.info` JSON metadata with play stats, and supports **Sync Media & `.info`** (`--media-only` + optional `--update-media`) to refresh `.info` metadata/play stats and replace updated media files later without clobbering VPX-owned sections.
-- **Sibling Sidecar Folders:** Detects and migrates resource folders sitting flat next to `.vpx` files (`.UltraDMD`, `.Flex`, `<TableName>*`, or folders referenced in the script) and reports any unclaimed folders for manual review.
+- **Popper Media & `.info`:** Copies per-table media into `medias/(Type) <Table>.ext`, writes VPX 10.9 `<Table>.info` JSON metadata with play stats, and supports syncing media later with `--media-only` *(coming soon in `v1.0.8`: **Sync Media & `.info`** / `--update-media` to refresh `.info` metadata/stats and replace updated media files without clobbering VPX-owned sections)*.
+- **Sibling Sidecar Folders *(coming soon in `v1.0.8`)*:** Detects and migrates resource folders sitting flat next to `.vpx` files (`.UltraDMD`, `.Flex`, `<TableName>*`, or folders referenced in the script) and reports any unclaimed folders for manual review.
 - **Action Needed vs Info Notes:** Separates items requiring attention (encrypted `.pac`, `VPinSPA.Controller`, missing ROMs, legacy overrides) from informational notes.
 
 </details>
@@ -133,7 +136,7 @@ At a glance, the migrator handles every piece of a legacy cabinet — click any 
 </details>
 
 <details>
-<summary><strong>6. Multi-Day Popper 10.9 Transition, Verification &amp; Reversible Retire-to-Staging</strong></summary>
+<summary><strong>6. Multi-Day Popper 10.9 Transition, Verification &amp; Reversible Retire-to-Staging <em>(Coming Soon &mdash; v1.0.8 pre-release)</em></strong></summary>
 
 Transition a large cabinet at your own pace over days or weeks:
 
@@ -273,11 +276,11 @@ Then copy `VisualPinball109\Tables` onto your cabinet PC (on macOS, you can stri
 | `--generate-nix` | Generate dual-mode `<TableName>.nix` FullDMD layouts from Popper `KeepDisplays` media (saves static PNG as `(Nixie)` via `ffmpeg`). |
 | `--vpx109-ini FILE` / `--fix-vpx109-ini` | Inspect a specific `VPinballX.ini` (auto-detected on Windows) and apply recommended Tier 1 fixes with a timestamped `.bak-*` backup. |
 | `--dmd-origin X,Y` | Optional DMD monitor origin override (e.g. `6400,0`) when scanning off-cabinet without `PinUpPlayer.ini`. |
-| `--no-media` / `--media-only` / `--update-media` / `--skip-menu-media` | Skip copying Popper media, sync media &amp; refresh `.info` metadata/stats into existing 10.9 folders, replace existing `medias/` files when newer/changed size, or skip Popper's `Menu` folder. |
-| `--popper-add-109` / `--popper-emu-name NAME` / `--no-popper-playlists` | Opt-in: create/update a VPX 10.9 emulator in `PUPDatabase.db` sharing `POPMedia` and import migrated 10.9 tables (Popper closed + automatic SQLite backup; respects `--dry-run`/`--execute`). |
-| `--retire-from-108` / `--retire-staging DIR` / `--no-merge-stats` / `--no-retire-popper` | Move verified 10.8 tables &amp; unshared resources to `_retired_to_109/<timestamp>/` and remove 10.8 Popper rows (merging play stats into 10.9; uses `--only` or `Verified` tables in `migration_state.json`). |
-| `--list-retired` / `--restore-retired TABLE` | List staged retirement batches or restore a retired table's 10.8 files and Popper DB rows (pass `--execute` to apply). |
-| `--recursive` / `--include-ignored` | Scan subfolders under Tables, or also include tables on Popper's `IgnoreFileScan` list (`--include-tests` is the old name and still works). |
+| `--no-media` / `--media-only` / `--update-media` / `--skip-menu-media` | Skip copying Popper media, sync media later into existing 10.9 folders, replace existing `medias/` files &amp; refresh `.info` *(v1.0.8 pre-release)*, or skip Popper's `Menu` folder. |
+| `--popper-add-109` / `--popper-emu-name NAME` / `--no-popper-playlists` | *(v1.0.8 pre-release)* Opt-in: create/update a VPX 10.9 emulator in `PUPDatabase.db` sharing `POPMedia` and import migrated 10.9 tables (Popper closed + automatic SQLite backup; respects `--dry-run`/`--execute`). |
+| `--retire-from-108` / `--retire-staging DIR` / `--no-merge-stats` / `--no-retire-popper` | *(v1.0.8 pre-release)* Move verified 10.8 tables &amp; unshared resources to `_retired_to_109/<timestamp>/` and remove 10.8 Popper rows (merging play stats into 10.9; uses `--only` or `Verified` tables in `migration_state.json`). |
+| `--list-retired` / `--restore-retired TABLE` | *(v1.0.8 pre-release)* List staged retirement batches or restore a retired table's 10.8 files and Popper DB rows (pass `--execute` to apply). |
+| `--recursive` / `--include-ignored` | Scan subfolders under Tables, or also include tables on Popper's `IgnoreFileScan` list (`--include-ignored` is in `v1.0.8` pre-release; `--include-tests` works in all versions). |
 | `--empty-vpreg` / `--no-split-parents` | Write empty `user/VPReg.stg` files, or skip split-set parent ROM zips. |
 | `--parked-b2s MODE` | Restore parked backglasses: `auto` (XML-sniff, default), `none`, or comma-separated suffixes. |
 | `--no-html` / `--self-test` / `--version` | Skip HTML report, run built-in tests, or print version. |
@@ -297,4 +300,4 @@ This tool leaves `PUPDatabase.db`, DirectOutput, and your 10.8 install intact so
    - **Backglass:** `PUP = 30` · `B2S = 20` · `Nixie = 10` · `Frontend = 0` *(prevents static Frontend images from covering live animated `.directb2s` / PUP backglasses)*
    - **Topper:** `PUP = 20` · `Nixie = 10` · `Frontend = 0`
 2. **Check DirectOutput (DOF):** Point VPX 10.9's **DOF Folder (`DOFPath`)** at `C:\DirectOutput` and review any DOF Pre-Flight warnings in your migration report (`directoutputconfig` junction & `<IniFilesPath>`).
-3. **Add tables to PinUP Popper (VPX 10.9):** Either click **Add Migrated to Popper 10.9…** in the Web UI (or run `--popper-add-109 --execute` with Popper closed) to automatically create the `"Visual Pinball X 10.9"` emulator sharing your existing `POPMedia`, clone playlists, and add a VPX 10.9 SQL playlist — or add it manually launching `VPinballX_BGFX64.exe -play "[GAMEFULLNAME]"` with **subfolder scanning** enabled. As you verify tables in 10.9 over time, mark them **✓ Verified** and use **Retire Verified from 10.8…** to safely stage old 10.8 copies into `_retired_to_109/`.
+3. **Add a VPX 10.9 emulator in PinUP Popper** launching `VPinballX_BGFX64.exe -play "[GAMEFULLNAME]"` with **subfolder scanning** enabled (or `-Ini "%APPDATA%\VPinballX\10.9\VPinballX_Popper.ini"` if using dual-mode `.nix` + Popper `.mp4` backgrounds), and widen your playlist SQL to include both 10.8 and 10.9 while testing. *(Coming soon in `v1.0.8` pre-release: automate this with **Add Migrated to Popper 10.9…** / `--popper-add-109` and safely retire verified 10.8 copies into `_retired_to_109/` with **Retire Verified from 10.8…**.)*
