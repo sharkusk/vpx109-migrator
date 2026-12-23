@@ -13492,6 +13492,8 @@ def run_self_test() -> int:
         fd_cab = Cabinet.open(fd_args)
         assert fd_cab.fulldmd_mode == "pup-video" and fd_cab.generate_nix is True
         fd_cab.ffmpeg_path = None  # keep self-test deterministic across hosts with/without ffmpeg
+        fd_cab.display_monitors = []  # keep --dmd-origin 6400,0 deterministic on single-monitor Windows CI runners
+        fd_cab.default_dmd_monitor = None
         p_afm = analyze_table(fd_tables / "AFM.vpx", fd_cab, {})
         p_orig = analyze_table(fd_tables / "OrigTable.vpx", fd_cab, {})
         p_mm_png = analyze_table(fd_tables / "MMStatic.vpx", fd_cab, {})
