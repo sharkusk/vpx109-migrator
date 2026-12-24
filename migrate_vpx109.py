@@ -99,7 +99,7 @@ except ImportError:  # pure-Python CompoundFileReader handles .vpx and VPReg.stg
     olefile = None  # type: ignore[assignment]
 
 
-__version__ = "1.0.8-rc5"
+__version__ = "1.0.8-rc6"
 
 # Built-in Windows paths. A Popper emulator path that exists on disk is
 # preferred, and an explicit flag wins over both. Child folders follow
@@ -6159,6 +6159,20 @@ def inspect_vpx109_ini(
         )
     )
 
+    # Tier 1: [Plugin.AlphaDMD] Enable = 1 (Freezy-equivalent alphanumeric -> DMD conversion)
+    fixes.append(
+        _make_fix(
+            "alphadmd_enable",
+            "Enable AlphaDMD Plugin ([Plugin.AlphaDMD] Enable = 1)",
+            1,
+            "Plugin.AlphaDMD",
+            {"Enable": "1"},
+            "Converts alphanumeric segment displays into virtual DMDs (like Freezy in 10.8) so "
+            "displays.pup, .nix, and B2S overlays render them. Idle on standard DMD tables; "
+            "self-contained 3-screen B2S tables remain on Priority.B2S=40.",
+        )
+    )
+
     # Tier 1: [Plugin.DOF] DOFPath (when DirectOutput was detected)
     if dof_check is not None and dof_check.display_root:
         cur_dof = _get("Plugin.DOF", "DOFPath")
@@ -7694,9 +7708,14 @@ def _table_file_transfers(
                 except OSError:
                     existing_text = None
         needs_force_update = (
-            (cabinet.force_dmd_ini or force_update)
-            and ini_dest.is_file()
-            and (prior_was_update or not ini_section_matches(ini_dest, section_name, section_settings))
+            ini_dest.is_file()
+            and (
+                prior_was_update
+                or (
+                    (cabinet.force_dmd_ini or force_update)
+                    and not ini_section_matches(ini_dest, section_name, section_settings)
+                )
+            )
         )
         if needs_force_update:
             if existing_text is not None and prior_was_update:
@@ -7927,24 +7946,80 @@ def _table_file_transfers(
             f"{dest_b2s.name} and set Priority.B2S=40 in {plan.stem}.ini (ignored Popper Menu video)"
         )
 
-    if use_pup_scoreview and plan.pup_dir is not None and pup_screens is not None:
-        dmd_ini_handled = True
+    def _apply_pup_scoreview_ini(desc: str, header_comment: str, origin_label: str) -> None:
+        pup_sv_settings = {
+            "Priority.PUP": "40",
+            "Priority.B2S": INI_DELETE_KEY,
+            "ScoreViewDisplay": INI_DELETE_KEY,
+            "ScoreViewWndX": INI_DELETE_KEY,
+            "ScoreViewWndY": INI_DELETE_KEY,
+            "ScoreViewWidth": INI_DELETE_KEY,
+            "ScoreViewHeight": INI_DELETE_KEY,
+            "ScoreViewFullScreen": INI_DELETE_KEY,
+            "ScoreViewOutput": INI_DELETE_KEY,
+        }
         existing_ini_path = dest / f"{plan.stem}.ini"
-        cur_pup_prio = ""
+        needs_fix = False
         if existing_ini_path.is_file():
             try:
-                cur_pup_prio = read_ini_values(existing_ini_path).get("scoreview", {}).get("priority.pup", "")
+                cur_sv = read_ini_values(existing_ini_path).get("scoreview", {})
+                needs_fix = (
+                    cur_sv.get("priority.pup", "") != "40"
+                    or bool(cur_sv.get("priority.b2s", ""))
+                    or bool(cur_sv.get("scoreviewwidth", ""))
+                    or bool(cur_sv.get("scoreviewheight", ""))
+                    or bool(cur_sv.get("scoreviewwndx", ""))
+                    or bool(cur_sv.get("scoreviewwndy", ""))
+                )
             except OSError:
-                cur_pup_prio = ""
+                needs_fix = True
         _apply_scoreview_ini(
-            {"Priority.PUP": "40"},
+            pup_sv_settings,
+            desc,
+            header_comment,
+            origin_label,
+            force_update=bool(cabinet.force_dmd_ini) or needs_fix,
+        )
+
+    if use_pup_scoreview and plan.pup_dir is not None and pup_screens is not None:
+        dmd_ini_handled = True
+        _apply_pup_scoreview_ini(
             f"Priority.PUP=40 (PuP-Pack ScoreView Screen {pup_screens.scoreview_screen_num})",
             "Prioritize PuP-Pack videos on ScoreView",
             "PuP-Pack",
-            force_update=existing_ini_path.is_file() and not cur_pup_prio,
         )
         displays_note = ""
-        if not pup_screens.has_displays_pup and not (matched_dmd_ov and matched_dmd_ov.enabled is False):
+        displays_dest = dest / "pupvideos" / plan.pup_dir.name / "displays.pup"
+        is_pupdmd_table = (not info.uses_vpinmame) and bool(
+            re.search(r"\b(?:LabelNew|LabelSet|PuPDMD|PuPDMDDriverType)\b", script_text, re.I)
+        )
+        if is_pupdmd_table:
+            if not pup_screens.has_displays_pup and displays_dest.is_file():
+                try:
+                    existing_disp = json.loads(read_text(displays_dest))
+                    disp_list = existing_disp.get("Displays") if isinstance(existing_disp, dict) else None
+                    is_gen_single = (
+                        isinstance(disp_list, list)
+                        and len(disp_list) == 1
+                        and isinstance(disp_list[0], dict)
+                        and disp_list[0].get("Target") == "ScoreView"
+                    )
+                except (OSError, ValueError):
+                    is_gen_single = False
+                if is_gen_single:
+                    plan.transfers.append(
+                        Transfer(
+                            "REMOVE",
+                            None,
+                            displays_dest,
+                            "pup_displays_cleanup",
+                            "remove generated displays.pup (table renders native PuPDMD)",
+                        )
+                    )
+                    displays_note = f" and scheduled removal of generated pupvideos/{plan.pup_dir.name}/displays.pup (native PuPDMD)"
+            if not displays_note:
+                displays_note = " (skipped displays.pup DMD overlay: table renders native PuPDMD)"
+        elif not pup_screens.has_displays_pup and not (matched_dmd_ov and matched_dmd_ov.enabled is False):
             _cw, _ch, def_dx, def_dy, def_dw, def_dh = cabinet.default_dmd_cutout
             cut_x, cut_y, cut_w, cut_h = def_dx, def_dy, def_dw, def_dh
             if matched_sv_plan is not None and matched_sv_plan.status == "migrated" and matched_sv_plan.settings:
@@ -7956,7 +8031,6 @@ def _table_file_transfers(
                     cut_w = int(svs["ScoreViewWidth"])
                 if "ScoreViewHeight" in svs:
                     cut_h = int(svs["ScoreViewHeight"])
-            displays_dest = dest / "pupvideos" / plan.pup_dir.name / "displays.pup"
             displays_payload = render_pup_displays_json((cut_x, cut_y, cut_w, cut_h)).encode("utf-8")
             plan.transfers.append(
                 Transfer(
@@ -7972,9 +8046,66 @@ def _table_file_transfers(
                 f" and created pupvideos/{plan.pup_dir.name}/displays.pup "
                 f"(DMD overlay {cut_x},{cut_y} {cut_w}x{cut_h})"
             )
+        topper_note = ""
+        want_topper_sv = bool(
+            pup_screens.has_active_topper
+            and pup_screens.scoreview_screen_num != 5
+            and cabinet.pinup_topper_custompos
+            and not pup_screens.custompos_issue
+        )
+        sv_bg_video: Path | None = None
+        if (
+            pup_screens.scoreview_is_popup_only
+            and not is_pupdmd_table
+            and effective_fulldmd == "pup-video"
+            and not pup_screens.custompos_issue
+        ):
+            _st_sv, sv_bg_video, _ex_sv = _find_dmd_bg_media()
+        if want_topper_sv or sv_bg_video is not None:
+            vid_name_sv = f"bg{sv_bg_video.suffix.casefold()}" if sv_bg_video is not None else None
+            patched_sv, bg_sn_sv = patch_pup_pack_for_scoreview(
+                plan.pup_dir,
+                topper_custompos=cabinet.pinup_topper_custompos if want_topper_sv else None,
+                bg_video_filename=vid_name_sv,
+                cutout=(0, 0, 0, 0),
+                include_displays_pup=False,
+            )
+            pup_dest_dir = dest / "pupvideos" / plan.pup_dir.name
+            did_sv_bg = bg_sn_sv is not None and sv_bg_video is not None and vid_name_sv is not None
+            if did_sv_bg and sv_bg_video is not None and vid_name_sv is not None:
+                vid_dest_sv = pup_dest_dir / "FullDMD_VPX109" / vid_name_sv
+                if cabinet.force_dmd_ini and vid_dest_sv.is_file() and _media_needs_update(sv_bg_video, vid_dest_sv):
+                    _add(plan, "UPDATE", sv_bg_video, vid_dest_sv, "pup_fulldmd", "update FullDMD video background")
+                else:
+                    _add(plan, "COPY", sv_bg_video, vid_dest_sv, "pup_fulldmd", "FullDMD video background")
+            for fname, fbytes in patched_sv.items():
+                fdest = pup_dest_dir / fname
+                already_same = False
+                if fdest.is_file():
+                    try:
+                        already_same = fdest.read_bytes() == fbytes
+                    except OSError:
+                        already_same = False
+                plan.transfers.append(
+                    Transfer(
+                        "CREATE" if already_same else "UPDATE",
+                        None,
+                        fdest,
+                        "pup_fulldmd_cfg",
+                        f"patch {fname} for VPX 10.9 ScoreView",
+                        payload=fbytes,
+                    )
+                )
+            sv_bits: list[str] = []
+            if want_topper_sv and cabinet.pinup_topper_custompos and patched_sv:
+                sv_bits.append(f"remapped Screen 0 Topper onto ScoreView ({cabinet.pinup_topper_custompos})")
+            if did_sv_bg and sv_bg_video is not None:
+                sv_bits.append(f"added FullDMD video {sv_bg_video.name} on Screen {bg_sn_sv}")
+            if sv_bits:
+                topper_note = "; " + " & ".join(sv_bits)
         plan.warnings.append(
             f"detected PuP-Pack ScoreView (Screen {pup_screens.scoreview_screen_num}): "
-            f"set Priority.PUP=40 in {plan.stem}.ini [ScoreView]{displays_note}"
+            f"set Priority.PUP=40 in {plan.stem}.ini [ScoreView]{displays_note}{topper_note}"
         )
 
     # Clean up generated FullDMD video PuP-Pack folders when switching back to 'none'/'nix' or when B2S owns ScoreView
@@ -8057,19 +8188,10 @@ def _table_file_transfers(
                         _add(plan, "CREATE", None, fdest, "pup_fulldmd_cfg", "FullDMD video PuP-Pack", payload=fbytes)
                 else:
                     _add(plan, "CREATE", None, fdest, "pup_fulldmd_cfg", "FullDMD video PuP-Pack", payload=fbytes)
-            existing_ini_path = dest / f"{plan.stem}.ini"
-            cur_pup_prio = ""
-            if existing_ini_path.is_file():
-                try:
-                    cur_pup_prio = read_ini_values(existing_ini_path).get("scoreview", {}).get("priority.pup", "")
-                except OSError:
-                    cur_pup_prio = ""
-            _apply_scoreview_ini(
-                {"Priority.PUP": "40"},
+            _apply_pup_scoreview_ini(
                 "Priority.PUP=40 (FullDMD video PuP-Pack)",
                 "Prioritize FullDMD video PuP-Pack on ScoreView",
                 "FullDMD PuP-Pack",
-                force_update=bool(cabinet.force_dmd_ini) or (existing_ini_path.is_file() and not cur_pup_prio),
             )
             pup_video_planned = True
             dmd_ini_handled = True
@@ -8163,19 +8285,10 @@ def _table_file_transfers(
                                 payload=fbytes,
                             )
                         )
-                existing_ini_path = dest / f"{plan.stem}.ini"
-                cur_pup_prio = ""
-                if existing_ini_path.is_file():
-                    try:
-                        cur_pup_prio = read_ini_values(existing_ini_path).get("scoreview", {}).get("priority.pup", "")
-                    except OSError:
-                        cur_pup_prio = ""
-                _apply_scoreview_ini(
-                    {"Priority.PUP": "40"},
+                _apply_pup_scoreview_ini(
                     "Priority.PUP=40 (PuP-Pack ScoreView)",
                     "Prioritize PuP-Pack on ScoreView",
                     "PuP-Pack",
-                    force_update=bool(cabinet.force_dmd_ini) or (existing_ini_path.is_file() and not cur_pup_prio),
                 )
                 pup_video_planned = True
                 dmd_ini_handled = True
@@ -8952,6 +9065,7 @@ class PupScreensInfo:
     has_screens_pup: bool = False
     has_active_scoreview: bool = False
     scoreview_screen_num: int | None = None
+    scoreview_is_popup_only: bool = False
     has_active_topper: bool = False
     custompos_issue: str = ""
     has_displays_pup: bool = False
@@ -9104,6 +9218,8 @@ def inspect_pup_screens(pup_dir: Path) -> PupScreensInfo:
             if direct_active:
                 info.has_active_scoreview = True
                 info.scoreview_screen_num = sv_id
+                if sv_id == 1 and screens[sv_id][0] in {"forcepop", "forcepopback"}:
+                    info.scoreview_is_popup_only = True
                 break
             if not remapped_away:
                 has_active_child = any(
@@ -10287,6 +10403,13 @@ def execute_transfer(transfer: Transfer, dry_run: bool) -> str:
             return "planned"
         if not transfer.dest.exists():
             return "skipped-missing"
+        if (
+            transfer.kind == "pup_displays_cleanup"
+            and transfer.dest.is_file()
+            and transfer.dest.name.casefold() == "displays.pup"
+        ):
+            transfer.dest.unlink()
+            return "removed"
         is_marked_fulldmd_pup = (
             transfer.kind == "pup_fulldmd_cleanup"
             and transfer.dest.is_dir()
@@ -13712,10 +13835,10 @@ def run_self_test() -> int:
             dest_tables=Path(r"C:\VisualPinball109\Tables"),
             dof_check=fake_dof,
         )
-        assert ini_chk.exists and ini_chk.pending_tier1_count == 6, ini_chk.fixes
+        assert ini_chk.exists and ini_chk.pending_tier1_count == 7, ini_chk.fixes
         tier1_fixes = [fx for fx in ini_chk.fixes if fx.tier == 1 and fx.needs_fix]
         bak_path, n_upd = apply_vpx109_ini_fixes(fake_vpx_ini, tier1_fixes)
-        assert bak_path.is_file() and ".bak-" in bak_path.name and n_upd >= 8
+        assert bak_path.is_file() and ".bak-" in bak_path.name and n_upd >= 9
         updated_txt = read_text(fake_vpx_ini)
         assert "SyncMode = 3" in updated_txt
         assert "Priority.Nixie = 30" in updated_txt and "Priority.B2S = 20" in updated_txt
@@ -13723,6 +13846,7 @@ def run_self_test() -> int:
         assert "[Backglass]" in updated_txt and "Priority.PUP = 30" in updated_txt
         assert "[Topper]" in updated_txt and "Priority.PUP = 20" in updated_txt
         assert "ScoreViewFullScreen = 0" in updated_txt
+        assert "[Plugin.AlphaDMD]" in updated_txt and "Enable = 1" in updated_txt
         assert "DOFPath = C:\\DirectOutput" in updated_txt
         assert "TableFolders = C:\\VisualPinball109\\Tables" in updated_txt
         ini_chk_after = inspect_vpx109_ini(
@@ -14689,6 +14813,76 @@ def run_self_test() -> int:
         assert rm_res["counts"]["removed"] == 1, rm_res
         assert t24_dest_b2s.read_bytes() == new_b2s_orig, repr(t24_dest_b2s.read_bytes())
         assert not t24_sidecar.exists()
+
+        # Verify native PuPDMD original tables (e.g. Blood Machines) skip displays.pup and clean up stale ones
+        (p2_pup / "bloodmach").mkdir(parents=True, exist_ok=True)
+        (p2_pup / "bloodmach" / "screens.pup").write_text(
+            "ScreenNum,ScreenDes,PlayList,PlayFile,Loopit,Active,Priority,CustomPos\n"
+            "1,DMD,,,0,ForceOn,,\"5,0,0,100,100\"\n"
+            "5,overlay,PuPOverlays,Reset.png,0,show,,\n",
+            encoding="utf-8",
+        )
+        bm_vpx = p2_tables / "BloodTest.vpx"
+        bm_vpx.write_bytes(
+            build_compound_file(
+                {
+                    "GameStg": {
+                        "GameData": (
+                            b'Const cGameName = "bloodmach"\n'
+                            b'Const HasPuP = true\n'
+                            b'dim PuPDMDDriverType: PuPDMDDriverType = 2\n'
+                            b'PuPlayer.LabelNew 1, "Score"\n'
+                        )
+                    }
+                }
+            )
+        )
+        p2_cab3 = Cabinet.open(p2_args)
+        p_bm = analyze_table(bm_vpx, p2_cab3, {})
+        assert not any(tr.kind == "pup_displays" for tr in p_bm.transfers), p_bm.transfers
+        for tr in p_bm.transfers:
+            execute_transfer(tr, dry_run=False)
+        bm_disp = p2_dest / "BloodTest" / "pupvideos" / "bloodmach" / "displays.pup"
+        assert not bm_disp.exists()
+        assert read_ini_values(p2_dest / "BloodTest" / "BloodTest.ini").get("scoreview", {}).get("priority.pup") == "40"
+        # Simulate stale rc5 displays.pup from an earlier run -> rescan schedules REMOVE and cleans it up
+        bm_disp.write_text(render_pup_displays_json((72, 588, 1776, 444)), encoding="utf-8")
+        p_bm2 = analyze_table(bm_vpx, p2_cab3, {})
+        rm_disp_trs = [tr for tr in p_bm2.transfers if tr.kind == "pup_displays_cleanup" and tr.action == "REMOVE"]
+        assert len(rm_disp_trs) == 1, p_bm2.transfers
+        assert execute_transfer(rm_disp_trs[0], dry_run=False) == "removed"
+        assert not bm_disp.exists()
+
+        # Regression: secondary INI section (e.g. [Plugin.PinMAME] Cheat=1) must NOT downgrade
+        # a prior forced [ScoreView] UPDATE back to CREATE when force_dmd_ini=False (Godzilla bug)
+        t24_ini_path = p2_dest / "24Test" / "24Test.ini"
+        t24_ini_path.write_text(
+            "[ScoreView]\nScoreViewWidth = 1692\nScoreViewHeight = 423\n\n[Plugin.PinMAME]\nCheat = 1\n",
+            encoding="utf-8",
+        )
+        p2_cab2.force_dmd_ini = False
+        p2_cab2.vpm_rom_registry = {"twenty4_150": VpmRegistryOverride(rom="twenty4_150", cheat=True)}
+        p_t24_cheat = analyze_table(t24_vpx, p2_cab2, {})
+        t24_ini_tr = next(tr for tr in p_t24_cheat.transfers if tr.kind == "ini")
+        assert t24_ini_tr.action == "UPDATE", t24_ini_tr
+        assert execute_transfer(t24_ini_tr, dry_run=False) == "updated"
+        t24_ini_after = read_ini_values(t24_ini_path)
+        assert t24_ini_after.get("scoreview", {}).get("priority.b2s") == "40", t24_ini_after
+        assert "scoreviewwidth" not in t24_ini_after.get("scoreview", {}), t24_ini_after
+        assert t24_ini_after.get("plugin.pinmame", {}).get("cheat") == "1", t24_ini_after
+
+        # Regression: PuP-Pack ScoreView clears stale windowed ScoreView geometry from older rc runs (Scared Stiff)
+        bm_ini_path = p2_dest / "BloodTest" / "BloodTest.ini"
+        bm_ini_path.write_text(
+            "[ScoreView]\nScoreViewWndX = 269\nScoreViewWndY = 815\nScoreViewWidth = 1385\nScoreViewHeight = 269\nPriority.PUP = 40\n",
+            encoding="utf-8",
+        )
+        p_bm_stale = analyze_table(bm_vpx, p2_cab3, {})
+        bm_ini_tr = next(tr for tr in p_bm_stale.transfers if tr.kind == "ini")
+        assert bm_ini_tr.action == "UPDATE", bm_ini_tr
+        assert execute_transfer(bm_ini_tr, dry_run=False) == "updated"
+        bm_sv_after = read_ini_values(bm_ini_path).get("scoreview", {})
+        assert bm_sv_after.get("priority.pup") == "40" and "scoreviewwidth" not in bm_sv_after, bm_sv_after
     print("self-test passed")
     return 0
 
