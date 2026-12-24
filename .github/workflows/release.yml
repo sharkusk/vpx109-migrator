@@ -82,10 +82,14 @@ jobs:
           }
 
           # Copy the vpx109_migrator package (including UI static assets, excluding __pycache__ / *.pyc)
+          # and the standalone GPL-3.0 tools/pac_convert.py helper into all bundles
           foreach ($destRoot in @($portableDir, $scriptsDir)) {
             Copy-Item -Path "vpx109_migrator" -Destination "$destRoot\vpx109_migrator" -Recurse -Force
             Get-ChildItem -Path "$destRoot\vpx109_migrator" -Recurse -Directory -Filter "__pycache__" | Remove-Item -Recurse -Force
             Get-ChildItem -Path "$destRoot\vpx109_migrator" -Recurse -File -Filter "*.pyc" | Remove-Item -Force
+            New-Item -ItemType Directory -Force -Path "$destRoot\tools" | Out-Null
+            Copy-Item -Path "tools\pac_convert.py" -Destination "$destRoot\tools\pac_convert.py" -Force
+            Copy-Item -Path "tools\PAC_CONVERT_LICENSE.txt" -Destination "$destRoot\tools\PAC_CONVERT_LICENSE.txt" -Force
           }
 
           Expand-Archive -Path "build\python-embed.zip" -DestinationPath "$portableDir\python" -Force
@@ -139,6 +143,9 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
           & $py "$dir\migrate_vpx109_ui.py" --self-test
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          & $py "$dir\tools\pac_convert.py" --selftest
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
           Write-Host "Testing .bat launchers..."

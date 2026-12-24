@@ -330,6 +330,7 @@ def make_handler(state: MigratorAppState, shutdown_fn: Any) -> type[BaseHTTPRequ
                         body.get("paths") or {},
                         body.get("options") or {},
                         media_only=bool(body.get("media_only", False)),
+                        pac_key=body.get("pac_key") if "pac_key" in body else None,
                     )
                     self._send_json(res)
                     return
@@ -461,6 +462,18 @@ def make_handler(state: MigratorAppState, shutdown_fn: Any) -> type[BaseHTTPRequ
                         stems=[str(s) for s in stems],
                         update_media=bool(body.get("update_media", False)),
                         skip_menu_media=bool(body.get("skip_menu_media", False)),
+                        dry_run=bool(body.get("dry_run", True)),
+                    )
+                    self._send_json(res)
+                    return
+                if path == "/api/manage109/convert-pac":
+                    stems = body.get("stems") or []
+                    if not isinstance(stems, list):
+                        raise ValueError("stems must be a list.")
+                    res = state.manage109_convert_pac(
+                        pac_key=str(body.get("pac_key") or ""),
+                        stems=[str(s) for s in stems],
+                        remove_pac=bool(body.get("remove_pac", False)),
                         dry_run=bool(body.get("dry_run", True)),
                     )
                     self._send_json(res)

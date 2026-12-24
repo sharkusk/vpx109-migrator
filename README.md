@@ -60,7 +60,8 @@ python3 migrate_vpx109.py
 ### 🚧 Coming Soon *(testing in [`v1.1.0` pre-release](https://github.com/sharkusk/vpx109-migrator/releases))*
 
 - **Two-Mode Web UI — Dedicated `Manage 10.9` Tab & Direct `--switch-fulldmd` CLI:** Alongside **Migrate (`10.8 → 10.9`)**, a dedicated **Manage 10.9** tab scans `10.9\Tables\` directly with zero dependency on 10.8 — switch FullDMD modes per table via inline dropdowns (**Animated Video** ↔ **Static PNG `.nix`** ↔ **Off**) or mixed batch changes even after 10.8 tables are retired, process brand-new tables added directly to 10.9 (3-screen B2S `<DMD>` overlays, PuP-Pack ScoreView patching, FullDMD setup), re-apply/remove B2S overlays after downloading updated `.directb2s` files, sync Popper media/`.info`, register new 10.9 tables in Popper, and run the built-in **`VPinballX.ini` Health Check** — powered by the exact same core ScoreView/B2S/PuP engine as Migrate so behavior never drifts.
-- **Interactive Web UI Info Buttons (`i`):** Clickable inline detail modals across Step 2, Step 3, and `Manage 10.9` explaining per-table `.ini` files, FullDMD modes, transfer modes, and Popper workflows without cluttering the interface.
+- **Encrypted `.pac` Colorization Conversion (`--pac-key` / `--convert-pac`):** Supply your own 32-char hex `vni.key` (in Step 2, Manage 10.9, `--pac-key`, `VNI_KEY`, or auto-read from `DmdDevice.ini`) to decrypt Pin2DMD `.pac` (v1/v2) files into VPX 10.9-compatible `<rom>.pal` + `<rom>.vni` via an isolated standalone GPL-3.0 subprocess (`tools/pac_convert.py`, zero dependencies). No key is ever bundled, logged, or written to reports/state.
+- **Interactive Web UI Info Buttons (`i`):** Clickable inline detail modals across Step 2, Step 3, and `Manage 10.9` explaining per-table `.ini` files, FullDMD modes, `.pac` conversion, transfer modes, and Popper workflows without cluttering the interface.
 
 ---
 
@@ -308,6 +309,7 @@ Then copy `VisualPinball109\Tables` onto your cabinet PC (on macOS, you can stri
 | `--list-retired` / `--restore-retired TABLE` | List staged retirement batches or restore a retired table's 10.8 files and Popper DB rows (pass `--execute` to apply). |
 | `--b2s-overlays {reapply,remove}` | Re-apply (after downloading a new `.directb2s`) or cleanly remove migrator-embedded ScoreView `<DMD>` overlays in `--dest-tables` using `<TableName>.b2s-overlay.json` sidecars (pass `--execute` to apply). |
 | `--switch-fulldmd {pup-video,nix,none}` | *(v1.1.0 pre-release)* Directly update FullDMD / ScoreView / 3-screen B2S setup on migrated or new tables inside `--dest-tables` without needing 10.8 sources (pass `--execute` to apply). |
+| `--pac-key HEX32` / `--convert-pac` / `--remove-converted-pac` | *(v1.1.0 pre-release)* Optional user-supplied 32-hex-char `vni.key` (or `VNI_KEY` env / `DmdDevice.ini`) to decrypt encrypted `.pac` colorizations into `.pal` + `.vni` via standalone `tools/pac_convert.py` (during Migrate, or directly in `--dest-tables` with `--convert-pac --execute`; never stored in reports or state). |
 | `--recursive` / `--include-ignored` | Scan subfolders under Tables, or also include tables on Popper's `IgnoreFileScan` list (`--include-tests` kept as a compatibility alias). |
 | `--empty-vpreg` / `--no-split-parents` | Write empty `user/VPReg.stg` files, or skip split-set parent ROM zips. |
 | `--parked-b2s MODE` | Restore parked backglasses: `auto` (XML-sniff, default), `none`, or comma-separated suffixes. |

@@ -117,6 +117,7 @@ from .models import (
     stem_index,
     zip_index,
 )
+from .pac_bridge import find_pac_converter, resolve_pac_key
 from .popper import (
     PopperRecord,
     build_table_info,
@@ -1808,24 +1809,63 @@ def _plan_color_and_sound(plan: TablePlan, cabinet: "Cabinet") -> None:
             vni.append(path)
         else:
             other.append(path)
-    if serum:
-        _plan_color_files(plan, color, serum + other, plan.dest_dir / "serum" / plan.rom, "serum")
-    if vni:
-        extras = other if not serum else [path for path in other if path.suffix.casefold() == ".txt"]
-        _plan_color_files(plan, color, vni + extras, plan.dest_dir / "vni" / plan.rom, "vni")
     has_unencrypted_vni = any(p.suffix.casefold() in {".vni", ".pal"} for p in vni)
     has_serum_cromc = any(p.suffix.casefold() == ".cromc" for p in serum)
-    if serum and not has_serum_cromc and not has_unencrypted_vni:
+    can_convert_pac = bool(
+        pac
+        and not has_unencrypted_vni
+        and cabinet.pac_key
+        and cabinet.pac_converter is not None
+    )
+    if can_convert_pac and len(pac) == 1:
+        # Decrypt .pac into native <rom>.pal + <rom>.vni via isolated tools/pac_convert.py subprocess
+        # instead of copying the unsupported .pac into VPX 10.9.
+        pac_src = pac[0]
+        vni_without_pac = [p for p in vni if p != pac_src]
+        if serum:
+            _plan_color_files(plan, color, serum + other, plan.dest_dir / "serum" / plan.rom, "serum")
+        vni_dest_dir = plan.dest_dir / "vni" / plan.rom
+        if vni_without_pac:
+            extras = other if not serum else [path for path in other if path.suffix.casefold() == ".txt"]
+            _plan_color_files(plan, color, vni_without_pac + extras, vni_dest_dir, "vni")
+        elif other:
+            extras = other if not serum else [path for path in other if path.suffix.casefold() == ".txt"]
+            if extras:
+                _plan_color_files(plan, color, extras, vni_dest_dir, "vni")
+        _add(
+            plan,
+            "EXTRACT",
+            pac_src,
+            vni_dest_dir / f"{plan.rom}.vni",
+            "pac_convert",
+            f"decrypt {pac_src.name} -> {plan.rom}.pal + {plan.rom}.vni",
+        )
+        plan.warnings.append(
+            f"will decrypt {pac_src.name} -> vni/{plan.rom}/{plan.rom}.pal + {plan.rom}.vni"
+        )
+    else:
+        if serum:
+            _plan_color_files(plan, color, serum + other, plan.dest_dir / "serum" / plan.rom, "serum")
+        if vni:
+            extras = other if not serum else [path for path in other if path.suffix.casefold() == ".txt"]
+            _plan_color_files(plan, color, vni + extras, plan.dest_dir / "vni" / plan.rom, "vni")
+    if serum and not has_serum_cromc and not has_unencrypted_vni and not (can_convert_pac and len(pac) == 1):
         legacy_exts = "/".join(sorted({p.suffix for p in serum}))
         plan.warnings.append(
             f"altcolor folder {color.name} only has legacy Serum {legacy_exts} colorization; "
             "VPX 10.9 (libserum 3.0+) requires a .cROMc file (download an updated .cROMc or .pal/.vni pack)"
         )
     if pac and not has_serum_cromc and not has_unencrypted_vni:
-        plan.warnings.append(
-            f"altcolor folder {color.name} only has encrypted .pac colorization, which VPX 10.9's "
-            "native vni plugin does not support (replace with .pal/.vni or Serum .cROMc)"
-        )
+        if can_convert_pac and len(pac) > 1:
+            plan.warnings.append(
+                f"altcolor folder {color.name} has multiple .pac files ({len(pac)}); "
+                "skipped automatic .pac conversion"
+            )
+        elif not can_convert_pac:
+            plan.warnings.append(
+                f"altcolor folder {color.name} only has encrypted .pac colorization, which VPX 10.9's "
+                "native vni plugin does not support (supply a PAC key via --pac-key / Web UI to convert to .pal/.vni, or replace with Serum .cROMc)"
+            )
     if not serum and not vni and other:
         plan.warnings.append(f"altcolor folder {color.name} has no .cROMc/.cRZ/.vni/.pal/.pac files")
 
@@ -2474,6 +2514,9 @@ class Cabinet:
     copy_media: bool = True
     update_media: bool = False
     prefer_vpxtool: bool = False
+    pac_key: str = ""
+    pac_key_source: str = ""
+    pac_converter: Path | None = None
 
     @classmethod
     def open(cls, args: argparse.Namespace) -> "Cabinet":
@@ -2585,6 +2628,16 @@ class Cabinet:
                 off_cabinet=is_backup,
             )
         )
+        raw_pac_key = getattr(args, "pac_key", None)
+        dmd_ini_path = layout.vpinmame / "DmdDevice.ini"
+        try:
+            resolved_pac_key, resolved_pac_source = resolve_pac_key(
+                str(raw_pac_key) if raw_pac_key else None,
+                dmd_ini=dmd_ini_path if dmd_ini_path.is_file() else None,
+            )
+        except ValueError as exc:
+            raise SystemExit(str(exc)) from exc
+        pac_conv_path = find_pac_converter() if resolved_pac_key else None
         cabinet = cls(
             vpx_root=layout.vpx_root,
             vpinmame=layout.vpinmame,
@@ -2638,6 +2691,9 @@ class Cabinet:
             vpx109_display_ids=vpx_display_ids,
             screenres_summary=None if media_only else load_screenres_summary(layout.tables),
             dof_check=dof_check_res,
+            pac_key=resolved_pac_key,
+            pac_key_source=resolved_pac_source,
+            pac_converter=pac_conv_path,
             vpx109_ini_check=vpx109_ini_res,
             vpm_rom_registry={} if media_only else load_vpinmame_rom_registry(),
             rom_overrides=(

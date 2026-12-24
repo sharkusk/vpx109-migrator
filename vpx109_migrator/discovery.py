@@ -582,6 +582,12 @@ def load_config_ini(path: Path) -> ConfigOverrides:
                 cfg.options["dmd_origin"] = cleaned
             elif k == "fulldmd_mode":
                 cfg.options["fulldmd_mode"] = normalize_fulldmd_mode(cleaned)
+            elif k in {"pac_key", "vni.key"}:
+                cfg.options["pac_key"] = cleaned
+    if parser.has_section("pac"):
+        for key, val in parser.items("pac"):
+            if key.strip().casefold() in {"pac_key", "vni.key", "key"} and val.strip():
+                cfg.options["pac_key"] = val.strip()
     if parser.has_section("exclude"):
         for table_name, val in parser.items("exclude"):
             if _parse_bool(val, True):
@@ -634,6 +640,8 @@ def apply_config_to_args(
         args.parked_b2s = str(cfg.options["parked_b2s"])
     if "dmd_origin" in cfg.options and "dmd_origin" not in explicit_dests:
         args.dmd_origin = str(cfg.options["dmd_origin"]) or None
+    if "pac_key" in cfg.options and "pac_key" not in explicit_dests:
+        args.pac_key = str(cfg.options["pac_key"]) or None
     if (
         "fulldmd_mode" in cfg.options
         and "fulldmd_mode" not in explicit_dests

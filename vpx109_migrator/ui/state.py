@@ -57,6 +57,7 @@ class MigratorAppState:
         self.exclude: set[str] = set()
         self.rom_overrides: dict[str, str] = {}
         self.pup_overrides: dict[str, str] = {}
+        self.pac_key: str = ""  # In-memory only; never persisted to migration_state.json or reports
 
         self.last_plans: list[core.TablePlan] = []
         self.last_cabinet: core.Cabinet | None = None
@@ -149,6 +150,7 @@ class MigratorAppState:
         args.migrate_dmd_positions = bool(options.get("migrate_dmd_positions", True))
         args.force_dmd_ini = bool(options.get("force_dmd_ini", False))
         args.dmd_origin = str(options.get("dmd_origin", "") or "").strip() or None
+        args.pac_key = self.pac_key or None
         args.no_html = not bool(options.get("html_report", True))
         args.execute = bool(execute)
         args.dry_run = not execute
@@ -494,6 +496,7 @@ class MigratorAppState:
         options: dict[str, Any],
         *,
         media_only: bool = False,
+        pac_key: str | None = None,
     ) -> dict[str, Any]:
         with self.lock:
             if self.job["status"] == "running":
@@ -506,6 +509,9 @@ class MigratorAppState:
             if "report" in paths:
                 self.paths["report"] = (paths.get("report") or "").strip()
             self.options = _merge_options(self.options, options)
+            if pac_key is not None:
+                raw_pk = str(pac_key).strip()
+                self.pac_key = core.validate_pac_key(raw_pk) if raw_pk else ""
 
             args = self._build_args(self.paths, self.options, media_only=media_only, execute=False)
             try:
@@ -1294,10 +1300,11 @@ class MigratorAppState:
                     self.job["current"] = idx
                     self.job["current_item"] = plan.stem
                 table_failed = 0
+                eff_pac_key = (self.last_cabinet.pac_key if self.last_cabinet else "") or self.pac_key
                 for transfer in plan.transfers:
                     try:
-                        status = core.execute_transfer(transfer, dry_run=False)
-                    except OSError as exc:
+                        status = core.execute_transfer(transfer, dry_run=False, pac_key=eff_pac_key)
+                    except (OSError, RuntimeError) as exc:
                         status = "error"
                         failed += 1
                         table_failed += 1
@@ -1417,6 +1424,8 @@ class MigratorAppState:
             "b2s_overlay_state": t.b2s_overlay_state,
             "has_nix": bool(t.has_nix),
             "has_info": bool(t.has_info),
+            "has_pac_only": bool(t.has_pac_only),
+            "pac_count": len(t.pac_files),
             "media_count": int(t.media_count),
             "bg_media_kind": t.bg_media_kind,
             "bg_media_source": t.bg_media_source,
@@ -1444,6 +1453,7 @@ class MigratorAppState:
             "plain": 0,
             "needs_attention": 0,
             "not_in_popper": 0,
+            "pac_only": 0,
         }
         for t in tables:
             key = t.scoreview_mode.replace("-", "_")
@@ -1453,11 +1463,25 @@ class MigratorAppState:
                 counts["needs_attention"] += 1
             if t.in_popper_109 is False:
                 counts["not_in_popper"] += 1
+            if t.has_pac_only:
+                counts["pac_only"] += 1
+        dmd_ini_p = (
+            Path(self.paths["source_vpinmame"]) / "DmdDevice.ini"
+            if self.paths.get("source_vpinmame")
+            else None
+        )
+        resolved_pk, resolved_pk_src = core.resolve_pac_key(
+            self.pac_key or None,
+            dmd_ini=dmd_ini_p if (dmd_ini_p and dmd_ini_p.is_file()) else None,
+        )
         return {
             "dest_tables": str(dest),
             "tables": [self._serialize_manage109_table(t) for t in tables],
             "counts": counts,
             "has_ffmpeg": bool(ctx.ffmpeg),
+            "has_pac_converter": core.find_pac_converter() is not None,
+            "has_pac_key": bool(resolved_pk),
+            "pac_key_source": resolved_pk_src,
             "vpx109_ini_check": core.vpx109_ini_check_to_dict(ini_check) if ini_check is not None else None,
         }
 
@@ -1637,6 +1661,51 @@ class MigratorAppState:
                 plans.append(plan)
 
         res = core.execute_109_plans(plans, dry_run=dry_run)
+        payload: dict[str, Any] = {"dry_run": dry_run, "result": res}
+        if not dry_run:
+            fresh = core.scan_109_tables(ctx.dest_tables, ctx)
+            with self.lock:
+                self.manage109_tables = fresh
+            payload["scan"] = self._manage109_summary(ctx.dest_tables, fresh, ctx, self.last_vpx109_ini_check)
+        return payload
+
+    def manage109_convert_pac(
+        self,
+        *,
+        pac_key: str | None = None,
+        stems: list[str] | None = None,
+        remove_pac: bool = False,
+        dry_run: bool = True,
+    ) -> dict[str, Any]:
+        """Preview or apply in-place ``.pac`` -> ``.pal`` + ``.vni`` conversion in 10.9 tables."""
+        with self.lock:
+            ctx = self.manage109_ctx
+            vpm_raw = (self.paths.get("source_vpinmame") or "").strip()
+            mem_key = self.pac_key
+        if ctx is None:
+            raise ValueError("Scan your 10.9 Tables folder first.")
+
+        dmd_ini_p = (Path(vpm_raw) / "DmdDevice.ini") if vpm_raw else None
+        raw_explicit = (pac_key or "").strip() or mem_key or None
+        resolved_key, _src = core.resolve_pac_key(
+            raw_explicit,
+            dmd_ini=dmd_ini_p if (dmd_ini_p and dmd_ini_p.is_file()) else None,
+        )
+        if not resolved_key:
+            raise ValueError(
+                "Enter your 32-character hex PAC key (vni.key) before converting .pac files."
+            )
+        if pac_key and pac_key.strip():
+            with self.lock:
+                self.pac_key = resolved_key
+
+        res = core.manage_109_convert_pac_action(
+            ctx.dest_tables,
+            resolved_key,
+            stems=stems or (),
+            remove_pac=bool(remove_pac),
+            dry_run=dry_run,
+        )
         payload: dict[str, Any] = {"dry_run": dry_run, "result": res}
         if not dry_run:
             fresh = core.scan_109_tables(ctx.dest_tables, ctx)

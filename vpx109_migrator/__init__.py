@@ -369,7 +369,16 @@ from .manage109 import (
     build_manage109_context,
     execute_109_plans,
     manage_109_b2s_overlays_action,
+    manage_109_convert_pac_action,
     plan_109_display_actions,
+    plan_109_pac_conversion,
     scan_109_tables,
+)
+from .pac_bridge import (
+    convert_pac_via_subprocess,
+    find_pac_converter,
+    load_vni_key_from_dmddevice,
+    resolve_pac_key,
+    validate_pac_key,
 )
 from .tests.test_core import run_self_test

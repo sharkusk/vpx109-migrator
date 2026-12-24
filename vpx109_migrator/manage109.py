@@ -98,6 +98,8 @@ class Table109Status:
     pup_is_generated: bool = False
     has_nix: bool = False
     has_info: bool = False
+    has_pac_only: bool = False
+    pac_files: list[Path] = field(default_factory=list)
     media_count: int = 0
     bg_media: Path | None = None
     bg_media_kind: str = ""  # "video" | "image" | ""
@@ -457,6 +459,24 @@ def scan_109_tables(
                 if is_fullframe_b2s_dmd_image(img_sz) and not (pup_dir is not None and not pup_is_generated):
                     b2s_overlay_state = "eligible"
 
+        # Check for unconverted encrypted .pac colorizations inside 10.9 vni/
+        pac_files: list[Path] = []
+        vni_root = table_dir / "vni"
+        if vni_root.is_dir():
+            try:
+                vni_dirs = [vni_root] + [p for p in vni_root.iterdir() if p.is_dir()]
+                for vd in vni_dirs:
+                    vd_files = [p for p in vd.iterdir() if p.is_file()]
+                    vd_pacs = [p for p in vd_files if p.suffix.casefold() == ".pac"]
+                    has_vni_pair = any(p.suffix.casefold() == ".pal" for p in vd_files) and any(
+                        p.suffix.casefold() in {".vni", ".fsq"} for p in vd_files
+                    )
+                    if vd_pacs and not has_vni_pair:
+                        pac_files.extend(sorted(vd_pacs, key=lambda x: x.name.casefold()))
+            except OSError:
+                pass
+        has_pac_only = bool(pac_files)
+
         bg_media, bg_kind, bg_source = _find_table_bg_media(
             table_dir, stem, pup_dir, pup_is_generated, ctx.media_index
         )
@@ -492,6 +512,10 @@ def scan_109_tables(
         else:
             scoreview_mode = "plain"
 
+        if has_pac_only and not needs_attention:
+            needs_attention = True
+            attention_reason = "Encrypted .pac colorization needs conversion to .pal/.vni"
+
         in_popper_109: bool | None = None
         if ctx.popper_109_stems is not None:
             in_popper_109 = stem.casefold() in ctx.popper_109_stems
@@ -512,6 +536,8 @@ def scan_109_tables(
                 pup_is_generated=pup_is_generated,
                 has_nix=has_nix,
                 has_info=has_info,
+                has_pac_only=has_pac_only,
+                pac_files=pac_files,
                 media_count=media_count,
                 bg_media=bg_media,
                 bg_media_kind=bg_kind,
@@ -733,8 +759,10 @@ def plan_109_display_actions(
     return plans
 
 
-def execute_109_plans(plans: Sequence[TablePlan], *, dry_run: bool = False) -> dict[str, Any]:
-    """Execute ``plan_109_display_actions`` plans using the shared ``execute_transfer`` engine."""
+def execute_109_plans(
+    plans: Sequence[TablePlan], *, dry_run: bool = False, pac_key: str = ""
+) -> dict[str, Any]:
+    """Execute ``plan_109_display_actions`` or PAC plans using the shared ``execute_transfer`` engine."""
     counts = {"copied": 0, "created": 0, "updated": 0, "extracted": 0, "removed": 0, "skipped": 0, "failed": 0}
     details: list[dict[str, Any]] = []
 
@@ -742,7 +770,7 @@ def execute_109_plans(plans: Sequence[TablePlan], *, dry_run: bool = False) -> d
         tbl_items: list[dict[str, Any]] = []
         for tr in plan.transfers:
             try:
-                status = execute_transfer(tr, dry_run=dry_run)
+                status = execute_transfer(tr, dry_run=dry_run, pac_key=pac_key)
                 tr.status = status
                 if status in {"copied", "linked", "moved"}:
                     counts["copied"] += 1
@@ -801,3 +829,75 @@ def manage_109_b2s_overlays_action(
             counts = res.setdefault("counts", {})
             counts["applied"] = int(counts.get("applied", 0)) + len(new_eligible)
     return res
+
+
+def plan_109_pac_conversion(
+    tables: Sequence[Table109Status],
+    *,
+    remove_pac: bool = False,
+) -> list[TablePlan]:
+    """Plan in-place ``.pac`` -> ``.pal`` + ``.vni`` conversion for VPX 10.9 tables."""
+
+    plans: list[TablePlan] = []
+    for tbl in tables:
+        if not tbl.pac_files:
+            continue
+        plan = TablePlan(stem=tbl.stem, vpx=tbl.vpx, dest_dir=tbl.table_dir)
+        by_dir: dict[Path, list[Path]] = {}
+        for pac in tbl.pac_files:
+            by_dir.setdefault(pac.parent, []).append(pac)
+        for folder, pacs in by_dir.items():
+            if len(pacs) > 1:
+                plan.warnings.append(
+                    f"vni folder {folder.name} has multiple .pac files ({len(pacs)}); skipped"
+                )
+                continue
+            pac = pacs[0]
+            base_name = (
+                folder.name
+                if folder.name.casefold() != "vni"
+                else (tbl.rom or pac.stem)
+            )
+            plan.transfers.append(
+                Transfer(
+                    action="EXTRACT",
+                    source=pac,
+                    dest=folder / f"{base_name}.vni",
+                    kind="pac_convert",
+                    note=f"decrypt {pac.name} -> {base_name}.pal + {base_name}.vni",
+                )
+            )
+            if remove_pac:
+                plan.transfers.append(
+                    Transfer(
+                        action="REMOVE",
+                        source=None,
+                        dest=pac,
+                        kind="pac_cleanup",
+                        note=f"remove converted {pac.name} from 10.9 folder",
+                    )
+                )
+        if plan.transfers or plan.warnings:
+            plans.append(plan)
+    return plans
+
+
+def manage_109_convert_pac_action(
+    dest_tables: Path,
+    pac_key: str,
+    *,
+    stems: Sequence[str] = (),
+    remove_pac: bool = False,
+    dry_run: bool = True,
+) -> dict[str, Any]:
+    """Convert encrypted ``.pac`` colorizations inside ``dest_tables`` using ``tools/pac_convert.py``."""
+
+    from .pac_bridge import find_pac_converter, validate_pac_key
+
+    norm_key = validate_pac_key(pac_key)
+    if find_pac_converter() is None:
+        raise RuntimeError("PAC converter helper tools/pac_convert.py was not found")
+    ctx = build_manage109_context(dest_tables)
+    scanned = scan_109_tables(dest_tables, ctx, only=stems)
+    plans = plan_109_pac_conversion(scanned, remove_pac=remove_pac)
+    return execute_109_plans(plans, dry_run=dry_run, pac_key=norm_key)

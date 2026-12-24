@@ -22,15 +22,27 @@ from .models import (
     read_text,
     source_key,
 )
+from .pac_bridge import convert_pac_via_subprocess
 from .planner import layout_for
 from .pup import FULLDMD_PUP_MARKER, _dir_has_real_files
 
-def execute_transfer(transfer: Transfer, dry_run: bool) -> str:
+def execute_transfer(transfer: Transfer, dry_run: bool, *, pac_key: str = "") -> str:
     if transfer.action == "REMOVE":
         if dry_run:
             return "planned"
         if not transfer.dest.exists():
             return "skipped-missing"
+        if (
+            transfer.kind == "pac_cleanup"
+            and transfer.dest.is_file()
+            and transfer.dest.suffix.casefold() == ".pac"
+            and any(
+                p.is_file() and p.suffix.casefold() in {".pal", ".vni", ".fsq"}
+                for p in transfer.dest.parent.iterdir()
+            )
+        ):
+            transfer.dest.unlink()
+            return "removed"
         if (
             transfer.kind == "pup_displays_cleanup"
             and transfer.dest.is_file()
@@ -70,6 +82,21 @@ def execute_transfer(transfer: Transfer, dry_run: bool) -> str:
         if dry_run:
             return "planned"
         transfer.dest.parent.mkdir(parents=True, exist_ok=True)
+        if transfer.kind == "pac_convert":
+            if transfer.source is None or not transfer.source.is_file():
+                return "skipped"
+            pal_dest = transfer.dest.with_suffix(".pal")
+            if transfer.dest.exists() and pal_dest.exists():
+                return "skipped-exists"
+            if not pac_key:
+                raise RuntimeError("No PAC decryption key provided for .pac conversion")
+            convert_pac_via_subprocess(
+                transfer.source,
+                transfer.dest.parent,
+                transfer.dest.stem,
+                pac_key,
+            )
+            return "created"
         if transfer.dest.exists():
             return "skipped-exists"
         if transfer.source is None or transfer.payload is None:
@@ -194,6 +221,11 @@ def _transfer_create_size(transfer: Transfer) -> int:
     if transfer.kind == "alias":
         return len(transfer.note.encode("ascii", errors="replace"))
     if transfer.action == "EXTRACT":
+        if transfer.kind == "pac_convert" and transfer.source is not None and transfer.source.is_file():
+            try:
+                return max(transfer.source.stat().st_size * 10, 1024 * 1024)
+            except OSError:
+                return 8 * 1024 * 1024
         return 262144  # Estimated ~256 KB PNG extracted frame
     if transfer.kind in {"ini", "nix", "pup_displays", "pup_fulldmd_cfg"} and transfer.payload is not None:
         return len(transfer.payload)
@@ -355,7 +387,9 @@ def detect_existing_migrations(
         missing_dest = sum(
             1
             for tr in plan.transfers
-            if tr.action in {"UPDATE", "REMOVE"} or not tr.dest.exists()
+            if tr.action in {"UPDATE", "REMOVE"}
+            or not tr.dest.exists()
+            or (tr.kind == "pac_convert" and not tr.dest.with_suffix(".pal").exists())
         )
         if missing_dest == 0:
             already_migrated.add(plan.stem)

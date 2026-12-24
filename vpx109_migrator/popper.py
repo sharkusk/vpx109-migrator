@@ -1150,6 +1150,9 @@ def save_migration_state(
 ) -> Path:
     path = migration_state_path(dest_tables)
     opts = load_last_scan_options(dest_tables) if last_options is None else dict(last_options)
+    # Never persist sensitive keys (e.g. user-supplied PAC key) into migration_state.json
+    for secret_k in ("pac_key", "vni.key", "vni_key"):
+        opts.pop(secret_k, None)
     payload: dict[str, Any] = {
         "version": 1,
         "updated_at": datetime.now().strftime("%Y-%m-%dT%H:%M:%SZ"),

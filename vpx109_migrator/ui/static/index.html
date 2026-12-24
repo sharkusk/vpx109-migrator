@@ -211,6 +211,13 @@
           </div>
           <div class="opt-desc">Restores renamed backglasses (e.g. <code>.BG</code>, <code>.directb2s.bak</code>) as <code>.directb2s</code> inside each 10.9 table folder.</div>
         </div>
+        <div style="padding:8px 10px; border-radius:7px; background:var(--card2); border:1px solid #202938; margin-top:8px;">
+          <div class="row" style="gap:8px; flex-wrap:wrap; align-items:center;">
+            <label for="opt-pac_key" class="opt-title">PAC decryption key (<code>vni.key</code>, optional): <button type="button" class="info-btn" data-info="pac_key" title="Details about converting encrypted .pac colorizations" aria-label="Details about converting encrypted .pac colorizations">i</button></label>
+            <input id="opt-pac_key" type="password" autocomplete="off" spellcheck="false" placeholder="32-char hex key (or auto-reads DmdDevice.ini / VNI_KEY)" style="flex:1; min-width:250px; max-width:380px;">
+          </div>
+          <div class="opt-desc">When supplied, converts encrypted Pin2DMD <code>.pac</code> colorizations into VPX 10.9-compatible <code>.pal</code> + <code>.vni</code> via <code>tools/pac_convert.py</code>. Kept in memory only &mdash; never saved to reports or state files.</div>
+        </div>
       </div>
     </details>
 
@@ -431,6 +438,17 @@
             <label class="toggle" style="font-size:12px;"><input id="m109-update-media" type="checkbox" checked><span>Replace updated</span></label>
             <button id="btn-m109-sync-media" type="button" class="btn-sm">Sync Media &amp; .info&hellip;</button>
             <button id="btn-m109-popper-add" type="button" class="btn-sm">Add to Popper 10.9&hellip;</button>
+          </div>
+        </div>
+        <div class="m109-card" id="m109-pac-card">
+          <div>
+            <div class="m109-card-title">Encrypted <code>.pac</code> Colorizations <button type="button" class="info-btn" data-info="pac_key" title="Details about converting encrypted .pac colorizations" aria-label="Details about converting encrypted .pac colorizations">i</button></div>
+            <div class="m109-card-desc" id="m109-pac-desc">Convert encrypted Pin2DMD <code>.pac</code> files in 10.9 <code>vni/</code> folders into native <code>.pal</code> + <code>.vni</code> using your own 32-char hex key.</div>
+          </div>
+          <div class="row" style="gap:6px; flex-wrap:wrap; align-items:center;">
+            <input id="m109-pac-key" type="password" autocomplete="off" spellcheck="false" placeholder="32-char hex vni.key" style="flex:1; min-width:155px;">
+            <label class="toggle" style="font-size:12px;" title="Delete the redundant .pac copy inside 10.9 after .pal/.vni are written (never touches 10.8)"><input id="m109-remove-pac" type="checkbox" checked><span>Clean up .pac</span></label>
+            <button id="btn-m109-convert-pac" type="button" class="btn-sm">Convert .pac&hellip;</button>
           </div>
         </div>
       </div>

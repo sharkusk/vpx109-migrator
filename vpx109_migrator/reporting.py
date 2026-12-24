@@ -22,6 +22,7 @@ from .models import (
     TablePlan,
     __version__,
     _atomic_write_bytes,
+    classify_warning,
     format_bytes,
     split_warnings,
     transfer_mode,
@@ -197,7 +198,7 @@ def write_html_report(
         if "directb2s" in plan.missing:
             tags.append("missing-b2s")
             missing_b2s_tables += 1
-        if any(".pac" in w for w in plan.warnings):
+        if any(".pac" in w and classify_warning(w) == "action" for w in plan.warnings):
             tags.append("pac")
             pac_tables += 1
         if any("VPinSPA" in w for w in plan.warnings):

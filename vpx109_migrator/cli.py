@@ -26,9 +26,11 @@ from .displays import manage_b2s_overlays, parse_dmd_origin
 from .manage109 import (
     build_manage109_context,
     execute_109_plans,
+    manage_109_convert_pac_action,
     plan_109_display_actions,
     scan_109_tables,
 )
+from .pac_bridge import resolve_pac_key
 from .executor import (
     compute_size_estimates,
     detect_existing_migrations,
@@ -186,6 +188,22 @@ def build_parser() -> argparse.ArgumentParser:
         choices=list(FULLDMD_MODES),
         default=None,
         help="Directly update FullDMD / ScoreView setup (pup-video, nix, or none) on migrated or new tables inside --dest-tables without needing 10.8 sources (pass --execute to apply)",
+    )
+    parser.add_argument(
+        "--pac-key",
+        default=None,
+        metavar="HEX32",
+        help="Optional user-supplied 32-hex-char PAC decryption key (vni.key) to convert encrypted .pac colorizations to .pal/.vni via tools/pac_convert.py (also reads VNI_KEY env var or DmdDevice.ini vni.key; never saved to reports or state)",
+    )
+    parser.add_argument(
+        "--convert-pac",
+        action="store_true",
+        help="Directly convert encrypted .pac colorizations inside --dest-tables to .pal/.vni without needing 10.8 sources (requires --pac-key or VNI_KEY; pass --execute to apply)",
+    )
+    parser.add_argument(
+        "--remove-converted-pac",
+        action="store_true",
+        help="With --convert-pac, remove the redundant .pac copy inside 10.9 after .pal/.vni are written (never touches 10.8)",
     )
     parser.add_argument("--self-test", action="store_true", help="Run parser checks and exit")
     return parser
@@ -555,6 +573,44 @@ def run(args: argparse.Namespace) -> int:
             print("Dry-run only. Pass --execute to apply.")
         return 1 if cnt["failed"] else 0
 
+    if getattr(args, "convert_pac", False):
+        layout = layout_for(args)
+        dmd_ini = layout.vpinmame / "DmdDevice.ini"
+        try:
+            pac_key, _src = resolve_pac_key(
+                getattr(args, "pac_key", None),
+                dmd_ini=dmd_ini if dmd_ini.is_file() else None,
+            )
+        except ValueError as exc:
+            raise SystemExit(str(exc)) from exc
+        if not pac_key:
+            raise SystemExit(
+                "No PAC decryption key supplied. Pass --pac-key <32-hex-chars> or set VNI_KEY."
+            )
+        res = manage_109_convert_pac_action(
+            layout.dest,
+            pac_key,
+            stems=args.only or (),
+            remove_pac=bool(getattr(args, "remove_converted_pac", False)),
+            dry_run=dry_run,
+        )
+        prefix = "[DRY-RUN] " if dry_run else ""
+        print(f"{prefix}Convert .pac colorizations in {layout.dest}:")
+        for item in res["tables"]:
+            print(f"  {item['stem']}:")
+            for act in item["items"]:
+                print(f"    {act['action']:7s} {act['name']}  ({act['note']}) [{act['status']}]")
+            for w in item["warnings"]:
+                print(f"    WARN    {w}")
+        cnt = res["counts"]
+        print(
+            f"\nSummary: tables={len(res['tables'])} created={cnt['created']} "
+            f"removed={cnt['removed']} skipped={cnt['skipped']} failed={cnt['failed']}"
+        )
+        if dry_run:
+            print("Dry-run only. Pass --execute to apply.")
+        return 1 if cnt["failed"] else 0
+
     if getattr(args, "b2s_overlays", None):
         layout = layout_for(args)
         b2s_act = str(args.b2s_overlays)
@@ -809,8 +865,8 @@ def run(args: argparse.Namespace) -> int:
                 table_failed = 0
                 for transfer in plan.transfers:
                     try:
-                        status = execute_transfer(transfer, dry_run=False)
-                    except OSError as exc:
+                        status = execute_transfer(transfer, dry_run=False, pac_key=cabinet.pac_key)
+                    except (OSError, RuntimeError) as exc:
                         status = "error"
                         failed_transfers += 1
                         table_failed += 1

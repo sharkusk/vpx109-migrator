@@ -175,6 +175,7 @@ MUTABLE_KINDS = {
     "directb2s_mutable",
     "directb2s_overlay",
     "b2s_overlay_meta",
+    "pac_convert",
 }
 
 SCRIPT_START = re.compile(
@@ -655,6 +656,8 @@ ACTION_WARNING_MARKERS = (
 def classify_warning(message: str) -> str:
     """Classify a warning string as ``'action'`` (needs user review/fix) or ``'info'`` (FYI)."""
 
+    if message.startswith(("will decrypt ", "decrypted ")):
+        return "info"
     if any(marker in message for marker in ACTION_WARNING_MARKERS):
         return "action"
     return "info"

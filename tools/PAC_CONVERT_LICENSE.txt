@@ -1,0 +1,22 @@
+tools/pac_convert.py — Standalone GPL-3.0-or-later Utility
+==========================================================
+
+`tools/pac_convert.py` is a standalone command-line utility licensed under the
+GNU General Public License, version 3 or (at your option) any later version
+(SPDX-License-Identifier: GPL-3.0-or-later).
+
+Full license text: https://www.gnu.org/licenses/gpl-3.0.txt
+
+Separation from vpx109-migrator (MIT License):
+- `vpx109_migrator` (the main application) is licensed under the MIT License
+  (see `LICENSE` in the repository root).
+- `vpx109_migrator` NEVER imports `tools/pac_convert.py` into its Python
+  process; when a user explicitly supplies their own PAC key, `vpx109_migrator`
+  invokes `tools/pac_convert.py` solely as an isolated external CLI subprocess
+  (the same boundary used for invoking `tools/ffmpeg.exe`).
+- `tools/pac_convert.py` does not bundle or store any decryption key.
+
+Format credit:
+The Pin2DMD PAC container structure and AES-128-CBC (Key = IV = vni.key) loader
+specification are documented by the open-source Pin2DMD/VNI loader in
+freezy/dmd-extensions (https://github.com/freezy/dmd-extensions, GPL-3.0).

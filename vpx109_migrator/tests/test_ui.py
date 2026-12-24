@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
+import subprocess
 import sys
 import tempfile
 import threading
@@ -422,6 +424,33 @@ def run_ui_self_test() -> int:
             )
             assert m_ov["result"]["counts"]["failed"] == 0, m_ov
             assert m_ov["scan"]["counts"]["pup_video"] == 1, m_ov["scan"]
+
+            # 8g. Manage 10.9 .pac conversion via HTTP API (synthetic dummy key only)
+            pac_conv = core.find_pac_converter()
+            assert pac_conv is not None
+            dummy_pac_key = "00112233445566778899aabbccddeeff"
+            afm_vni = dest_dir / "Attack from Mars (Bally 1995)" / "vni" / "afm_113b"
+            afm_vni.mkdir(parents=True, exist_ok=True)
+            subprocess.run(
+                [sys.executable, str(pac_conv), "--encode-synthetic-test", str(afm_vni / "afm_113b.pac")],
+                env=dict(os.environ, VNI_KEY=dummy_pac_key),
+                check=True,
+                capture_output=True,
+            )
+            m_scan_pac = post_json("/api/manage109/scan", {"dest_tables": str(dest_dir)})
+            assert m_scan_pac["counts"]["pac_only"] == 1, m_scan_pac
+            m_pac_exec = post_json(
+                "/api/manage109/convert-pac",
+                {
+                    "pac_key": dummy_pac_key,
+                    "stems": ["Attack from Mars (Bally 1995)"],
+                    "remove_pac": True,
+                    "dry_run": False,
+                },
+            )
+            assert m_pac_exec["result"]["counts"]["created"] == 1 and m_pac_exec["result"]["counts"]["removed"] == 1, m_pac_exec
+            assert m_pac_exec["scan"]["counts"]["pac_only"] == 0, m_pac_exec["scan"]
+            assert (afm_vni / "afm_113b.pal").is_file() and (afm_vni / "afm_113b.vni").is_file()
             m_med = post_json(
                 "/api/manage109/sync-media",
                 {"stems": ["Attack from Mars (Bally 1995)"], "update_media": False, "dry_run": True},

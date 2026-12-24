@@ -326,7 +326,7 @@ def _serialize_plan(
         tags.append("missing-rom")
     if "directb2s" in plan.missing:
         tags.append("missing-b2s")
-    if any(".pac" in w for w in plan.warnings):
+    if any(".pac" in w and core.classify_warning(w) == "action" for w in plan.warnings):
         tags.append("pac")
     if any("VPinSPA" in w for w in plan.warnings):
         tags.append("vpinspa")
@@ -457,7 +457,9 @@ def _build_checklist(
     root_label = str(dest_tables.parent) if dest_tables else r"C:\VisualPinball109"
 
     missing_rom_tables = sum(1 for p in plans if any(m.startswith("ROM ") for m in p.missing))
-    pac_tables = sum(1 for p in plans if any(".pac" in w for w in p.warnings))
+    pac_tables = sum(
+        1 for p in plans if any(".pac" in w and core.classify_warning(w) == "action" for w in p.warnings)
+    )
     vpinspa_tables = sum(1 for p in plans if any("VPinSPA" in w for w in p.warnings))
     config_override_tables = sum(
         1 for p in plans if any(any(m in w for m in CONFIG_OVERRIDE_MARKERS) for w in p.warnings)

@@ -1194,9 +1194,16 @@
   async function triggerScan(mediaOnly) {
     hideBanner();
     try {
+      const pacKeyEl = document.getElementById('opt-pac_key');
+      const pacKeyVal = pacKeyEl ? pacKeyEl.value.trim() : '';
       await api('/api/scan', {
         method: 'POST',
-        body: JSON.stringify({ paths: collectPaths(), options: collectOptions(), media_only: mediaOnly }),
+        body: JSON.stringify({
+          paths: collectPaths(),
+          options: collectOptions(),
+          media_only: mediaOnly,
+          pac_key: pacKeyVal,
+        }),
       });
       if (pollTimer) clearTimeout(pollTimer);
       pollJob();
@@ -1749,6 +1756,17 @@
         </ul>
       `,
     },
+    pac_key: {
+      title: 'Encrypted .pac Colorization Conversion (vni.key)',
+      body: `
+        <p>VPX 10.9's native VNI plugin reads unencrypted <code>.pal</code> + <code>.vni</code> pairs, not encrypted Pin2DMD <code>.pac</code> files.</p>
+        <ul>
+          <li><strong>Bring your own key:</strong> Enter your 32-character hexadecimal <code>vni.key</code> (or set the <code>VNI_KEY</code> environment variable / <code>vni.key</code> in <code>DmdDevice.ini</code>). The migrator never bundles any key and never writes your key into reports, config files, or <code>migration_state.json</code>.</li>
+          <li><strong>Isolated conversion:</strong> Calls the standalone GPL-3.0 helper <code>tools/pac_convert.py</code> as an external subprocess (passing the key only via environment variable) to write <code>&lt;rom&gt;.pal</code> + <code>&lt;rom&gt;.vni</code> directly into the 10.9 table's <code>vni/&lt;rom&gt;/</code> folder.</li>
+          <li><strong>Non-destructive:</strong> Your 10.8 <code>altcolor/</code> files are never modified. Folders containing 2+ <code>.pac</code> files are skipped safely.</li>
+        </ul>
+      `,
+    },
   };
 
   function openInfoModal(topicKey) {
@@ -1875,7 +1893,8 @@
     return m109Tables.filter((t) => {
       if (m109Filter === 'attention' && !t.needs_attention) return false;
       if (m109Filter === 'not_popper' && t.in_popper_109 !== false) return false;
-      if (!['all', 'attention', 'not_popper'].includes(m109Filter) && t.scoreview_mode !== m109Filter) return false;
+      if (m109Filter === 'pac_only' && !t.has_pac_only) return false;
+      if (!['all', 'attention', 'not_popper', 'pac_only'].includes(m109Filter) && t.scoreview_mode !== m109Filter) return false;
       if (q && !t.stem.toLowerCase().includes(q) && !(t.rom || '').toLowerCase().includes(q)) return false;
       return true;
     });
@@ -1959,6 +1978,16 @@
     if ((c.not_in_popper || 0) > 0) {
       pills.push(['not_popper', `Not in Popper (${c.not_in_popper})`]);
     }
+    if ((c.pac_only || 0) > 0) {
+      pills.push(['pac_only', `.pac (${c.pac_only})`]);
+    }
+    const pacCardDesc = document.getElementById('m109-pac-desc');
+    if (pacCardDesc) {
+      const srcNote = data.has_pac_key
+        ? ` <strong>(Key ready from ${esc(data.pac_key_source || 'session')})</strong>`
+        : '';
+      pacCardDesc.innerHTML = `Convert encrypted Pin2DMD <code>.pac</code> files in 10.9 <code>vni/</code> folders into native <code>.pal</code> + <code>.vni</code> using your own 32-char hex key.${srcNote}`;
+    }
     const pillsWrap = document.getElementById('m109-filter-pills');
     pillsWrap.innerHTML = pills.map(([id, label]) =>
       `<button type="button" class="pill ${m109Filter === id ? 'active' : ''}" data-m109-filter="${esc(id)}">${esc(label)}</button>`
@@ -2032,9 +2061,12 @@
         b2sCell = `<div class="m109-row-ctrl">${b2sCell} <button type="button" class="btn-sm m109-row-b2s" data-stem="${esc(t.stem)}" data-b2s-act="remove">Remove</button></div>`;
       }
 
+      const pacTag = t.has_pac_only
+        ? ` <span class="badge b-warn">.pac</span> <button type="button" class="btn-sm m109-row-pac" data-stem="${esc(t.stem)}" title="Convert encrypted .pac to .pal/.vni">Convert .pac</button>`
+        : '';
       return `<tr class="${isDirty ? 'm109-dirty' : ''}">
         <td class="chk-col"><input type="checkbox" class="m109-row-chk" data-stem="${esc(t.stem)}" ${checked}></td>
-        <td><strong>${esc(t.stem)}</strong>${attn}</td>
+        <td><strong>${esc(t.stem)}</strong>${pacTag}${attn}</td>
         <td><code>${esc(t.rom || '—')}</code></td>
         <td>${svCell}</td>
         <td>${b2sCell}</td>
@@ -2102,6 +2134,20 @@
           '/api/manage109/b2s-overlays',
           { action: act, stems: [stem] },
           true
+        );
+      });
+    });
+    tbody.querySelectorAll('.m109-row-pac').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const stem = btn.dataset.stem;
+        const pk = (document.getElementById('m109-pac-key').value || document.getElementById('opt-pac_key').value || '').trim();
+        const rmPac = document.getElementById('m109-remove-pac').checked;
+        openM109Preview(
+          `Convert .pac Colorization ("${stem}")`,
+          'Decrypts .pac to native .pal + .vni inside this table\'s 10.9 vni/ folder via tools/pac_convert.py.',
+          '/api/manage109/convert-pac',
+          { pac_key: pk, stems: [stem], remove_pac: rmPac },
+          false
         );
       });
     });
@@ -2268,6 +2314,18 @@
   document.getElementById('btn-m109-popper-add').addEventListener('click', () => {
     document.getElementById('popper-modal').classList.add('open');
     loadPopperPreview();
+  });
+  document.getElementById('btn-m109-convert-pac').addEventListener('click', () => {
+    const stems = m109TargetStems();
+    const pk = (document.getElementById('m109-pac-key').value || document.getElementById('opt-pac_key').value || '').trim();
+    const rmPac = document.getElementById('m109-remove-pac').checked;
+    openM109Preview(
+      'Convert Encrypted .pac Colorizations',
+      `Target: ${stems.length} 10.9 table(s). Decrypts .pac files in vni/ into native .pal + .vni via tools/pac_convert.py.`,
+      '/api/manage109/convert-pac',
+      { pac_key: pk, stems, remove_pac: rmPac },
+      false
+    );
   });
   document.getElementById('btn-m109-modal-cancel').addEventListener('click', () => {
     document.getElementById('manage-preview-modal').classList.remove('open');

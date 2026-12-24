@@ -5,8 +5,10 @@ from __future__ import annotations
 import argparse
 import base64
 import json
+import os
 import sqlite3
 import struct
+import subprocess
 import sys
 import tempfile
 import zipfile
@@ -73,8 +75,15 @@ from ..manage109 import (
     build_manage109_context,
     execute_109_plans,
     manage_109_b2s_overlays_action,
+    manage_109_convert_pac_action,
     plan_109_display_actions,
     scan_109_tables,
+)
+from ..pac_bridge import (
+    find_pac_converter,
+    load_vni_key_from_dmddevice,
+    resolve_pac_key,
+    validate_pac_key,
 )
 from ..models import (
     DEFAULT_CONFIG_NAME,
@@ -139,6 +148,7 @@ from ..popper import (
     load_migration_state,
     load_popper_games,
     merge_table_info,
+    migration_state_path,
     restore_retired_table,
     save_last_scan_options,
     set_table_verification_state,
@@ -2509,5 +2519,80 @@ def run_self_test() -> int:
             )
         )
         assert cli_rc == 0 and (ta_dir / "pupvideos" / "afm_113b" / FULLDMD_PUP_MARKER).is_file()
+
+        # Encrypted .pac conversion via isolated GPL-3.0 subprocess (synthetic dummy key only)
+        pac_conv = find_pac_converter()
+        assert pac_conv is not None and pac_conv.is_file()
+        st_proc = subprocess.run([sys.executable, str(pac_conv), "--selftest"], capture_output=True, text=True)
+        assert st_proc.returncode == 0, st_proc.stderr
+
+        dummy_key = "00112233445566778899aabbccddeeff"
+        assert validate_pac_key("0x00112233-4455-6677-8899-AABBCCDDEEFF") == dummy_key
+        dmd_key_ini = m109_root.parent / "DmdDevice_key_test.ini"
+        dmd_key_ini.write_text(f"[vni]\nvni.key = {dummy_key}\n", encoding="utf-8")
+        assert load_vni_key_from_dmddevice(dmd_key_ini) == dummy_key
+        rk, rsrc = resolve_pac_key(None, dmd_ini=dmd_key_ini)
+        assert rk == dummy_key and rsrc == "DmdDevice.ini"
+
+        # 1) Migrate flow with --pac-key converts 10.8 altcolor/<rom>/pin2dmd.pac -> 10.9 vni/<rom>/<rom>.pal+.vni
+        pac_src_root = m109_root.parent / "pac_mig_src"
+        pac_src_tables = pac_src_root / "Tables"
+        pac_src_alt = pac_src_root / "VPinMAME" / "altcolor" / "gw_l5"
+        pac_dest_tables = m109_root.parent / "pac_mig_dest" / "Tables"
+        pac_src_tables.mkdir(parents=True)
+        pac_src_alt.mkdir(parents=True)
+        (pac_src_tables / "Getaway.vpx").write_bytes(
+            build_compound_file({"GameStg": {"GameData": b'Const cGameName = "gw_l5"\n'}})
+        )
+        synth_env = dict(os.environ, VNI_KEY=dummy_key)
+        enc_proc = subprocess.run(
+            [sys.executable, str(pac_conv), "--encode-synthetic-test", str(pac_src_alt / "pin2dmd.pac"), "--version", "2"],
+            env=synth_env,
+            capture_output=True,
+            text=True,
+        )
+        assert enc_proc.returncode == 0, enc_proc.stderr
+        pac_args = build_parser().parse_args(
+            [
+                "--source-vpx", str(pac_src_root),
+                "--source-tables", str(pac_src_tables),
+                "--source-vpinmame", str(pac_src_root / "VPinMAME"),
+                "--dest-tables", str(pac_dest_tables),
+                "--no-media",
+                "--pac-key", dummy_key,
+            ]
+        )
+        pac_cab = Cabinet.open(pac_args)
+        pac_plan = analyze_table(pac_src_tables / "Getaway.vpx", pac_cab, {})
+        pac_trs = [tr for tr in pac_plan.transfers if tr.kind == "pac_convert"]
+        assert len(pac_trs) == 1, pac_plan.transfers
+        assert not any(classify_warning(w) == "action" and ".pac" in w for w in pac_plan.warnings), pac_plan.warnings
+        assert execute_transfer(pac_trs[0], dry_run=False, pac_key=pac_cab.pac_key) == "created"
+        assert (pac_dest_tables / "Getaway" / "vni" / "gw_l5" / "gw_l5.pal").is_file()
+        assert (pac_dest_tables / "Getaway" / "vni" / "gw_l5" / "gw_l5.vni").is_file()
+        assert not (pac_dest_tables / "Getaway" / "vni" / "gw_l5" / "gw_l5.pac").exists()
+
+        # 2) Manage 10.9 in-place .pac detection + conversion + cleanup
+        m109_vni_dir = ta_dir / "vni" / "afm_113b"
+        m109_vni_dir.mkdir(parents=True, exist_ok=True)
+        enc2 = subprocess.run(
+            [sys.executable, str(pac_conv), "--encode-synthetic-test", str(m109_vni_dir / "afm_113b.pac"), "--version", "1"],
+            env=synth_env,
+            capture_output=True,
+            text=True,
+        )
+        assert enc2.returncode == 0, enc2.stderr
+        mscanned_pac = {t.stem: t for t in scan_109_tables(m109_root, mctx)}
+        assert mscanned_pac["AFM_Direct"].has_pac_only is True
+        pac_res = manage_109_convert_pac_action(
+            m109_root, dummy_key, stems=["AFM_Direct"], remove_pac=True, dry_run=False
+        )
+        assert pac_res["counts"]["created"] == 1 and pac_res["counts"]["removed"] == 1 and pac_res["counts"]["failed"] == 0, pac_res
+        assert (m109_vni_dir / "afm_113b.pal").is_file() and (m109_vni_dir / "afm_113b.vni").is_file()
+        assert not (m109_vni_dir / "afm_113b.pac").exists()
+
+        # 3) Ensure pac_key is never written into migration_state.json
+        save_last_scan_options(m109_root, {"mode": "copy", "pac_key": dummy_key})
+        assert dummy_key not in migration_state_path(m109_root).read_text(encoding="utf-8")
     print("self-test passed")
     return 0
