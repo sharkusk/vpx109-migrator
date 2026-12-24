@@ -391,6 +391,7 @@ def run_ui_self_test() -> int:
             (dest_dir / "Attack from Mars (Bally 1995)" / "medias" / "(ScoreView) Attack from Mars (Bally 1995).mp4").write_bytes(b"MP4")
             m_scan = post_json("/api/manage109/scan", {"dest_tables": str(dest_dir)})
             assert m_scan["counts"]["total"] == 2, m_scan
+            assert m_scan["vpx109_ini_check"] is not None, m_scan
             m_prev = post_json(
                 "/api/manage109/display",
                 {"fulldmd_mode": "pup-video", "stems": ["Attack from Mars (Bally 1995)"], "dry_run": True},

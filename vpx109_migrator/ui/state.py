@@ -1504,10 +1504,24 @@ class MigratorAppState:
         tables = core.scan_109_tables(dest, ctx)
         ini_check: core.Vpx109IniCheckResult | None = None
         try:
+            dof_chk = self.last_dof_check
+            if dof_chk is None:
+                try:
+                    dof_chk = core.inspect_dof_config(
+                        Path(vpx_raw) if vpx_raw else dest.parent,
+                        scan_root=scan_root_p,
+                    )
+                except Exception:
+                    dof_chk = None
+            ini_path = core.find_vpx109_ini(dest_tables=dest)
+            _sv_orig, disp_ids = core.load_vpx109_display_origins(dest)
             ini_check = core.inspect_vpx109_ini(
+                ini_path,
                 dest_tables=dest,
-                dmd_monitor=ctx.dmd_mon,
-                dof_check=self.last_dof_check,
+                dof_check=dof_chk,
+                default_dmd_monitor=ctx.dmd_mon,
+                display_ids_by_origin=disp_ids,
+                off_cabinet=(sys.platform != "win32") or bool(scan_root_p),
             )
         except Exception:
             ini_check = None

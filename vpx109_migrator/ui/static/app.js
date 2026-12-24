@@ -1807,6 +1807,11 @@
     const isManage = tabName === 'manage';
     document.getElementById('tab-migrate').style.display = isManage ? 'none' : '';
     document.getElementById('tab-manage').style.display = isManage ? '' : 'none';
+    const iniBox = document.getElementById('vpx109-ini-box');
+    const targetSlot = document.getElementById(isManage ? 'm109-ini-slot' : 'migrate-ini-slot');
+    if (iniBox && targetSlot && iniBox.parentElement !== targetSlot) {
+      targetSlot.appendChild(iniBox);
+    }
     document.querySelectorAll('.tab-btn').forEach((b) => {
       const active = b.dataset.tab === tabName;
       b.classList.toggle('active', active);
@@ -1967,6 +1972,9 @@
     });
 
     renderM109Rows();
+    if (data.vpx109_ini_check) {
+      renderVpx109IniCheck(data.vpx109_ini_check);
+    }
   }
 
   function renderM109Rows() {
