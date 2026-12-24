@@ -25,6 +25,7 @@ REM --- End user configuration ---
 
 IF NOT EXIST "%PINemHiHS%" mkdir "%PINemHiHS%"
 
+SET "ORIG_ROM=%~1"
 SET "ROM_NAME=%~1"
 SET "GAME_NAME=%~2"
 SET "GAME_TYPE=%~3"
@@ -52,7 +53,8 @@ IF EXIST "%AliasPath%" (
 )
 
 SET "OUTPUT=%POPVPMedia%"
-SET "TEMPTXT=%ROM_NAME%"
+REM Keep cache filename keyed to the table's original ROM/alias so variants (e.g. [BW]) don't collide
+SET "TEMPTXT=%ORIG_ROM%"
 
 IF /I "%GAME_TYPE%"=="UltraDMD" GOTO ULTRADMD
 IF /I "%ROM_NAME:~-4%"==".txt" GOTO POSTIT
@@ -62,27 +64,27 @@ GOTO NVRAM
 ECHO Getting VPX 10.9 UltraDMD High Score>> "%LogPath%"
 IF NOT EXIST "%UserPath%\VPReg.stg" exit /B
 @echo HIGHEST SCORES>"%PINemHiHS%\%TEMPTXT%.txt"
-"%Zexepath%\7z.exe" x -y -o"%PINemHiHS%" "%UserPath%\VPReg.stg" %~1 >NUL 2>&1
-IF NOT EXIST "%PINemHiHS%\%~1" (
+"%Zexepath%\7z.exe" x -y -o"%PINemHiHS%" "%UserPath%\VPReg.stg" "%ORIG_ROM%" >NUL 2>&1
+IF NOT EXIST "%PINemHiHS%\%ORIG_ROM%" (
     DEL /Q "%PINemHiHS%\%TEMPTXT%.txt" 2>NUL
     exit /B
 )
 FOR /L %%G IN (1,1,4) DO (
-    IF EXIST "%PINemHiHS%\%~1\HighScore%%GName" more "%PINemHiHS%\%~1\HighScore%%GName">>"%PINemHiHS%\%TEMPTXT%.txt"
-    IF EXIST "%PINemHiHS%\%~1\HighScore%%G" more "%PINemHiHS%\%~1\HighScore%%G">>"%PINemHiHS%\%TEMPTXT%.txt"
+    IF EXIST "%PINemHiHS%\%ORIG_ROM%\HighScore%%GName" more "%PINemHiHS%\%ORIG_ROM%\HighScore%%GName">>"%PINemHiHS%\%TEMPTXT%.txt"
+    IF EXIST "%PINemHiHS%\%ORIG_ROM%\HighScore%%G" more "%PINemHiHS%\%ORIG_ROM%\HighScore%%G">>"%PINemHiHS%\%TEMPTXT%.txt"
     echo.>>"%PINemHiHS%\%TEMPTXT%.txt"
 )
-rmdir "%PINemHiHS%\%~1" /s /q 2>NUL
+rmdir "%PINemHiHS%\%ORIG_ROM%" /s /q 2>NUL
 FOR %%I IN ("%PINemHiHS%\%TEMPTXT%.txt") DO IF %%~zI==0 DEL "%PINemHiHS%\%TEMPTXT%.txt"
 IF EXIST "%PINemHiHS%\%TEMPTXT%.txt" CALL python "%HiScoreDir%\reformat_scores.py" "%PINemHiHS%\%TEMPTXT%.txt" "%PINemHiHS%\%TEMPTXT%.txt" UltraDMD
 GOTO PNG
 
 :POSTIT
 ECHO Getting VPX 10.9 PostIt High Score>> "%LogPath%"
-IF NOT EXIST "%UserPath%\%TEMPTXT%" exit /B
+IF NOT EXIST "%UserPath%\%ORIG_ROM%" exit /B
 SET "var[0]=0"
 SET /a idx=0
-FOR /F "usebackq delims=" %%I IN ("%UserPath%\%TEMPTXT%") DO (
+FOR /F "usebackq delims=" %%I IN ("%UserPath%\%ORIG_ROM%") DO (
     SET "var[!idx!]=%%I"
     SET /a idx+=1
 )
@@ -101,14 +103,24 @@ GOTO PNG
 
 :NVRAM
 ECHO Getting VPX 10.9 PinMAME NVRAM High Score>> "%LogPath%"
-IF NOT EXIST "%NVRamPath%\%TEMPTXT%.nv" exit /B
-
-REM Generate a tiny temporary pinemhi.ini in a scratch dir so 10.8's pinemhi.ini is untouched
 SET "TMPINI_DIR=%PINemHiPath%\vpx109_tmp"
 IF NOT EXIST "%TMPINI_DIR%" mkdir "%TMPINI_DIR%"
+
+REM Handle aliased ROMs: VPinMAME writes <alias>.nv (e.g. afm_113bw.nv) while PINemHi expects <base_rom>.nv
+SET "RUN_NVRAM_DIR=%NVRamPath%"
+IF EXIST "%NVRamPath%\%ORIG_ROM%.nv" (
+    IF /I NOT "%ORIG_ROM%"=="%ROM_NAME%" (
+        COPY /Y "%NVRamPath%\%ORIG_ROM%.nv" "%TMPINI_DIR%\%ROM_NAME%.nv" >NUL
+        SET "RUN_NVRAM_DIR=%TMPINI_DIR%"
+    )
+) ELSE (
+    IF NOT EXIST "%NVRamPath%\%ROM_NAME%.nv" exit /B
+)
+
+REM Generate a tiny temporary pinemhi.ini in a scratch dir so 10.8's pinemhi.ini is untouched
 (
     echo [paths]
-    echo VP=%NVRamPath%\
+    echo VP=%RUN_NVRAM_DIR%\
     echo FP=C:\Future Pinball\fpRAM\
     echo [options]
     echo replays=1
@@ -118,11 +130,12 @@ IF NOT EXIST "%TMPINI_DIR%" mkdir "%TMPINI_DIR%"
 
 PUSHD "%TMPINI_DIR%"
 FOR /F "usebackq delims=" %%A IN ("%PINemHiPath%\supported.txt") DO (
-    IF /I "%%A"=="%TEMPTXT%" (
-        "%PINemHiPath%\pinemhi.exe" %TEMPTXT%.nv>"%PINemHiHS%\%TEMPTXT%.txt"
+    IF /I "%%A"=="%ROM_NAME%" (
+        "%PINemHiPath%\pinemhi.exe" %ROM_NAME%.nv>"%PINemHiHS%\%TEMPTXT%.txt"
     )
 )
 POPD
+IF EXIST "%TMPINI_DIR%\%ROM_NAME%.nv" DEL /Q "%TMPINI_DIR%\%ROM_NAME%.nv" 2>NUL
 FOR %%I IN ("%PINemHiHS%\%TEMPTXT%.txt") DO IF %%~zI==0 DEL "%PINemHiHS%\%TEMPTXT%.txt"
 GOTO PNG
 

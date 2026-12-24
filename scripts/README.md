@@ -30,9 +30,35 @@ Optional PinUP Popper Launch Script example for VPX 10.9 supporting `[ALTMODE]` 
 
 ## `hiscore_vpx109.bat`
 
-Optional VPX 10.9 per-table-folder HiScore script for PinUP Popper's Close Script (reads `pinmame\nvram\`, `user\VPReg.stg`, `user\*.txt`, and `pinmame\alias.txt` from the table's subfolder using `[GAMEFULLNAME]`, without modifying 10.8's `pinemhi.ini`).
+Optional VPX 10.9 per-table-folder HiScore script for PinUP Popper's Close Script (reads `pinmame\nvram\`, `user\VPReg.stg`, `user\*.txt`, and `pinmame\alias.txt` from the table's subfolder using `[GAMEFULLNAME]`, handling aliased `.nv` files and storage keys with spaces without modifying 10.8's `pinemhi.ini`).
 
 Call from Popper's VPX 10.9 Close Script after `PUPCLOSER.EXE`:
 ```bat
 CALL "[STARTDIR]Scripts\hiscore_vpx109.bat" "[?ROM?]" "[GAMENAME]" "[?GameType?]" "[GAMEFULLNAME]"
+```
+
+## `sync_hiscores.py`
+
+Automatically keeps `PUPDatabase.db` (`Games.ROM` and `Games.GameType`) and high-score DMD `.mp4` videos up to date across both VPX 10.9 per-table folders and legacy VPX 10.8 installs. Inspects each table's `.vpx` script, `pinmame\alias.txt` / `VPMAlias.txt`, `user\VPReg.stg` (natively in pure Python — no `7z.exe` needed), and `user\*.txt` PostIt files.
+
+### Usage
+
+Preview what `PUPDatabase.db` updates are needed (read-only dry-run):
+```bat
+python scripts\sync_hiscores.py --popper-db "C:\PinUPSystem\PUPDatabase.db"
+```
+
+Apply `PUPDatabase.db` updates (requires Popper to be closed; creates a timestamped `.bak-*` backup first):
+```bat
+python scripts\sync_hiscores.py --popper-db "C:\PinUPSystem\PUPDatabase.db" --sync-db --execute
+```
+
+Sync the DB **and** batch-generate any missing or changed DMD high-score `.mp4` videos (skips unchanged scores automatically):
+```bat
+python scripts\sync_hiscores.py --popper-db "C:\PinUPSystem\PUPDatabase.db" --sync-db --generate --execute
+```
+
+Or use it directly in Popper's Close Script (auto-detects NVRAM / VPReg / PostIt without even needing `ROM`/`GameType` set in Popper):
+```bat
+python "C:\path\to\vp8to9\scripts\sync_hiscores.py" --single-table "[GAMEFULLNAME]" --game-name "[GAMENAME]" --generate --execute
 ```
