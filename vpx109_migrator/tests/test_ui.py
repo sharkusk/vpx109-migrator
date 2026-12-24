@@ -323,7 +323,7 @@ def run_ui_self_test() -> int:
             fixed_txt = test_vpx_ini.read_text(encoding="utf-8")
             assert "Priority.Nixie = 30" in fixed_txt and "ScoreViewFullScreen = 0" in fixed_txt
 
-            # 8e. Multi-day transition API: Popper 10.9 import -> Verified status -> Retire -> Restore
+            # 8e. Staged transition API: Popper 10.9 import -> Verified status -> Retire -> Restore
             pop_prev = post_json(
                 "/api/popper-add-109",
                 {"dry_run": True, "copy_playlists": True, "clear_keep_displays": True},

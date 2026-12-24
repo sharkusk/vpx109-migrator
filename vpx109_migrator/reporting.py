@@ -913,7 +913,7 @@ Post-migration & PinUP Popper checklist (PUPDatabase.db is read-only unless you 
        play .mp4 natively inside VPX 10.9 with no VPinballX_Popper.ini needed (just
        keep Popper KeepDisplays cleared on 10.9); Static PNG .nix only needs a separate
        VPinballX_Popper.ini if you keep Popper's KeepDisplays video behind a 4:1 cutout.
-  4. Multi-day transition & retiring 10.8 copies: mark tested 10.9 tables Verified
+  4. Staged transition & retiring 10.8 copies: mark tested 10.9 tables Verified
      across sessions (saved in migration_state.json) and retire verified 10.8 copies
      safely into _retired_to_109/ (with 1-click Restore and stats/HighScores merge)
      via --retire-from-108 --execute or the Web UI -- or widen your 10.8 playlist SQL

@@ -1709,7 +1709,7 @@
       title: 'Transfer Modes: Copy vs Hardlink vs Move',
       body: `
         <ul>
-          <li><strong>Copy (Safest):</strong> Copies everything into your 10.9 folder. Your 10.8 install is 100% untouched. Best if you have plenty of disk space and want a gradual multi-day transition.</li>
+          <li><strong>Copy (Safest):</strong> Copies everything into your 10.9 folder. Your 10.8 install is 100% untouched. Best if you have plenty of disk space and want a staged transition.</li>
           <li><strong>Hardlink (Save Space):</strong> Creates NTFS hardlinks on the <em>same Windows NTFS drive</em> for large immutable files (<code>.vpx</code>, ROMs, PuP videos, media) using near-zero extra space, while still copying mutable files (<code>nvram</code>, <code>cfg</code>, <code>.ini</code>, <code>VPReg.stg</code>, <code>.info</code>, and 3-screen <code>.directb2s</code> files receiving overlays).</li>
           <li><strong>Move Tables:</strong> Moves files used by a single table out of 10.8 into 10.9. Any file shared by 2+ tables (shared ROMs, PuP-Packs, music, scripts) is always <strong>copied</strong> and left in 10.8 for safety.</li>
         </ul>
@@ -1729,9 +1729,9 @@
       `,
     },
     popper_transition: {
-      title: 'Popper 10.9 & Multi-Day Retirement Workflow',
+      title: 'Popper 10.9 & Staged Retirement Workflow',
       body: `
-        <p>Lets you migrate and verify a large cabinet at your own pace over days or weeks without breaking 10.8:</p>
+        <p>Lets you migrate, test, and retire tables in stages across sessions without breaking 10.8:</p>
         <ul>
           <li><strong>Add Migrated to Popper 10.9:</strong> Creates/updates a <code>Visual Pinball X 10.9</code> emulator in <code>PUPDatabase.db</code> sharing your existing 10.8 <code>POPMedia</code>, clears <code>KeepDisplays</code> on 10.9 (leaving 10.8 untouched), clones manual playlists &amp; <code>GamesExtra</code>, and adds a 10.9 SQL playlist. Always checks Popper is closed and backs up <code>PUPDatabase.db</code> first.</li>
           <li><strong>Mark Verified / Needs Fix:</strong> Track tested tables and short notes across sessions (stored in <code>migration_state.json</code>; editable even over <code>--lan</code> while Popper is running).</li>
