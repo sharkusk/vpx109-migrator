@@ -190,3 +190,22 @@
   .fs-item:last-child { border-bottom:none; }
   .fs-item:hover { background:#1b2331; }
   .fs-item.selected { background:rgba(88,166,255,.16); color:#9ecbff; }
+  .info-btn {
+    display:inline-flex; align-items:center; justify-content:center;
+    width:18px; height:18px; min-width:18px; padding:0; margin-left:6px;
+    border-radius:50%; border:1px solid #38465e; background:#1a2230;
+    color:var(--muted); font-size:11px; font-weight:700; font-style:italic;
+    font-family:Georgia,"Times New Roman",serif; line-height:1;
+    cursor:pointer; vertical-align:middle; transition:all .12s ease;
+  }
+  .info-btn:hover, .info-btn:focus-visible {
+    color:#ffffff; border-color:var(--accent); background:rgba(88,166,255,.22); outline:none;
+  }
+  .info-body { font-size:13px; line-height:1.55; color:var(--text); }
+  .info-body p { margin:0 0 10px; }
+  .info-body ul { margin:4px 0 10px; padding-left:18px; }
+  .info-body li { margin:4px 0; }
+  .info-tip {
+    background:rgba(88,166,255,.09); border:1px solid rgba(88,166,255,.32);
+    border-radius:7px; padding:8px 10px; margin-top:10px; font-size:12.5px; color:#c8def7;
+  }

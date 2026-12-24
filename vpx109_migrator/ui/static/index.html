@@ -42,7 +42,7 @@
   </div>
 
   <div class="muted" style="font-size:12px; margin-bottom:10px;">
-    <strong>Tip:</strong> Install and launch <strong>VPX 10.9</strong> once on your cabinet before scanning so it creates <code>%APPDATA%\VPinballX.9\VPinballX.ini</code> with your cabinet displays &mdash; the migrator can then automatically review &amp; fix your rendering priorities, Windowed ScoreView, and DOF settings.
+    <strong>Tip:</strong> Install and launch <strong>VPX 10.9</strong> once on your cabinet before scanning so it creates <code>%APPDATA%\VPinballX\10.9\VPinballX.ini</code> with your cabinet displays &mdash; the migrator can then automatically review &amp; fix your rendering priorities, Windowed ScoreView, and DOF settings.
   </div>
 
   <div class="lockable">
@@ -83,7 +83,7 @@
 
   <div class="lockable">
     <div class="opt-group">
-      <div class="opt-group-title">Display &amp; FullDMD (3rd Screen)</div>
+      <div class="opt-group-title">Display &amp; FullDMD (3rd Screen) <button type="button" class="info-btn" data-info="fulldmd_mode" title="Details about FullDMD background modes" aria-label="Details about FullDMD background modes">i</button></div>
       <div class="muted" style="font-size:12px; margin-bottom:6px;">FullDMD background mode (from Popper <code>KeepDisplays</code> media):</div>
       <div class="mode-grid" id="fulldmd-mode-grid" style="margin-bottom:10px;">
         <label class="mode-card active" data-fulldmd="pup-video">
@@ -113,27 +113,27 @@
         <label class="opt-card" id="lbl-migrate_dmd_positions">
           <input id="opt-migrate_dmd_positions" type="checkbox" checked>
           <div>
-            <div class="opt-title">Migrate <code>DmdDevice.ini</code> overrides &rarr; <code>[ScoreView]</code></div>
+            <div class="opt-title">Migrate <code>DmdDevice.ini</code> overrides &rarr; <code>[ScoreView]</code> <button type="button" class="info-btn" data-info="migrate_dmd_positions" title="Which per-table .ini &amp; B2S files are created" aria-label="Which per-table .ini and B2S files are created">i</button></div>
             <div class="opt-desc">Converts legacy per-ROM DMD positions, disabled DMDs, and 3-screen B2S priorities into per-table <code>.ini</code> files.</div>
           </div>
         </label>
         <label class="opt-card" id="lbl-force_dmd_ini">
           <input id="opt-force_dmd_ini" type="checkbox">
           <div>
-            <div class="opt-title">Update existing 10.9 <code>.ini</code> / FullDMD files</div>
-            <div class="opt-desc">Re-runs only (leave off on first migration). Re-merges <code>[ScoreView]</code>/<code>[Plugin.B2S]</code>/<code>[Plugin.PinMAME]</code> into already-migrated per-table <code>.ini</code> files (preserving POV/audio tweaks), refreshes FullDMD/overlay files, and removes generated FullDMD PuP-Packs if switched to Static/Off.</div>
+            <div class="opt-title">Update existing 10.9 <code>.ini</code> / FullDMD files <button type="button" class="info-btn" data-info="force_dmd_ini" title="When to check this option &amp; what gets updated" aria-label="When to check Update existing 10.9 .ini / FullDMD files">i</button></div>
+            <div class="opt-desc">Re-runs only (leave off on first migration). Re-applies display settings to already-migrated tables without touching POV/audio.</div>
           </div>
         </label>
       </div>
 
       <div class="row" id="row-dmd_origin" style="gap:8px; margin-top:2px;">
-        <label for="opt-dmd_origin" class="muted" style="font-size:12px;">DMD monitor origin (<code>X,Y</code>):</label>
+        <label for="opt-dmd_origin" class="muted" style="font-size:12px;">DMD monitor origin (<code>X,Y</code>) <button type="button" class="info-btn" data-info="dmd_origin" title="Details about DMD monitor origin" aria-label="Details about DMD monitor origin">i</button>:</label>
         <input id="opt-dmd_origin" type="text" placeholder="Auto on Windows / VPinballX.ini (e.g. 6400,0)" style="width:290px; max-width:100%;">
       </div>
     </div>
 
     <div class="opt-group">
-      <div class="opt-group-title">Popper Media &amp; .info</div>
+      <div class="opt-group-title">Popper Media &amp; .info <button type="button" class="info-btn" data-info="media_info" title="Details about Popper media and .info syncing" aria-label="Details about Popper media and .info syncing">i</button></div>
       <div class="toggle-grid" style="margin-bottom:0;">
         <label class="opt-card" id="lbl-copy_media">
           <input id="opt-copy_media" type="checkbox" checked>
@@ -160,7 +160,7 @@
     </div>
 
     <details class="adv" id="adv-scan-opts" style="margin-top:4px; margin-bottom:10px;">
-      <summary>Advanced Table &amp; Asset Options</summary>
+      <summary>Advanced Table &amp; Asset Options <button type="button" class="info-btn" data-info="advanced_opts" title="Details about advanced scan options" aria-label="Details about advanced scan options">i</button></summary>
       <div class="opt-group" style="margin-top:8px; margin-bottom:0;">
         <div class="toggle-grid" style="margin-bottom:8px;">
           <label class="opt-card" id="lbl-recursive">
@@ -218,7 +218,7 @@
 <section id="results-section" style="display:none;">
   <div class="panel" id="migration-opts-panel">
     <div class="panel-header" style="margin-bottom:8px;">
-      <h2 style="margin:0;">3. Migration Options &amp; Table Selection</h2>
+      <h2 style="margin:0;">3. Migration Options &amp; Table Selection <button type="button" class="info-btn" data-info="transfer_mode" title="Details about Copy, Hardlink, and Move modes" aria-label="Details about Copy, Hardlink, and Move modes">i</button></h2>
       <span class="muted" style="font-size:12px;">Switching transfer mode updates actions and disk space instantly without rescanning</span>
     </div>
     <div class="mode-grid" id="mode-grid" style="margin-bottom:0;">
@@ -243,12 +243,12 @@
   <div id="summary-cards" class="cards"></div>
 
   <details id="vpx109-ini-box" class="checklist-box" style="display:none; margin-bottom:12px;">
-    <summary>VPX 10.9 <code>VPinballX.ini</code> Health Check <span id="vpx109-ini-badge" class="badge b-empty" style="margin-left:6px;"></span></summary>
+    <summary>VPX 10.9 <code>VPinballX.ini</code> Health Check <button type="button" class="info-btn" data-info="vpx109_ini" title="Details about VPX 10.9 global VPinballX.ini checks" aria-label="Details about VPX 10.9 global VPinballX.ini checks">i</button> <span id="vpx109-ini-badge" class="badge b-empty" style="margin-left:6px;"></span></summary>
     <div style="padding:10px 14px 12px 14px;">
       <div class="row" style="justify-content:space-between; flex-wrap:wrap; gap:8px; margin-bottom:10px;">
         <div class="row" style="gap:6px; flex:1; min-width:260px;">
           <span class="muted" style="font-size:12px;">File:</span>
-          <input id="vpx109-ini-path" type="text" placeholder="%APPDATA%\VPinballX.9\VPinballX.ini" style="flex:1; min-width:220px; font-size:12px;">
+          <input id="vpx109-ini-path" type="text" placeholder="%APPDATA%\VPinballX\10.9\VPinballX.ini" style="flex:1; min-width:220px; font-size:12px;">
           <button id="btn-recheck-vpx109-ini" type="button" class="btn-sm">Re-check</button>
         </div>
         <button id="btn-apply-vpx109-ini" type="button" class="btn-primary btn-sm">Apply Selected Fixes (creates backup)</button>
@@ -259,7 +259,7 @@
   </details>
 
   <details id="transition-box" class="checklist-box" style="display:none; margin-bottom:12px;">
-    <summary>Popper 10.9 &amp; Multi-Day Retirement <span id="transition-badge" class="badge b-popper" style="margin-left:6px;"></span></summary>
+    <summary>Popper 10.9 &amp; Multi-Day Retirement <button type="button" class="info-btn" data-info="popper_transition" title="Details about Popper 10.9 import and multi-day retirement" aria-label="Details about Popper 10.9 import and multi-day retirement">i</button> <span id="transition-badge" class="badge b-popper" style="margin-left:6px;"></span></summary>
     <div style="padding:10px 4px 4px 4px;">
       <div class="row" style="justify-content:space-between; flex-wrap:wrap; gap:10px; margin-bottom:10px;">
         <div id="transition-summary" class="muted" style="font-size:12px;"></div>
@@ -413,6 +413,16 @@
     <div class="modal-actions">
       <button id="btn-fs-cancel" type="button">Cancel</button>
       <button id="btn-fs-select" type="button" class="btn-primary">Select This Folder</button>
+    </div>
+  </div>
+</div>
+
+<div id="info-modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="info-modal-title">
+  <div class="modal">
+    <h3 id="info-modal-title">Details</h3>
+    <div id="info-modal-body" class="info-body"></div>
+    <div class="modal-actions">
+      <button id="btn-info-close" type="button" class="btn-primary">Got it</button>
     </div>
   </div>
 </div>

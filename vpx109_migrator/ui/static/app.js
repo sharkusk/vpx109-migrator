@@ -1621,6 +1621,153 @@
       showBanner(err.message, 'err');
     }
   });
+  const INFO_TOPICS = {
+    fulldmd_mode: {
+      title: 'FullDMD Background Modes (3rd Screen)',
+      body: `
+        <p>Controls how Popper's FullDMD / <code>Menu</code> media is shown behind your DMD inside VPX 10.9's <strong>ScoreView</strong> window:</p>
+        <ul>
+          <li><strong>Animated Video (FullDMD PuP-Pack)</strong> — <em>Recommended (matches 10.8):</em> Generates a tiny Screen 5 PuP-Pack (<code>bg.mp4</code> + <code>displays.pup</code>) using your exact <code>DmdDevice.ini</code> cutout so looping <code>.mp4</code> backgrounds play natively inside VPX 10.9 without Popper's <code>KeepDisplays</code>. Automatically falls back to static <code>.nix</code> on non-ROM tables or static PNGs, and skips tables with active 3-screen B2S speaker panels.</li>
+          <li><strong>Static PNG (<code>.nix</code>)</strong> — Extracts a single still frame from your FullDMD video via FFmpeg and renders it behind your DMD via VPX 10.9's Nixie plugin. Zero video decode cost and works on both ROM and non-ROM tables.</li>
+          <li><strong>Off (Plain DMD)</strong> — Does not generate FullDMD backgrounds (lowest disk/GPU use). You can still have Popper drive a background behind a 4:1 DMD cutout if desired.</li>
+        </ul>
+        <div class="info-tip"><strong>Tip:</strong> You can switch modes later — just pick a new mode, check <em>Update existing 10.9 .ini / FullDMD files</em>, and re-scan.</div>
+      `,
+    },
+    migrate_dmd_positions: {
+      title: 'Per-Table .ini Files & 3-Screen B2S Overlays',
+      body: `
+        <p>VPX 10.9 uses per-table <code>.ini</code> files inside each <code>Tables\\&lt;TableName&gt;\\</code> folder instead of Freezy's global <code>DmdDevice.ini</code>. When enabled, the migrator seeds from any legacy 10.8 <code>&lt;TableName&gt;.ini</code> and merges only the display/plugin sections needed:</p>
+        <ul>
+          <li><strong><code>&lt;TableName&gt;.ini</code></strong>:
+            <ul>
+              <li><code>[ScoreView]</code> — per-table DMD geometry (<code>ScoreViewWndX/Y/Width/Height</code>), <code>Priority.B2S = 40</code> (3-screen B2S), <code>Priority.PUP = 40</code> (PuP ScoreView / animated FullDMD), or <code>ScoreViewOutput = 0</code> (disabled virtualdmd).</li>
+              <li><code>[Plugin.B2S]</code> — per-ROM overrides from <code>B2STableSettings.xml</code> (<code>HideGrill</code>, <code>HideB2SDMD</code>, <code>HideDMD</code>, LED/animation settings).</li>
+              <li><code>[Plugin.PinMAME]</code> — <code>Cheat = 1</code> when enabled in the VPinMAME registry.</li>
+            </ul>
+          </li>
+          <li><strong><code>&lt;TableName&gt;_Popper.ini</code></strong> — Created <em>only</em> in Static PNG (<code>.nix</code>) mode when a windowed DMD cutout exists, for optional dual-mode Popper launches.</li>
+          <li><strong>3-Screen B2S Overlays</strong> — For active full-frame 3-screen <code>.directb2s</code> tables (e.g. <em>24</em>, <em>Big Bang Bar</em>), embeds VPX 10.9's <code>&lt;Displays&gt;&lt;DMD Target="ScoreView"&gt;</code> into the migrated 10.9 copy and writes a reversible <code>.b2s-overlay.json</code> sidecar (never touches 10.8).</li>
+        </ul>
+        <div class="info-tip"><strong>Note:</strong> VPX 10.9's global <code>%APPDATA%\\VPinballX\\10.9\\VPinballX.ini</code> is separate and is never created by this option (use the <em>VPinballX.ini Health Check</em> in Step 3 for global settings).</div>
+      `,
+    },
+    force_dmd_ini: {
+      title: 'Update Existing 10.9 .ini / FullDMD Files',
+      body: `
+        <p>Controls whether already-migrated tables in your <strong>10.9</strong> destination folder have their display files refreshed on a re-run.</p>
+        <ul>
+          <li><strong>First-time migration:</strong> Leave this <strong>unchecked</strong> — all <code>.ini</code>, <code>.nix</code>, B2S overlay, and FullDMD files are created automatically on new tables.</li>
+          <li><strong>Re-running on migrated tables:</strong> Normally, existing 10.9 <code>.ini</code> and FullDMD files are skipped to protect manual edits. Checking this box tells the migrator to:
+            <ul>
+              <li>Re-merge <code>[ScoreView]</code>, <code>[Plugin.B2S]</code>, and <code>[Plugin.PinMAME]</code> into existing 10.9 <code>&lt;TableName&gt;.ini</code> files (<strong>preserving</strong> your other 10.9 settings like POV, lighting, physics, and audio).</li>
+              <li>Refresh <code>.nix</code> layouts, 3-screen B2S <code>&lt;DMD&gt;</code> overlays, and FullDMD PuP-Pack files.</li>
+              <li>Cleanly remove migrator-generated FullDMD PuP-Packs if you switched FullDMD mode from <em>Animated Video</em> to <em>Static PNG</em> or <em>Off</em>.</li>
+            </ul>
+          </li>
+        </ul>
+        <div class="info-tip"><strong>Safety:</strong> This never modifies your legacy 10.8 install — only files inside your 10.9 destination folder.</div>
+      `,
+    },
+    dmd_origin: {
+      title: 'DMD Monitor Origin (X, Y)',
+      body: `
+        <p>Freezy's <code>DmdDevice.ini</code> stores DMD positions in Windows virtual-desktop coordinates (e.g. <code>left = 6520</code> across a 3-screen cab), while VPX 10.9's <code>ScoreViewWndX/Y</code> is relative to your 3rd monitor's top-left corner.</p>
+        <ul>
+          <li><strong>Leave blank (Auto):</strong> On Windows (or when <code>PinUpPlayer.ini</code> / <code>VPinballX.ini</code> is present), the migrator automatically detects your FullDMD monitor's origin and resolution.</li>
+          <li><strong>When to enter manually:</strong> Only if scanning an offline backup without <code>PinUpPlayer.ini</code> and the report warns that a DMD monitor origin could not be inferred (enter e.g. <code>6400,0</code>).</li>
+        </ul>
+      `,
+    },
+    media_info: {
+      title: 'Popper Media & .info Files',
+      body: `
+        <p>Controls how Popper artwork and table metadata are copied into each 10.9 table's <code>medias/</code> folder and <code>&lt;TableName&gt;.info</code> file (used by VPX 10.9's built-in Mini Frontend):</p>
+        <ul>
+          <li><strong>Include Popper media:</strong> Copies Playfield, Backglass, Wheel, Topper, DMD, and FullDMD/Menu videos into <code>medias/(Type) &lt;Table&gt;.ext</code>.</li>
+          <li><strong>Replace updated <code>medias/</code> files:</strong> On re-runs, overwrites already-copied media files when Popper's copy is newer or has a different file size.</li>
+          <li><strong>Skip Popper <code>Menu</code> folder:</strong> Skips copying Popper's <code>Menu</code> media into <code>medias/</code> if you don't want browsing videos in VPX's Mini Frontend.</li>
+          <li><strong>Sync Media &amp; .info button:</strong> Fast targeted refresh that updates <code>medias/</code> and <code>&lt;TableName&gt;.info</code> (metadata &amp; play stats) on already-migrated 10.9 folders without scanning your entire 10.8 install.</li>
+        </ul>
+      `,
+    },
+    advanced_opts: {
+      title: 'Advanced Table & Asset Options',
+      body: `
+        <ul>
+          <li><strong>Scan subfolders (<code>--recursive</code>):</strong> Searches nested folders under your 10.8 <code>Tables</code> directory (leave off if your 10.8 tables sit flat in <code>Tables\\</code>).</li>
+          <li><strong>Include <code>IgnoreFileScan</code> tables:</strong> By default, tables listed in Popper's <code>IgnoreFileScan</code> exclusion list (e.g. test/WIP tables) are skipped. Check this to include them.</li>
+          <li><strong>Include split-set parent ROM zips:</strong> Recommended ON. Ensures PinMAME clone ROMs (e.g. <code>afm_113b</code>) also get their parent zip (<code>afm_113</code>) so they boot self-contained in 10.9.</li>
+          <li><strong>Create empty <code>VPReg.stg</code>:</strong> By default, the migrator extracts only each table's high-score/save keys from 10.8's shared <code>User\\VPReg.stg</code>. Check this only if you want fresh blank high scores.</li>
+          <li><strong>Parked backglasses:</strong> Tables with PuP-Packs often have their <code>.directb2s</code> renamed (e.g. <code>.BG</code>, <code>.directb2s.bak</code>). <em>Auto-detect XML</em> sniffs matching files and restores them as <code>.directb2s</code> in 10.9 (VPX 10.9 priorities let PuP win by default while still allowing ALTMODE backglass fallback).</li>
+        </ul>
+      `,
+    },
+    transfer_mode: {
+      title: 'Transfer Modes: Copy vs Hardlink vs Move',
+      body: `
+        <ul>
+          <li><strong>Copy (Safest):</strong> Copies everything into your 10.9 folder. Your 10.8 install is 100% untouched. Best if you have plenty of disk space and want a gradual multi-day transition.</li>
+          <li><strong>Hardlink (Save Space):</strong> Creates NTFS hardlinks on the <em>same Windows NTFS drive</em> for large immutable files (<code>.vpx</code>, ROMs, PuP videos, media) using near-zero extra space, while still copying mutable files (<code>nvram</code>, <code>cfg</code>, <code>.ini</code>, <code>VPReg.stg</code>, <code>.info</code>, and 3-screen <code>.directb2s</code> files receiving overlays).</li>
+          <li><strong>Move Tables:</strong> Moves files used by a single table out of 10.8 into 10.9. Any file shared by 2+ tables (shared ROMs, PuP-Packs, music, scripts) is always <strong>copied</strong> and left in 10.8 for safety.</li>
+        </ul>
+        <div class="info-tip"><strong>Tip:</strong> You can switch between Copy, Hardlink, and Move here anytime — disk estimates update instantly without rescanning.</div>
+      `,
+    },
+    vpx109_ini: {
+      title: 'VPX 10.9 Global VPinballX.ini Health Check',
+      body: `
+        <p>Inspects your cabinet's global <code>%APPDATA%\\VPinballX\\10.9\\VPinballX.ini</code> (created the first time you launch VPX 10.9) and offers safe, one-click fixes with a timestamped <code>.bak-*</code> backup:</p>
+        <ul>
+          <li><strong>Windowed ScoreView:</strong> Keeps ScoreView in Windowed mode so per-table <code>ScoreViewWndX/Y/Width/Height</code> cutouts and FullDMD backgrounds size properly.</li>
+          <li><strong>Global Renderer Priorities:</strong> Sets ScoreView (<code>Nixie=30, B2S=20, PUP=10, Frontend=0</code>), Backglass (<code>PUP=30, B2S=20, Nixie=10, Frontend=0</code>), and Topper (<code>PUP=20, Nixie=10, Frontend=0</code>) so static Frontend images never cover live backglasses/PuP-Packs.</li>
+          <li><strong><code>[Plugin.AlphaDMD] Enable = 1</code>:</strong> Converts pre-1991 alphanumeric segment displays into virtual DMDs automatically (zero overhead on regular DMD tables).</li>
+          <li><strong>DOFPath &amp; Frontend Folder:</strong> Points VPX 10.9 at your global <code>DirectOutput</code> folder and migrated 10.9 <code>Tables</code> folder.</li>
+        </ul>
+      `,
+    },
+    popper_transition: {
+      title: 'Popper 10.9 & Multi-Day Retirement Workflow',
+      body: `
+        <p>Lets you migrate and verify a large cabinet at your own pace over days or weeks without breaking 10.8:</p>
+        <ul>
+          <li><strong>Add Migrated to Popper 10.9:</strong> Creates/updates a <code>Visual Pinball X 10.9</code> emulator in <code>PUPDatabase.db</code> sharing your existing 10.8 <code>POPMedia</code>, clears <code>KeepDisplays</code> on 10.9 (leaving 10.8 untouched), clones manual playlists &amp; <code>GamesExtra</code>, and adds a 10.9 SQL playlist. Always checks Popper is closed and backs up <code>PUPDatabase.db</code> first.</li>
+          <li><strong>Mark Verified / Needs Fix:</strong> Track tested tables and short notes across sessions (stored in <code>migration_state.json</code>; editable even over <code>--lan</code> while Popper is running).</li>
+          <li><strong>Retire Verified from 10.8:</strong> Moves unique 10.8 files for verified tables into a reversible staging folder (<code>_retired_to_109/&lt;timestamp&gt;/</code>), merges 10.8 play stats &amp; <code>HighScores</code> into 10.9, and removes the old 10.8 Popper rows. Never deletes <code>POPMedia</code>, <code>VPReg.stg</code>, or assets still shared by remaining 10.8 tables — and supports <strong>1-click Restore</strong>.</li>
+        </ul>
+      `,
+    },
+  };
+
+  function openInfoModal(topicKey) {
+    const topic = INFO_TOPICS[topicKey];
+    if (!topic) return;
+    document.getElementById('info-modal-title').textContent = topic.title;
+    document.getElementById('info-modal-body').innerHTML = topic.body;
+    document.getElementById('info-modal').classList.add('open');
+  }
+
+  document.addEventListener('click', (ev) => {
+    const btn = ev.target.closest && ev.target.closest('.info-btn');
+    if (btn) {
+      ev.preventDefault();
+      ev.stopPropagation();
+      openInfoModal(btn.dataset.info);
+      return;
+    }
+    if (ev.target && ev.target.id === 'info-modal') {
+      document.getElementById('info-modal').classList.remove('open');
+    }
+  });
+  document.getElementById('btn-info-close').addEventListener('click', () => {
+    document.getElementById('info-modal').classList.remove('open');
+  });
+  document.addEventListener('keydown', (ev) => {
+    if (ev.key === 'Escape') {
+      document.getElementById('info-modal').classList.remove('open');
+    }
+  });
+
   document.getElementById('btn-quit').addEventListener('click', async () => {
     try {
       await api('/api/shutdown', { method: 'POST', body: '{}' });
