@@ -38,6 +38,7 @@ class PopperRecord:
     manufacturer: str = ""
     authors: list[str] = field(default_factory=list)
     ipdb: str = ""
+    vps_id: str = ""
     tags: list[str] = field(default_factory=list)
     designer: str = ""
     players: int | None = None
@@ -191,6 +192,7 @@ def load_popper_games(
         col_altexe = "g.ALTEXE" if "altexe" in game_cols else "''"
         col_launchvar = "g.LaunchCustomVar" if "launchcustomvar" in game_cols else "''"
         col_gkeep = "g.GKeepDisplays" if "gkeepdisplays" in game_cols else "''"
+        col_webgameid = "g.WEBGameID" if "webgameid" in game_cols else "''"
         for group_idx, emu_ids in enumerate(emu_groups):
             placeholders = ",".join("?" for _ in emu_ids)
             query = f"""
@@ -198,7 +200,8 @@ def load_popper_games(
                        g.Author, g.IPDBNum, g.TAGS, g.DesignedBy, g.CUSTOM2,
                        g.NumPlayers, g.GameType, g.GameTheme, g.GAMEVER,
                        MAX(s.LastPlayed), SUM(s.NumberPlays), SUM(s.TimePlayedSecs),
-                       g.GameName, {col_altrun}, {col_altexe}, {col_launchvar}, {col_gkeep}
+                       g.GameName, {col_altrun}, {col_altexe}, {col_launchvar}, {col_gkeep},
+                       {col_webgameid}
                 FROM Games g
                 LEFT JOIN GamesStats s ON s.GameID = g.GameID
                 WHERE g.EMUID IN ({placeholders})
@@ -217,6 +220,7 @@ def load_popper_games(
                     manufacturer=_text(row[4]),
                     authors=_csv_list(row[5]),
                     ipdb=_text(row[6]),
+                    vps_id=_text(row[22]),
                     tags=_csv_list(row[7]),
                     designer=designer,
                     players=_positive_int(row[10]),
@@ -245,6 +249,7 @@ def load_popper_games(
                             manufacturer=record.manufacturer or prev.manufacturer,
                             authors=record.authors or prev.authors,
                             ipdb=record.ipdb or prev.ipdb,
+                            vps_id=record.vps_id or prev.vps_id,
                             tags=list(dict.fromkeys([*prev.tags, *record.tags])),
                             designer=record.designer or prev.designer,
                             players=record.players if record.players is not None else prev.players,
@@ -282,6 +287,8 @@ def build_table_info(record: PopperRecord | None, stem: str, rom: str | None) ->
             info["Manufacturer"] = record.manufacturer
         if record.year is not None:
             info["Year"] = record.year
+        if record.vps_id:
+            info["VPSId"] = record.vps_id
         if record.ipdb:
             info["IPDBId"] = record.ipdb
         if record.designer:

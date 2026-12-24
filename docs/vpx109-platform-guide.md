@@ -47,7 +47,7 @@ Tables\<TableName>\
 ```
 
 - **Legacy `ScreenRes.txt` is not used** by VPX 10.9 BGFX — global display windows live in `VPinballX.ini` and per-table overrides live in `<TableName>.ini`.
-- **`<TableName>.info` JSON metadata:** VPX 10.9's built-in Mini Frontend reads and updates `<TableName>.info`. When syncing frontend metadata (e.g., from Popper), preserve VPX-owned fields rather than blind-overwriting the file.
+- **`<TableName>.info` JSON metadata:** VPX 10.9's built-in Mini Frontend reads and updates `<TableName>.info` (following VPX's `docs/FileLayout.md` schema, including `Info.VPSId` mapped from PinUP Popper's `Games.WEBGameID` column when populated, e.g., by VPin Studio, alongside `Info.IPDBId`, `Title`, `Year`, `Authors`, `ROM`, and `User` play stats). When syncing frontend metadata, preserve VPX-owned fields rather than blind-overwriting the file.
 
 ---
 

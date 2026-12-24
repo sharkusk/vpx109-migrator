@@ -184,6 +184,7 @@ def run_self_test() -> int:
         manufacturer="Bally",
         authors=["G5k", "DJRobX"],
         ipdb="3781",
+        vps_id="S8s42gK5",
         tags=["FastFlips", "PuP-Pack"],
         designer="Brian Eddy",
         players=4,
@@ -198,6 +199,8 @@ def run_self_test() -> int:
     assert document["Info"]["Title"] == sample.display
     assert document["Info"]["ROM"] == "afm_113b"
     assert document["Info"]["Year"] == 1995
+    assert document["Info"]["VPSId"] == "S8s42gK5"
+    assert document["Info"]["IPDBId"] == "3781"
     assert document["Info"]["Designer"] == "Brian Eddy"
     assert document["User"]["StartCount"] == 53
     assert document["User"]["Tags"] == ["FastFlips", "PuP-Pack"]
@@ -1795,7 +1798,7 @@ def run_self_test() -> int:
                     NumPlayers INTEGER, Author TEXT, GAMEVER TEXT, IPDBNum TEXT,
                     DesignedBy TEXT, CUSTOM2 TEXT,
                     TAGS TEXT, ROM TEXT, VISIBLE INTEGER, ALTEXE TEXT,
-                    DateAdded TEXT, DateUpdated TEXT, GKeepDisplays TEXT
+                    DateAdded TEXT, DateUpdated TEXT, GKeepDisplays TEXT, WEBGameID TEXT
                 );
                 CREATE TABLE GamesStats (
                     UniqueID INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -1826,8 +1829,8 @@ def run_self_test() -> int:
                 (str(tr_tables), str(tr_media), str(tr_vpx)),
             )
             tconn.execute(
-                "INSERT INTO Games (GameID, EMUID, GameName, GameFileName, GameDisplay, GameYear, Manufact, TAGS, ROM, VISIBLE, ALTEXE, GKeepDisplays) "
-                "VALUES (10, 1, 'Alpha', 'Alpha.vpx', 'Alpha Table', 1995, 'Bally', 'WPC', 'shared_rom', 1, 'VPinballX_GL.exe', '5')"
+                "INSERT INTO Games (GameID, EMUID, GameName, GameFileName, GameDisplay, GameYear, Manufact, TAGS, ROM, VISIBLE, ALTEXE, GKeepDisplays, WEBGameID) "
+                "VALUES (10, 1, 'Alpha', 'Alpha.vpx', 'Alpha Table', 1995, 'Bally', 'WPC', 'shared_rom', 1, 'VPinballX_GL.exe', '5', 'vpsAlpha123')"
             )
             tconn.execute(
                 "INSERT INTO Games (GameID, EMUID, GameName, GameFileName, GameDisplay, GameYear, Manufact, TAGS, ROM, VISIBLE, ALTEXE) "
@@ -1867,6 +1870,8 @@ def run_self_test() -> int:
         merged_doc = json.loads(merged_txt)
         assert merged_doc["VPX"] == {"TableHash": "abc123"}
         assert merged_doc["Info"]["Title"] == "Alpha Table"
+        assert merged_doc["Info"]["VPSId"] == "vpsAlpha123"
+        assert "VPSId" not in json.loads(build_table_info(pop_recs["beta.vpx"], "Beta", "shared_rom"))["Info"]
         assert merged_doc["User"]["StartCount"] == 7
         assert set(merged_doc["User"]["Tags"]) == {"CustomTag", "WPC"}
         _again_txt, changed2 = merge_table_info(merged_txt, pop_recs["alpha.vpx"], "Alpha", "shared_rom")
