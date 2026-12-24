@@ -4,7 +4,7 @@
 
 Safely migrate a legacy **Visual Pinball X (≤ 10.8) + PinUP Popper** cabinet into **VPX 10.9's self-contained per-table folder layout** — non-destructively, with a browser UI and zero dependencies.
 
-[Quick Start](#-quick-start) · [New in v1.0.8](#-new-in-v108) · [Video Demo](#-video-demo) · [Features](#-features) · [CLI Options](#-cli-reference) · [Post-Migration](#-after-migrating)
+[Quick Start](#-quick-start) · [New in v1.0.8](#-new-in-v108) · [Video Demo](#-video-demo) · [Features](#-features) · [CLI Options](#-cli-reference) · [Post-Migration](#-after-migrating) · [Architecture &amp; Discoveries](docs/vpx109-architecture-and-discoveries.md)
 
 ---
 
@@ -306,3 +306,11 @@ By default, this tool is read-only toward `PUPDatabase.db`, DirectOutput, and yo
 3. **Add VPX 10.9 to PinUP Popper & Transition Gradually:**
    - **Popper Emulator & Staged Retirement:** Use opt-in **Add Migrated to Popper 10.9…** (`--popper-add-109`) to create/update a `"Visual Pinball X 10.9"` emulator sharing `POPMedia\Visual Pinball X`, clear `KeepDisplays` on 10.9, clone playlists + `GamesExtra`, and add a 10.9 SQL playlist (with an automatic `PUPDatabase.db` backup), then stage verified 10.8 copies into `_retired_to_109/` (with 1-click Restore and stats/`HighScores` merge) via **Retire Verified from 10.8…** (`--retire-from-108`) — or configure your 10.9 emulator manually launching `VPinballX_BGFX64.exe -play "[GAMEFULLNAME]"` with subfolder scanning enabled.
    - **FullDMD Backgrounds:** Leave Popper's `KeepDisplays` cleared on your VPX 10.9 emulator (the default in **Add Migrated to Popper 10.9**) so VPX 10.9 drives ScoreView natively — either via **Animated Video FullDMD PuP-Packs** (`--fulldmd-mode pup-video`) or **Static PNG `.nix`** (`--fulldmd-mode nix`), with no extra launch flags or profile `.ini` files needed. *(If you still prefer Popper's `KeepDisplays` behind a 4:1 cutout, see [docs/dual-mode-popper-keepdisplays.md](docs/dual-mode-popper-keepdisplays.md).)*
+
+---
+
+## 📚 Technical Docs & Design Notes
+
+- **[VPX 10.9 Architecture & Discoveries](docs/vpx109-architecture-and-discoveries.md):** Deep-dive reference on VPX 10.9's single-renderer rule, global display priorities, 3-screen `.directb2s` `<Displays>` overlays, PuP-Pack ScoreView & virtual Topper handling, Nixie `.nix` quirks, `AlphaDMD`, DOF, and staged retirement invariants.
+- **[Dual-Mode Popper `KeepDisplays` Reference](docs/dual-mode-popper-keepdisplays.md):** Archived advanced guide for `VPinballX_Popper.ini` + `ProfileName = _Popper` + dual-aspect `.nix` (and why clearing `KeepDisplays` on 10.9 is recommended instead).
+- **[Standalone Helper Scripts](scripts/README.md):** Optional VPX 10.9 Popper Launch/HiScore scripts and `sync_hiscores.py`.
