@@ -593,6 +593,7 @@ def plan_109_display_actions(
     *,
     fulldmd_mode: str = "pup-video",
     stems: Sequence[str] = (),
+    mode_overrides: dict[str, str] | None = None,
 ) -> list[TablePlan]:
     """Build exact per-file ``Transfer`` plans to apply display / FullDMD setup on 10.9 tables.
 
@@ -600,14 +601,19 @@ def plan_109_display_actions(
       - Active full-frame 3-screen B2S tables -> embeds ``<Displays><DMD Target="ScoreView">`` + sidecar + ``Priority.B2S = 40``
       - Real PuP-Pack tables -> ``displays.pup`` + virtual Topper / Screen 5 background patches + ``Priority.PUP = 40``
       - All other tables -> switches FullDMD cleanly to ``pup-video``, ``nix``, or ``none``
+        (per-table ``mode_overrides`` map ``{stem: mode}`` takes precedence over ``fulldmd_mode``)
     """
-    mode = normalize_fulldmd_mode(fulldmd_mode)
+    default_mode = normalize_fulldmd_mode(fulldmd_mode)
+    ov_map = {k.casefold(): normalize_fulldmd_mode(v) for k, v in (mode_overrides or {}).items() if k}
     stem_filter = {s.casefold() for s in stems if s}
+    if not stem_filter and ov_map:
+        stem_filter = set(ov_map.keys())
     plans: list[TablePlan] = []
 
     for tbl in tables:
         if stem_filter and tbl.stem.casefold() not in stem_filter:
             continue
+        mode = ov_map.get(tbl.stem.casefold(), default_mode)
         plan = TablePlan(stem=tbl.stem, vpx=tbl.vpx, dest_dir=tbl.table_dir, rom=tbl.rom or None)
         tdir = tbl.table_dir
         cw, ch, dx, dy, dw, dh = _read_existing_cutout(tdir, tbl.stem, tbl.rom, tbl.pup_dir, ctx)

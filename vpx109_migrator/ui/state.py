@@ -1526,6 +1526,7 @@ class MigratorAppState:
         *,
         fulldmd_mode: str = "pup-video",
         stems: list[str] | None = None,
+        overrides: dict[str, str] | None = None,
         dry_run: bool = True,
     ) -> dict[str, Any]:
         """Preview or apply FullDMD / ScoreView / 3-screen B2S / PuP-Pack display actions on 10.9 tables."""
@@ -1536,9 +1537,20 @@ class MigratorAppState:
             raise ValueError("Scan your 10.9 Tables folder first.")
 
         mode = core.normalize_fulldmd_mode(fulldmd_mode)
-        plans = core.plan_109_display_actions(tables, ctx, fulldmd_mode=mode, stems=stems or ())
+        clean_overrides = (
+            {str(k): core.normalize_fulldmd_mode(str(v)) for k, v in overrides.items() if str(k).strip()}
+            if isinstance(overrides, dict) and overrides
+            else None
+        )
+        plans = core.plan_109_display_actions(
+            tables,
+            ctx,
+            fulldmd_mode=mode,
+            stems=stems or (),
+            mode_overrides=clean_overrides,
+        )
         res = core.execute_109_plans(plans, dry_run=dry_run)
-        payload: dict[str, Any] = {"fulldmd_mode": mode, "result": res}
+        payload: dict[str, Any] = {"fulldmd_mode": mode, "overrides": clean_overrides or {}, "result": res}
         if not dry_run:
             fresh = core.scan_109_tables(ctx.dest_tables, ctx)
             with self.lock:

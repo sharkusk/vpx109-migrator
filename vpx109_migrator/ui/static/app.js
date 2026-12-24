@@ -1785,6 +1785,7 @@
   // ---- Top-level Tabs (Migrate vs Manage 10.9) & Manage 10.9 Controller ----
   let m109Tables = [];
   let m109Selected = new Set();
+  let m109PendingModes = {}; // { stem: 'pup-video' | 'nix' | 'none' }
   let m109Filter = 'all';
   let m109PendingAction = null;
 
@@ -1893,10 +1894,43 @@
     }
   }
 
+  function m109CurrentEditableMode(t) {
+    if (t.scoreview_mode === 'pup-video') return 'pup-video';
+    if (t.scoreview_mode === 'nix') return 'nix';
+    if (t.scoreview_mode === 'plain') return 'none';
+    return null;
+  }
+
+  function updateM109PendingBar() {
+    const bar = document.getElementById('m109-pending-bar');
+    const txt = document.getElementById('m109-pending-text');
+    const entries = Object.entries(m109PendingModes);
+    if (!bar || !txt) return;
+    if (!entries.length) {
+      bar.style.display = 'none';
+      return;
+    }
+    const modeNames = { 'pup-video': 'Animated Video', nix: 'Static PNG (.nix)', none: 'Off (Plain DMD)' };
+    const sample = entries.slice(0, 3).map(([st, md]) => `${st} → ${modeNames[md] || md}`).join('; ');
+    const more = entries.length > 3 ? ` (+${entries.length - 3} more)` : '';
+    txt.innerHTML = `<strong>${entries.length}</strong> per-table mode change(s) queued: <span class="muted">${esc(sample + more)}</span>`;
+    bar.style.display = 'flex';
+  }
+
   function renderM109Table(data) {
     m109Tables = data.tables || [];
     const valid = new Set(m109Tables.map((t) => t.stem));
     m109Selected = new Set(Array.from(m109Selected).filter((s) => valid.has(s)));
+    // Drop pending mode overrides that no longer exist or now match disk state
+    const byStem = {};
+    m109Tables.forEach((t) => { byStem[t.stem] = t; });
+    Object.keys(m109PendingModes).forEach((st) => {
+      const t = byStem[st];
+      if (!t || m109CurrentEditableMode(t) === m109PendingModes[st]) {
+        delete m109PendingModes[st];
+      }
+    });
+    updateM109PendingBar();
     const c = data.counts || {};
     document.getElementById('m109-results').style.display = '';
     document.getElementById('m109-cards').innerHTML = [
@@ -1954,12 +1988,49 @@
         ? '<span class="badge b-popper">In Popper 10.9</span>'
         : (t.in_popper_109 === false ? '<span class="badge b-warn">Not in Popper</span>' : '<span class="muted">&mdash;</span>');
       const attn = t.attention_reason ? `<div class="sub" style="color:var(--warn); margin-top:2px;">${esc(t.attention_reason)}</div>` : '';
-      return `<tr>
+
+      const curEdit = m109CurrentEditableMode(t);
+      const pendingVal = m109PendingModes[t.stem];
+      const isDirty = Boolean(pendingVal && pendingVal !== curEdit);
+      let svCell = '';
+      if (curEdit !== null) {
+        const chosen = pendingVal || curEdit;
+        const canVideo = Boolean(t.rom && t.bg_media_kind === 'video');
+        const canNix = Boolean(t.bg_media_kind === 'video' || t.bg_media_kind === 'image');
+        const vidDis = canVideo ? '' : 'disabled';
+        const nixDis = canNix ? '' : 'disabled';
+        const vidTitle = canVideo ? '' : ' (needs ROM + video)';
+        const nixTitle = canNix ? '' : ' (needs media)';
+        const applyBtn = isDirty
+          ? `<button type="button" class="btn-ok btn-sm m109-row-apply" data-stem="${esc(t.stem)}" title="Preview and apply this table's mode change">Apply</button>`
+          : '';
+        svCell = `<div class="m109-row-ctrl">
+          <select class="m109-row-mode" data-stem="${esc(t.stem)}" aria-label="FullDMD mode for ${esc(t.stem)}">
+            <option value="pup-video" ${chosen === 'pup-video' ? 'selected' : ''} ${vidDis}>Animated Video${vidTitle}</option>
+            <option value="nix" ${chosen === 'nix' ? 'selected' : ''} ${nixDis}>Static PNG (.nix)${nixTitle}</option>
+            <option value="none" ${chosen === 'none' ? 'selected' : ''}>Off (Plain DMD)</option>
+          </select>
+          ${applyBtn}
+        </div>`;
+      } else if (t.scoreview_mode === 'pup-real' && t.needs_attention) {
+        svCell = `<div class="m109-row-ctrl">${m109ModeBadge(t.scoreview_mode)} <button type="button" class="btn-primary btn-sm m109-row-patch" data-stem="${esc(t.stem)}">Patch</button></div>`;
+      } else {
+        svCell = m109ModeBadge(t.scoreview_mode);
+      }
+
+      let b2sCell = m109B2sBadge(t.b2s_overlay_state);
+      if (t.b2s_overlay_state === 'needs_reapply' || t.b2s_overlay_state === 'eligible') {
+        b2sCell = `<div class="m109-row-ctrl">${b2sCell} <button type="button" class="btn-primary btn-sm m109-row-b2s" data-stem="${esc(t.stem)}" data-b2s-act="reapply">Apply</button></div>`;
+      } else if (t.b2s_overlay_state === 'active') {
+        b2sCell = `<div class="m109-row-ctrl">${b2sCell} <button type="button" class="btn-sm m109-row-b2s" data-stem="${esc(t.stem)}" data-b2s-act="remove">Remove</button></div>`;
+      }
+
+      return `<tr class="${isDirty ? 'm109-dirty' : ''}">
         <td class="chk-col"><input type="checkbox" class="m109-row-chk" data-stem="${esc(t.stem)}" ${checked}></td>
         <td><strong>${esc(t.stem)}</strong>${attn}</td>
         <td><code>${esc(t.rom || '—')}</code></td>
-        <td>${m109ModeBadge(t.scoreview_mode)}</td>
-        <td>${m109B2sBadge(t.b2s_overlay_state)}</td>
+        <td>${svCell}</td>
+        <td>${b2sCell}</td>
         <td>${bgLbl}</td>
         <td style="font-size:12px;">${medLbl}</td>
         <td>${popLbl}</td>
@@ -1972,7 +2043,63 @@
         updateM109SelectionSummary();
       });
     });
+    tbody.querySelectorAll('.m109-row-mode').forEach((sel) => {
+      sel.addEventListener('change', () => {
+        const stem = sel.dataset.stem;
+        const tbl = m109Tables.find((x) => x.stem === stem);
+        const cur = tbl ? m109CurrentEditableMode(tbl) : null;
+        if (sel.value === cur) {
+          delete m109PendingModes[stem];
+        } else {
+          m109PendingModes[stem] = sel.value;
+        }
+        updateM109PendingBar();
+        renderM109Rows();
+      });
+    });
+    tbody.querySelectorAll('.m109-row-apply').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const stem = btn.dataset.stem;
+        const targetMode = m109PendingModes[stem];
+        if (!targetMode) return;
+        openM109Preview(
+          `Update "${stem}" → ${targetMode}`,
+          'Single-table FullDMD / ScoreView update (existing DMD cutout preserved).',
+          '/api/manage109/display',
+          { fulldmd_mode: targetMode, stems: [stem], overrides: { [stem]: targetMode } },
+          false
+        );
+      });
+    });
+    tbody.querySelectorAll('.m109-row-patch').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const stem = btn.dataset.stem;
+        openM109Preview(
+          `Patch PuP-Pack ScoreView ("${stem}")`,
+          'Creates missing displays.pup / ScoreView priority on this PuP-Pack table.',
+          '/api/manage109/display',
+          { fulldmd_mode: 'pup-video', stems: [stem] },
+          false
+        );
+      });
+    });
+    tbody.querySelectorAll('.m109-row-b2s').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const stem = btn.dataset.stem;
+        const act = btn.dataset.b2sAct;
+        openM109Preview(
+          `${act === 'remove' ? 'Remove' : 'Apply'} 3-Screen B2S Overlay ("${stem}")`,
+          act === 'remove'
+            ? 'Strips the migrator-embedded <DMD> block and restores original .directb2s bytes.'
+            : 'Embeds <DMD Target="ScoreView"> into this table\'s 10.9 .directb2s copy.',
+          '/api/manage109/b2s-overlays',
+          { action: act, stems: [stem] },
+          true
+        );
+      });
+    });
     updateM109SelectionSummary();
+    updateM109PendingBar();
   }
 
   function m109TargetStems() {
@@ -2053,6 +2180,23 @@
   }
 
   document.getElementById('btn-m109-scan').addEventListener('click', runM109Scan);
+  document.getElementById('btn-m109-pending-reset').addEventListener('click', () => {
+    m109PendingModes = {};
+    updateM109PendingBar();
+    renderM109Rows();
+  });
+  document.getElementById('btn-m109-pending-apply').addEventListener('click', () => {
+    const entries = Object.entries(m109PendingModes);
+    if (!entries.length) return;
+    const overrides = Object.fromEntries(entries);
+    openM109Preview(
+      `Apply ${entries.length} Per-Table Mode Change(s)`,
+      'Applies each table\'s individually chosen FullDMD mode (existing DMD cutouts preserved).',
+      '/api/manage109/display',
+      { fulldmd_mode: 'pup-video', stems: entries.map(([s]) => s), overrides },
+      false
+    );
+  });
   document.getElementById('m109-q').addEventListener('input', renderM109Rows);
   document.getElementById('m109-chk-master').addEventListener('change', (ev) => {
     const vis = m109FilteredTables();

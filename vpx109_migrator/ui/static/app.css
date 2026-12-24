@@ -230,3 +230,14 @@
   }
   .m109-card-title { font-size:12.5px; font-weight:600; color:var(--text); }
   .m109-card-desc { font-size:11.5px; color:var(--muted); line-height:1.4; }
+  .m109-row-ctrl { display:inline-flex; align-items:center; gap:6px; flex-wrap:wrap; }
+  .m109-row-mode {
+    width:auto !important; min-width:142px; padding:3px 7px !important; font-size:12px !important;
+  }
+  tr.m109-dirty { background:rgba(227,179,65,.08); }
+  tr.m109-dirty .m109-row-mode { border-color:var(--warn) !important; }
+  .m109-pending-bar {
+    display:none; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap;
+    background:rgba(227,179,65,.12); border:1px solid rgba(227,179,65,.4);
+    border-radius:8px; padding:8px 12px; margin-bottom:10px; font-size:12.5px;
+  }

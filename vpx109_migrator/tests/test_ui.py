@@ -407,6 +407,20 @@ def run_ui_self_test() -> int:
                 {"fulldmd_mode": "none", "stems": ["Attack from Mars (Bally 1995)"], "dry_run": False},
             )
             assert m_off["scan"]["counts"]["pup_video"] == 0, m_off["scan"]
+            # Per-table mixed overrides: AFM -> pup-video, MM -> none in a single request
+            m_ov = post_json(
+                "/api/manage109/display",
+                {
+                    "fulldmd_mode": "none",
+                    "overrides": {
+                        "Attack from Mars (Bally 1995)": "pup-video",
+                        "Medieval Madness (Williams 1997)": "none",
+                    },
+                    "dry_run": False,
+                },
+            )
+            assert m_ov["result"]["counts"]["failed"] == 0, m_ov
+            assert m_ov["scan"]["counts"]["pup_video"] == 1, m_ov["scan"]
             m_med = post_json(
                 "/api/manage109/sync-media",
                 {"stems": ["Attack from Mars (Bally 1995)"], "update_media": False, "dry_run": True},

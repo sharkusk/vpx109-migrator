@@ -431,9 +431,13 @@ def make_handler(state: MigratorAppState, shutdown_fn: Any) -> type[BaseHTTPRequ
                     stems = body.get("stems") or []
                     if not isinstance(stems, list):
                         raise ValueError("stems must be a list.")
+                    overrides = body.get("overrides")
+                    if overrides is not None and not isinstance(overrides, dict):
+                        raise ValueError("overrides must be an object mapping table stem to mode.")
                     res = state.manage109_display(
                         fulldmd_mode=str(body.get("fulldmd_mode") or "pup-video"),
                         stems=[str(s) for s in stems],
+                        overrides={str(k): str(v) for k, v in overrides.items()} if overrides else None,
                         dry_run=bool(body.get("dry_run", True)),
                     )
                     self._send_json(res)
