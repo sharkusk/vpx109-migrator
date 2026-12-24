@@ -1719,6 +1719,38 @@ class MigratorAppState:
             eligible = [it for it in rplan.items if it.eligible]
             ineligible = [it for it in rplan.items if not it.eligible]
             total_bytes = sum(it.size_bytes for it in eligible)
+            eligible_payload: list[dict[str, Any]] = []
+            for it in eligible:
+                item_details: list[dict[str, Any]] = []
+                for src, kind in it.retire_paths:
+                    rel_p = core._stage_rel_path(
+                        src, self.last_cabinet.vpx_root, self.last_cabinet.pup_root
+                    )
+                    is_dir = src.is_dir()
+                    sz = core.path_size(src)
+                    item_details.append(
+                        {
+                            "name": src.name,
+                            "rel": rel_p.as_posix() + ("/" if is_dir else ""),
+                            "kind": kind,
+                            "is_dir": is_dir,
+                            "size_bytes": sz,
+                            "size": core.format_bytes(sz),
+                        }
+                    )
+                eligible_payload.append(
+                    {
+                        "stem": it.stem,
+                        "file_count": len(it.retire_paths),
+                        "files": [src.name for src, _k in it.retire_paths],
+                        "items": item_details,
+                        "kept_shared": list(it.kept_shared),
+                        "size_bytes": it.size_bytes,
+                        "size": core.format_bytes(it.size_bytes),
+                        "has_popper_108": it.popper_108_game_id is not None,
+                        "has_popper_109": it.popper_109_game_id is not None,
+                    }
+                )
             return {
                 "staging_root": str(rplan.staging_root),
                 "retire_popper_db": bool(retire_popper_db),
@@ -1726,19 +1758,7 @@ class MigratorAppState:
                 "popper_running": core.is_popper_running(),
                 "total_bytes": total_bytes,
                 "total_fmt": core.format_bytes(total_bytes),
-                "eligible": [
-                    {
-                        "stem": it.stem,
-                        "file_count": len(it.retire_paths),
-                        "files": [src.name for src, _k in it.retire_paths[:20]],
-                        "kept_shared": list(it.kept_shared),
-                        "size_bytes": it.size_bytes,
-                        "size": core.format_bytes(it.size_bytes),
-                        "has_popper_108": it.popper_108_game_id is not None,
-                        "has_popper_109": it.popper_109_game_id is not None,
-                    }
-                    for it in eligible
-                ],
+                "eligible": eligible_payload,
                 "ineligible": [
                     {"stem": it.stem, "reason": it.reason}
                     for it in ineligible
@@ -2248,12 +2268,19 @@ def render_spa_html(
   .modal-backdrop.open {{ display:flex; }}
   .modal {{
     background:var(--card); border:1px solid var(--border); border-radius:10px;
-    max-width:520px; width:100%; padding:18px;
+    max-width:520px; width:100%; padding:18px; max-height:90vh; overflow-y:auto;
   }}
-  .modal-wide {{ max-width:680px; }}
+  .modal-wide {{ max-width:720px; }}
   .modal h3 {{ margin:0 0 8px; font-size:16px; }}
   .modal-meta {{ background:var(--card2); border:1px solid var(--border); border-radius:8px; padding:10px 12px; font-size:13px; margin:12px 0; }}
   .modal-meta div {{ margin:4px 0; }}
+  .modal-asset-group {{ margin-top:10px; }}
+  .modal-asset-group > summary {{ cursor:pointer; color:var(--accent); font-size:12.5px; font-weight:600; user-select:none; }}
+  .modal-asset-bar {{ display:flex; justify-content:space-between; align-items:center; gap:8px; margin:8px 0 4px; }}
+  .modal-asset-list {{ max-height:38vh; overflow-y:auto; margin-top:6px; padding-right:4px; display:flex; flex-direction:column; gap:5px; }}
+  .modal-asset-item {{ background:rgba(15,19,26,.55); border:1px solid #222c3c; border-radius:6px; padding:5px 8px; }}
+  .modal-asset-item > summary {{ cursor:pointer; font-size:12.5px; user-select:none; }}
+  .modal-asset-item .xfer-list {{ margin:5px 0 2px; padding-left:16px; font-size:11.5px; }}
   .modal-actions {{ display:flex; justify-content:flex-end; gap:8px; margin-top:14px; }}
   .fs-roots {{ display:flex; flex-wrap:wrap; gap:6px; margin-bottom:8px; }}
   .fs-list {{
@@ -2601,7 +2628,7 @@ def render_spa_html(
 </div>
 
 <div id="confirm-modal" class="modal-backdrop">
-  <div class="modal">
+  <div class="modal modal-wide">
     <h3>Confirm VPX 10.9 Migration</h3>
     <div class="muted" style="font-size:13px;">Review the plan below before writing files into your VPX 10.9 Tables folder.</div>
     <div id="confirm-details" class="modal-meta"></div>
@@ -3720,11 +3747,29 @@ def render_spa_html(
       const elig = res.eligible || [];
       const inelig = res.ineligible || [];
       const eligHtml = elig.length
-        ? `<ul class="xfer-list">${{elig.map(it => {{
-            const sh = (it.kept_shared && it.kept_shared.length) ? ` <span class="muted">| kept shared in 10.8: ${{it.kept_shared.map(x => `<code>${{esc(x)}}</code>`).join(', ')}}</span>` : '';
-            const db = (retPop && it.has_popper_108) ? ' <span class="badge b-popper">remove 10.8 Popper row</span>' : '';
-            return `<li><strong>${{esc(it.stem)}}</strong> &mdash; ${{it.file_count}} item(s), ${{esc(it.size)}}${{db}}${{sh}}</li>`;
-          }}).join('')}}</ul>`
+        ? `
+          <div class="modal-asset-bar">
+            <span class="muted" style="font-size:12px;">Click a table to expand every asset that will be moved to staging:</span>
+            <button id="btn-retire-toggle-all" type="button" class="btn-sm">Expand All</button>
+          </div>
+          <div class="modal-asset-list">
+            ${{elig.map(it => {{
+              const db = (retPop && it.has_popper_108) ? ' <span class="badge b-popper">remove 10.8 Popper row</span>' : '';
+              const items = (it.items && it.items.length)
+                ? it.items
+                : (it.files || []).map(fn => ({{ name: fn, rel: fn, kind: 'file', size: '' }}));
+              const filesLi = items.map(f => {{
+                const meta = [f.kind, f.size].filter(Boolean).join(', ');
+                const metaHtml = meta ? ` <span class="muted">(${{esc(meta)}})</span>` : '';
+                return `<li><span class="act act-move">MOVE</span> <code>${{esc(f.rel || f.name)}}</code>${{metaHtml}}</li>`;
+              }}).join('');
+              const sh = (it.kept_shared && it.kept_shared.length)
+                ? `<div class="muted" style="font-size:11.5px; margin-top:4px;">Kept shared in 10.8: ${{it.kept_shared.map(x => `<code>${{esc(x)}}</code>`).join(', ')}}</div>`
+                : '';
+              return `<details class="modal-asset-item"><summary><strong>${{esc(it.stem)}}</strong> &mdash; ${{it.file_count}} item(s), ${{esc(it.size)}}${{db}}</summary><ul class="xfer-list">${{filesLi}}</ul>${{sh}}</details>`;
+            }}).join('')}}
+          </div>
+        `
         : '<div class="muted">No eligible tables ready to retire.</div>';
       const ineligHtml = inelig.length
         ? `<div style="margin-top:8px; color:var(--warn);"><strong>Skipped (${{inelig.length}}):</strong><ul class="xfer-list">${{inelig.map(it => `<li><strong>${{esc(it.stem)}}</strong>: ${{esc(it.reason)}}</li>`).join('')}}</ul></div>`
@@ -3736,6 +3781,15 @@ def render_spa_html(
         ${{eligHtml}}
         ${{ineligHtml}}
       `;
+      const btnRetToggle = document.getElementById('btn-retire-toggle-all');
+      if (btnRetToggle) {{
+        btnRetToggle.addEventListener('click', () => {{
+          const items = Array.from(det.querySelectorAll('.modal-asset-item'));
+          const allOpen = items.length > 0 && items.every(d => d.open);
+          items.forEach(d => {{ d.open = !allOpen; }});
+          btnRetToggle.textContent = allOpen ? 'Expand All' : 'Collapse All';
+        }});
+      }}
       btnGo.disabled = elig.length === 0 || (retPop && res.popper_running && res.popper_running.length > 0);
     }} catch (err) {{
       det.innerHTML = `<div style="color:var(--err);">${{esc(err.message)}}</div>`;
@@ -3864,21 +3918,55 @@ def render_spa_html(
   function openConfirmModal() {{
     const stems = Array.from(selectedSet);
     if (!stems.length) return;
-    let foot = 0, newEst = 0;
+    let foot = 0, newEst = 0, totalItems = 0;
+    const selTables = [];
     for (const t of tables) {{
       if (selectedSet.has(t.stem)) {{
         foot += Number(t.size_bytes || 0);
         newEst += Number(t.new_disk_bytes || 0);
+        const activeXfers = (t.partial_new > 0)
+          ? (t.transfers || []).filter(tr => !tr.exists)
+          : (t.transfers || []);
+        totalItems += activeXfers.length;
+        selTables.push({{ table: t, xfers: activeXfers }});
       }}
     }}
     const opts = collectOptions();
     const dest = collectPaths().dest_tables;
-    document.getElementById('confirm-details').innerHTML = `
+    const toggleBar = selTables.length > 1
+      ? `<div class="modal-asset-bar"><span class="muted" style="font-size:12px;">Click a table to inspect planned files:</span><button id="btn-confirm-toggle-all" type="button" class="btn-sm">Expand All</button></div>`
+      : '';
+    const perTableHtml = selTables.map(({{ table: t, xfers }}) => {{
+      const openAttr = selTables.length === 1 ? ' open' : '';
+      const liHtml = xfers.map(tr => {{
+        const act = String(tr.action || '').toUpperCase();
+        const note = tr.note ? ` (${{esc(tr.note)}})` : '';
+        const sz = tr.size ? ` <span class="muted">(${{esc(tr.size)}})</span>` : '';
+        return `<li><span class="act act-${{esc(act.toLowerCase())}}">${{esc(act)}}</span> <code>${{esc(tr.rel)}}</code>${{note}}${{sz}}</li>`;
+      }}).join('');
+      return `<details class="modal-asset-item"${{openAttr}}><summary><strong>${{esc(t.stem)}}</strong> &mdash; ${{xfers.length}} item(s), ${{esc(t.size)}}</summary><ul class="xfer-list">${{liHtml}}</ul></details>`;
+    }}).join('');
+    const det = document.getElementById('confirm-details');
+    det.innerHTML = `
       <div><strong>Tables to migrate:</strong> ${{stems.length}} of ${{tables.length}}</div>
       <div><strong>Transfer mode:</strong> <code>${{esc(opts.mode.toUpperCase())}}</code></div>
       <div><strong>Destination folder:</strong> <code>${{esc(dest)}}</code></div>
       <div><strong>Total footprint:</strong> ${{fmtBytes(foot)}} (est. new space on same drive: ${{fmtBytes(newEst)}})</div>
+      <details class="modal-asset-group" id="confirm-assets-wrap">
+        <summary>Show planned assets (${{totalItems}} item(s) across ${{selTables.length}} table(s))</summary>
+        ${{toggleBar}}
+        <div class="modal-asset-list">${{perTableHtml}}</div>
+      </details>
     `;
+    const btnCfgToggle = document.getElementById('btn-confirm-toggle-all');
+    if (btnCfgToggle) {{
+      btnCfgToggle.addEventListener('click', () => {{
+        const items = Array.from(det.querySelectorAll('.modal-asset-item'));
+        const allOpen = items.length > 0 && items.every(d => d.open);
+        items.forEach(d => {{ d.open = !allOpen; }});
+        btnCfgToggle.textContent = allOpen ? 'Expand All' : 'Collapse All';
+      }});
+    }}
     document.getElementById('confirm-modal').classList.add('open');
   }}
 
@@ -5034,6 +5122,12 @@ def run_ui_self_test() -> int:
 
             ret_prev = post_json("/api/retire-plan", {"retire_popper_db": True, "merge_stats": True})
             assert len(ret_prev["eligible"]) == 1 and ret_prev["eligible"][0]["stem"] == "Attack from Mars (Bally 1995)", ret_prev
+            ret_items = ret_prev["eligible"][0].get("items") or []
+            assert len(ret_items) >= 2 and all(
+                {"name", "rel", "kind", "size", "size_bytes", "is_dir"} <= set(it.keys())
+                for it in ret_items
+            ), ret_items
+            assert any(it["rel"].endswith("Attack from Mars (Bally 1995).vpx") for it in ret_items), ret_items
 
             ret_exec = post_json("/api/retire-execute", {"retire_popper_db": True, "merge_stats": True})
             assert ret_exec["retired_count"] == 1 and ret_exec["popper_removed_count"] == 1, ret_exec

@@ -69,10 +69,12 @@ No third-party packages are required (Python 3.9+ standard library only).
 from __future__ import annotations
 
 import argparse
+import base64
 import concurrent.futures
 import configparser
 import csv
 import html
+import io
 import json
 import os
 import re
@@ -97,7 +99,7 @@ except ImportError:  # pure-Python CompoundFileReader handles .vpx and VPReg.stg
     olefile = None  # type: ignore[assignment]
 
 
-__version__ = "1.0.8-rc4"
+__version__ = "1.0.8-rc5"
 
 # Built-in Windows paths. A Popper emulator path that exists on disk is
 # preferred, and an explicit flag wins over both. Child folders follow
@@ -218,7 +220,21 @@ GENERIC_DMD_NAMES = {"flexdmd", "ultradmd", "dmd"}
 PUP_PLACEHOLDERS = {"pup-pack_name", "yourgame", "puppackname", "puppack_name"}
 NIX_IMAGE_EXT = {".png", ".jpg", ".jpeg", ".webp"}
 NIX_VIDEO_EXT = {".mp4", ".mkv", ".avi", ".mov", ".webm"}
-MUTABLE_KINDS = {"nvram", "cfg", "vpreg", "ini", "info", "alias", "user", "nix", "nix_bg", "pup_fulldmd_cfg"}
+MUTABLE_KINDS = {
+    "nvram",
+    "cfg",
+    "vpreg",
+    "ini",
+    "info",
+    "alias",
+    "user",
+    "nix",
+    "nix_bg",
+    "pup_fulldmd_cfg",
+    "directb2s_mutable",
+    "directb2s_overlay",
+    "b2s_overlay_meta",
+}
 
 SCRIPT_START = re.compile(
     r"(?i)(?:option\s+explicit|executeglobal\s+gettextfile|(?<![\w])cgamename\s*=|sub\s+table\d*_init)"
@@ -3832,6 +3848,28 @@ def load_b2s_settings(tables_dir: Path) -> dict[str, dict[str, str]]:
         return {}
 
 
+def load_b2s_hide_dmd_roms(tables_dir: Path) -> set[str]:
+    """Return case-folded ROM names that explicitly set ``<HideB2SDMD>1</HideB2SDMD>`` in ``B2STableSettings.xml``."""
+
+    xml_path = _find_child_ci(tables_dir, "B2STableSettings.xml", want_dir=False)
+    if xml_path is None:
+        return set()
+    try:
+        root = ET.fromstring(read_text(xml_path))
+    except (OSError, ET.ParseError):
+        return set()
+    hidden: set[str] = set()
+    for child in root:
+        tag = child.tag.strip().casefold()
+        if not tag or len(child) == 0:
+            continue
+        for sub in child:
+            if sub.tag.strip().casefold() == "hideb2sdmd" and (sub.text or "").strip() == "1":
+                hidden.add(tag)
+                break
+    return hidden
+
+
 DMDDEVICE_GLOBAL_SECTIONS = {
     "global",
     "video",
@@ -4121,6 +4159,65 @@ def load_pinup_monitors(
     return monitors, dmd_rect
 
 
+def load_pinup_topper_on_scoreview(
+    *,
+    pup_root: Path | None = None,
+    media_root: Path | None = None,
+    vpx_root: Path | None = None,
+    scan_root: Path | None = None,
+    ini_path: Path | None = None,
+) -> str | None:
+    """Return a VPX 10.9 PuP ``CustomPos`` string if ``PinUpPlayer.ini`` places Topper inside FullDMD.
+
+    On 3-screen cabinets without a dedicated 4th topper monitor, ``PinUpPlayer.ini`` often places
+    ``[INFO]`` (Screen 0 = Topper) in the upper portion of ``[INFO5]`` / ``[INFO4]`` (the 3rd
+    FullDMD/ScoreView display). Returns ``"5,<x%>,<y%>,<w%>,<h%>"`` in that case, or ``None``
+    when Topper lives on its own physical monitor or is not configured.
+    """
+
+    path = ini_path or _find_pinup_player_ini(
+        pup_root=pup_root, media_root=media_root, vpx_root=vpx_root, scan_root=scan_root
+    )
+    if path is None or not path.is_file():
+        return None
+    parser = configparser.ConfigParser(interpolation=None, strict=False)
+    try:
+        parser.read_string(read_text(path))
+    except (OSError, configparser.Error):
+        return None
+
+    sec_map = {s.strip().casefold(): s for s in parser.sections()}
+
+    def _read_rect(sec_cf: str) -> tuple[int, int, int, int] | None:
+        sec = sec_map.get(sec_cf)
+        if not sec:
+            return None
+        items = {k.strip().casefold(): v.strip() for k, v in parser.items(sec)}
+        x = _parse_ini_int(items.get("screenxpos"))
+        y = _parse_ini_int(items.get("screenypos"))
+        w = _parse_ini_int(items.get("screenwidth"))
+        h = _parse_ini_int(items.get("screenheight"))
+        if x is not None and y is not None and w is not None and h is not None and w > 0 and h > 0:
+            return (x, y, w, h)
+        return None
+
+    topper = _read_rect("info")
+    fulldmd = _read_rect("info5") or _read_rect("info4")
+    if topper is None or fulldmd is None:
+        return None
+    tx, ty, tw, th = topper
+    fx, fy, fw, fh = fulldmd
+    if not (fx <= tx and fy <= ty and (tx + tw) <= (fx + fw) and (ty + th) <= (fy + fh)):
+        return None
+    if tw >= fw and th >= fh:
+        return None
+    x_pct = round(((tx - fx) / fw) * 100.0, 2)
+    y_pct = round(((ty - fy) / fh) * 100.0, 2)
+    w_pct = round((tw / fw) * 100.0, 2)
+    h_pct = round((th / fh) * 100.0, 2)
+    return f"5,{x_pct:g},{y_pct:g},{w_pct:g},{h_pct:g}"
+
+
 def resolve_cabinet_monitors(
     win_monitors: Sequence[DisplayMonitor],
     pinup_monitors: Sequence[DisplayMonitor],
@@ -4394,7 +4491,7 @@ def directb2s_dmd_info(path: Path) -> tuple[bool, bool]:
 
     if not path.is_file():
         return False, False
-    dmd_img_re = re.compile(rb'<DMDImage\b[^>]*\bValue\s*=\s*"[^"]+"')
+    dmd_img_re = re.compile(rb'<DMDImage\b[^>]*\bValue\s*=\s*"[^"\s]')
     dmd_score_re = re.compile(rb'<Score\b[^>]*\bParent\s*=\s*["\']DMD["\']')
     sv_overlay_re = re.compile(rb'<DMD\b[^>]*\bTarget\s*=\s*["\']ScoreView["\']')
     chunk_size = 262144
@@ -4433,6 +4530,364 @@ def directb2s_has_dmd(path: Path) -> bool:
     """Return True if a ``.directb2s`` file defines a 3rd-screen DMD image or DMD illuminations."""
 
     return directb2s_dmd_info(path)[0]
+
+
+def _parse_image_header_size(raw: bytes) -> tuple[int, int] | None:
+    """Parse ``(width, height)`` from raw PNG, BMP, or JPEG header bytes."""
+
+    if len(raw) >= 24 and raw[:8] == b"\x89PNG\r\n\x1a\n":
+        w, h = struct.unpack(">II", raw[16:24])
+        return (w, h) if w > 0 and h > 0 else None
+    if len(raw) >= 26 and raw[:2] == b"BM":
+        w, h = struct.unpack("<ii", raw[18:26])
+        h = abs(h)
+        return (w, h) if w > 0 and h > 0 else None
+    if len(raw) >= 4 and raw[:2] == b"\xff\xd8":
+        i = 2
+        n = len(raw)
+        while i + 4 <= n:
+            if raw[i] != 0xFF:
+                i += 1
+                continue
+            while i < n and raw[i] == 0xFF:
+                i += 1
+            if i >= n:
+                break
+            marker = raw[i]
+            i += 1
+            if marker in {0xD8, 0xD9, 0x01} or 0xD0 <= marker <= 0xD7:
+                continue
+            if i + 2 > n:
+                break
+            seg_len = struct.unpack(">H", raw[i : i + 2])[0]
+            if seg_len < 2 or i + seg_len > n:
+                break
+            if marker in {0xC0, 0xC1, 0xC2, 0xC3, 0xC5, 0xC6, 0xC7, 0xC9, 0xCA, 0xCB, 0xCD, 0xCE, 0xCF}:
+                if seg_len >= 7:
+                    h, w = struct.unpack(">HH", raw[i + 3 : i + 7])
+                    return (w, h) if w > 0 and h > 0 else None
+                break
+            i += seg_len
+    return None
+
+
+def directb2s_dmd_image_size(path: Path) -> tuple[int, int] | None:
+    """Return ``(width, height)`` of a ``.directb2s`` embedded ``<DMDImage>`` without decoding the full image."""
+
+    if not path.is_file():
+        return None
+    val_re = re.compile(rb'<DMDImage\b[^>]*\bValue\s*=\s*"')
+    chunk_size = 262144
+    overlap = 512
+    tail = b""
+    try:
+        with path.open("rb") as fh:
+            while True:
+                chunk = fh.read(chunk_size)
+                if not chunk:
+                    break
+                buf = tail + chunk
+                if b"<DMDImage" in buf:
+                    m = val_re.search(buf)
+                    if m is not None:
+                        sample = buf[m.end() : m.end() + 24576]
+                        if len(sample) < 24576:
+                            sample += fh.read(24576 - len(sample))
+                        end_q = sample.find(b'"')
+                        if end_q != -1:
+                            sample = sample[:end_q]
+                        b64 = re.sub(rb"&#x[0-9A-Fa-f]+;|\s+", b"", sample)
+                        b64 = b64[: (len(b64) // 4) * 4]
+                        if not b64:
+                            return None
+                        try:
+                            raw = base64.b64decode(b64, validate=False)
+                        except Exception:
+                            return None
+                        return _parse_image_header_size(raw)
+                tail = buf[-overlap:] if len(buf) > overlap else buf
+    except OSError:
+        return None
+    return None
+
+
+def render_b2s_dmd_overlay_xml(
+    canvas_size: tuple[int, int],
+    cutout: tuple[int, int, int, int],
+    dmd_img_size: tuple[int, int],
+) -> tuple[bytes, tuple[int, int, int, int], str]:
+    """Build VPX 10.9 ``<Displays><DMD Target="ScoreView" .../></Displays>`` XML in ``<DMDImage>`` pixel space."""
+
+    cw, ch = max(1, int(canvas_size[0])), max(1, int(canvas_size[1]))
+    cx, cy, dw, dh = cutout
+    iw, ih = max(1, int(dmd_img_size[0])), max(1, int(dmd_img_size[1]))
+    sx = iw / cw
+    sy = ih / ch
+    bx = max(0, int(round(cx * sx)))
+    by = max(0, int(round(cy * sy)))
+    bw = max(1, min(iw - bx, int(round(dw * sx))))
+    bh = max(1, min(ih - by, int(round(dh * sy))))
+    aspect = dw / max(1, dh)
+    if aspect > 5.5:
+        dots = "128,16"
+    elif aspect < 3.0:
+        dots = "192,64"
+    else:
+        dots = "128,32"
+    snippet = (
+        "  <Displays>\r\n"
+        f'    <DMD Target="ScoreView" X="{bx}" Y="{by}" W="{bw}" H="{bh}" Style="Neon Plasma" Dots="{dots}"/>\r\n'
+        "  </Displays>"
+    ).encode("utf-8")
+    return snippet, (bx, by, bw, bh), dots
+
+
+def _directb2s_tail_has_overlay(path: Path, expected_snippet: bytes | None = None) -> bool:
+    """Fast tail check for whether a migrated ``.directb2s`` already contains a ScoreView ``<DMD>`` overlay."""
+
+    if not path.is_file():
+        return False
+    try:
+        sz = path.stat().st_size
+        with path.open("rb") as fh:
+            fh.seek(max(0, sz - 8192))
+            tail = fh.read()
+    except OSError:
+        return False
+    if expected_snippet is not None:
+        return expected_snippet.strip() in tail
+    return bool(re.search(rb'<DMD\b[^>]*\bTarget\s*=\s*["\']ScoreView["\']', tail))
+
+
+def patch_directb2s_scoreview_overlay(dest: Path, overlay_xml: bytes) -> None:
+    """Atomically splice ``overlay_xml`` into ``dest`` before its closing root tag (streams, never mutates hardlinks)."""
+
+    if not dest.is_file():
+        raise FileNotFoundError(f"missing .directb2s file to patch: {dest}")
+    sz = dest.stat().st_size
+    tail_len = min(sz, 16384)
+    with dest.open("rb") as fh:
+        fh.seek(sz - tail_len)
+        tail = fh.read()
+    end_match = re.search(rb"</[A-Za-z0-9_]+>\s*$", tail)
+    if end_match is None:
+        raise ValueError(f"cannot locate closing XML tag in {dest.name}")
+    closing_tag = tail[end_match.start() :]
+    prefix_tail = tail[: end_match.start()]
+    # Replace an existing <Displays>...</Displays> block at the tail if updating coordinates
+    disp_match = re.search(rb"\r?\n?[ \t]*<Displays\b[^>]*>.*?</Displays>\s*$", prefix_tail, re.S)
+    if disp_match is not None:
+        cut_in_tail = disp_match.start()
+    else:
+        cut_in_tail = end_match.start()
+    copy_until = (sz - tail_len) + cut_in_tail
+
+    tmp = dest.with_name(f".{dest.name}.migrate_tmp")
+    try:
+        with dest.open("rb") as src_fh, tmp.open("wb") as out_fh:
+            remaining = copy_until
+            while remaining > 0:
+                chunk = src_fh.read(min(262144, remaining))
+                if not chunk:
+                    break
+                out_fh.write(chunk)
+                remaining -= len(chunk)
+            out_fh.write(b"\r\n")
+            out_fh.write(overlay_xml)
+            out_fh.write(b"\r\n")
+            out_fh.write(closing_tag)
+        os.replace(tmp, dest)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
+
+
+B2S_OVERLAY_SIDECAR_SUFFIX = ".b2s-overlay.json"
+
+
+def render_b2s_overlay_sidecar_json(
+    canvas_size: tuple[int, int],
+    cutout: tuple[int, int, int, int],
+    dmd_img_size: tuple[int, int],
+    dots: str,
+    overlay_xml: bytes,
+) -> bytes:
+    """Serialize a lightweight sidecar describing a migrator-embedded B2S ScoreView DMD overlay."""
+
+    payload = {
+        "canvas": [int(canvas_size[0]), int(canvas_size[1])],
+        "cutout": [int(cutout[0]), int(cutout[1]), int(cutout[2]), int(cutout[3])],
+        "dmd_img_size": [int(dmd_img_size[0]), int(dmd_img_size[1])],
+        "dots": str(dots),
+        "overlay_xml": overlay_xml.decode("utf-8"),
+    }
+    return (json.dumps(payload, indent=2) + "\n").encode("utf-8")
+
+
+def strip_directb2s_scoreview_overlay(dest: Path, expected_xml: bytes | None = None) -> bool:
+    """Remove a migrator-embedded ``<Displays>`` tail block from ``dest`` atomically.
+
+    When ``expected_xml`` is supplied, only strips the block if it matches ``expected_xml``
+    (ignoring CRLF/LF differences) so author-supplied or hand-edited overlays are never touched.
+    """
+
+    if not dest.is_file():
+        return False
+    sz = dest.stat().st_size
+    tail_len = min(sz, 16384)
+    with dest.open("rb") as fh:
+        fh.seek(sz - tail_len)
+        tail = fh.read()
+    end_match = re.search(rb"</[A-Za-z0-9_]+>\s*$", tail)
+    if end_match is None:
+        return False
+    closing_tag = tail[end_match.start() :]
+    prefix_tail = tail[: end_match.start()]
+    disp_match = re.search(rb"(\r?\n)([ \t]*<Displays\b[^>]*>.*?</Displays>)(\r?\n)$", prefix_tail, re.S)
+    if disp_match is None:
+        return False
+    matched_block = disp_match.group(2)
+    if expected_xml is not None:
+        norm_found = re.sub(rb"\r\n?", b"\n", matched_block).strip()
+        norm_exp = re.sub(rb"\r\n?", b"\n", expected_xml).strip()
+        if norm_found != norm_exp:
+            return False
+    copy_until = (sz - tail_len) + disp_match.start()
+    newline_before_close = disp_match.group(3)
+    tmp = dest.with_name(f".{dest.name}.migrate_tmp")
+    try:
+        with dest.open("rb") as src_fh, tmp.open("wb") as out_fh:
+            remaining = copy_until
+            while remaining > 0:
+                chunk = src_fh.read(min(262144, remaining))
+                if not chunk:
+                    break
+                out_fh.write(chunk)
+                remaining -= len(chunk)
+            if not (copy_until >= 1 and prefix_tail[: disp_match.start()].endswith((b"\n", b"\r"))):
+                out_fh.write(newline_before_close)
+            out_fh.write(closing_tag)
+        os.replace(tmp, dest)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
+    return True
+
+
+def manage_b2s_overlays(
+    dest_tables: Path,
+    action: str,
+    *,
+    only: Sequence[str] = (),
+    dry_run: bool = False,
+) -> dict[str, Any]:
+    """Re-apply or cleanly remove migrator-embedded B2S ScoreView overlays using ``*.b2s-overlay.json`` sidecars."""
+
+    if action not in {"reapply", "remove"}:
+        raise ValueError(f"Unsupported b2s overlay action: {action!r}")
+    wanted = {s.casefold() for s in only if s.strip()}
+    counts = {
+        "applied": 0,
+        "removed": 0,
+        "already_present": 0,
+        "skipped": 0,
+        "errors": 0,
+    }
+    details: list[str] = []
+    if not dest_tables.is_dir():
+        return {"counts": counts, "details": details}
+
+    for folder in sorted(dest_tables.iterdir(), key=lambda p: p.name.casefold()):
+        if not folder.is_dir():
+            continue
+        if wanted and folder.name.casefold() not in wanted:
+            continue
+        sidecars = sorted(
+            (p for p in folder.iterdir() if p.is_file() and p.name.casefold().endswith(B2S_OVERLAY_SIDECAR_SUFFIX)),
+            key=lambda p: p.name.casefold(),
+        )
+        for sidecar in sidecars:
+            stem = sidecar.name[: -len(B2S_OVERLAY_SIDECAR_SUFFIX)]
+            b2s_path = _find_child_ci(folder, f"{stem}.directb2s", want_dir=False)
+            if b2s_path is None:
+                counts["skipped"] += 1
+                details.append(f"[SKIP] {stem}: no {stem}.directb2s found")
+                continue
+            try:
+                meta = json.loads(read_text(sidecar))
+            except (OSError, ValueError) as exc:
+                counts["errors"] += 1
+                details.append(f"[ERR] {stem}: invalid sidecar {sidecar.name} ({exc})")
+                continue
+
+            if action == "reapply":
+                if _directb2s_tail_has_overlay(b2s_path):
+                    counts["already_present"] += 1
+                    details.append(f"[OK] {stem}: {b2s_path.name} already has a ScoreView <DMD> overlay")
+                    continue
+                canvas_raw = meta.get("canvas")
+                cutout_raw = meta.get("cutout")
+                if not (isinstance(canvas_raw, list) and len(canvas_raw) == 2 and isinstance(cutout_raw, list) and len(cutout_raw) == 4):
+                    counts["errors"] += 1
+                    details.append(f"[ERR] {stem}: sidecar missing canvas/cutout coordinates")
+                    continue
+                img_size = directb2s_dmd_image_size(b2s_path)
+                if img_size is None or img_size[0] < 400 or img_size[1] < 200 or (img_size[0] / img_size[1]) > 3.0:
+                    counts["skipped"] += 1
+                    details.append(f"[SKIP] {stem}: {b2s_path.name} does not have a full-frame <DMDImage>")
+                    continue
+                new_xml, (bx, by, bw, bh), dots = render_b2s_dmd_overlay_xml(
+                    (int(canvas_raw[0]), int(canvas_raw[1])),
+                    (int(cutout_raw[0]), int(cutout_raw[1]), int(cutout_raw[2]), int(cutout_raw[3])),
+                    img_size,
+                )
+                if not dry_run:
+                    try:
+                        patch_directb2s_scoreview_overlay(b2s_path, new_xml)
+                        new_sidecar = render_b2s_overlay_sidecar_json(
+                            (int(canvas_raw[0]), int(canvas_raw[1])),
+                            (int(cutout_raw[0]), int(cutout_raw[1]), int(cutout_raw[2]), int(cutout_raw[3])),
+                            img_size,
+                            dots,
+                            new_xml,
+                        )
+                        _atomic_write_bytes(sidecar, new_sidecar)
+                    except (OSError, ValueError) as exc:
+                        counts["errors"] += 1
+                        details.append(f"[ERR] {stem}: failed to patch {b2s_path.name} ({exc})")
+                        continue
+                counts["applied"] += 1
+                prefix = "would embed" if dry_run else "embedded"
+                details.append(
+                    f"[APPLY] {stem}: {prefix} <DMD Target=\"ScoreView\"> ({bx},{by} {bw}x{bh}) into {b2s_path.name} ({img_size[0]}x{img_size[1]})"
+                )
+            else:
+                ov_xml_str = str(meta.get("overlay_xml") or "")
+                if not ov_xml_str:
+                    counts["skipped"] += 1
+                    details.append(f"[SKIP] {stem}: sidecar missing overlay_xml")
+                    continue
+                ov_bytes = ov_xml_str.encode("utf-8")
+                has_exact = _directb2s_tail_has_overlay(b2s_path, expected_snippet=ov_bytes)
+                if not has_exact:
+                    counts["skipped"] += 1
+                    details.append(
+                        f"[SKIP] {stem}: {b2s_path.name} does not contain the recorded migrator overlay (left untouched)"
+                    )
+                    continue
+                if not dry_run:
+                    try:
+                        stripped = strip_directb2s_scoreview_overlay(b2s_path, expected_xml=ov_bytes)
+                        if stripped:
+                            sidecar.unlink(missing_ok=True)
+                    except OSError as exc:
+                        counts["errors"] += 1
+                        details.append(f"[ERR] {stem}: failed to strip overlay from {b2s_path.name} ({exc})")
+                        continue
+                counts["removed"] += 1
+                prefix = "would remove" if dry_run else "removed"
+                details.append(f"[REMOVE] {stem}: {prefix} embedded overlay from {b2s_path.name} and {sidecar.name}")
+    return {"counts": counts, "details": details}
 
 
 def find_ffmpeg(
@@ -7107,11 +7562,29 @@ def _table_file_transfers(
     has_fulldmd = effective_fulldmd in {"nix", "pup-video"}
 
     b2s_tr = next((tr for tr in plan.transfers if tr.kind == "directb2s" and tr.source is not None), None)
+    b2s_is_parked = bool(b2s_tr is not None and (b2s_tr.note or "").startswith("restored from"))
+    b2s_dmd_hidden = bool(
+        cabinet.b2s_hide_dmd_roms
+        and any(c and c.casefold() in cabinet.b2s_hide_dmd_roms for c in (plan.rom, plan.base_rom))
+    )
     b2s_has_3rd_dmd, b2s_self_contained_dmd = (
         directb2s_dmd_info(b2s_tr.source)
-        if ((cabinet.migrate_dmd_positions or has_fulldmd) and b2s_tr is not None and b2s_tr.source is not None)
+        if (
+            (cabinet.migrate_dmd_positions or has_fulldmd)
+            and b2s_tr is not None
+            and b2s_tr.source is not None
+            and not b2s_dmd_hidden
+        )
         else (False, False)
     )
+    b2s_dmd_img_size: tuple[int, int] | None = None
+    if (
+        b2s_has_3rd_dmd
+        and not b2s_self_contained_dmd
+        and b2s_tr is not None
+        and b2s_tr.source is not None
+    ):
+        b2s_dmd_img_size = directb2s_dmd_image_size(b2s_tr.source)
 
     def _find_dmd_bg_media() -> tuple[Path | None, Path | None, str | None]:
         """Return ``(static_img_src, video_src, existing_dest_rel)`` for the in-game ScoreView background.
@@ -7339,13 +7812,120 @@ def _table_file_transfers(
         )
     use_pup_scoreview = bool(pup_screens is not None and pup_screens.has_active_scoreview)
 
-    # B2S owns the ScoreView window ONLY for Type A (self-contained B2S scores/overlay) or when
-    # DmdDevice.ini explicitly disabled virtualdmd alongside a 3-screen B2S (e.g. Centaur),
-    # and only when no PuP-Pack actively owns ScoreView.
-    # Type B 3-screen frames (DMDImage without B2S scores, e.g. Fish Tales / Big Bang Bar) stay on Nixie!
-    use_b2s_scoreview = (not use_pup_scoreview) and b2s_has_3rd_dmd and (
-        b2s_self_contained_dmd or (matched_dmd_ov is not None and matched_dmd_ov.enabled is False)
+    # B2S owns the ScoreView window for:
+    # - Type A: self-contained 3-screen B2S (embedded <Score Parent="DMD"> or <DMD Target="ScoreView">)
+    # - Type B: full-frame 3-screen B2S (<DMDImage> >= 400x200 with aspect <= 3.0, e.g. 24 / Big Bang Bar),
+    #   when active (not parked behind a PuP-Pack) and not hidden via <HideB2SDMD>1</HideB2SDMD>; we inject
+    #   a native VPX 10.9 <Displays><DMD Target="ScoreView" .../></Displays> overlay into the migrated
+    #   .directb2s copy (scaled to <DMDImage> pixel dimensions) so both B2S art/lights and PinMAME DMD render.
+    # - Disabled virtualdmd alongside a 3-screen B2S (e.g. Centaur).
+    b2s_type_b_fullframe = bool(
+        (not use_pup_scoreview)
+        and b2s_has_3rd_dmd
+        and not b2s_self_contained_dmd
+        and b2s_tr is not None
+        and not (b2s_is_parked and plan.pup_dir is not None)
+        and not (matched_dmd_ov is not None and matched_dmd_ov.enabled is False)
+        and b2s_dmd_img_size is not None
+        and b2s_dmd_img_size[0] >= 400
+        and b2s_dmd_img_size[1] >= 200
+        and (b2s_dmd_img_size[0] / b2s_dmd_img_size[1]) <= 3.0
     )
+    use_b2s_scoreview = (not use_pup_scoreview) and b2s_has_3rd_dmd and (
+        b2s_self_contained_dmd
+        or b2s_type_b_fullframe
+        or (matched_dmd_ov is not None and matched_dmd_ov.enabled is False)
+    )
+
+    if b2s_type_b_fullframe and b2s_tr is not None and b2s_dmd_img_size is not None:
+        cw, ch, def_dx, def_dy, def_dw, def_dh = cabinet.default_dmd_cutout
+        cut_x, cut_y, cut_w, cut_h = def_dx, def_dy, def_dw, def_dh
+        if matched_sv_plan is not None and matched_sv_plan.status == "migrated" and matched_sv_plan.settings:
+            svs = matched_sv_plan.settings
+            if "ScoreViewWndX" in svs and "ScoreViewWndY" in svs and "ScoreViewDisplay" not in svs:
+                cut_x = int(svs["ScoreViewWndX"])
+                cut_y = int(svs["ScoreViewWndY"])
+            if "ScoreViewWidth" in svs:
+                cut_w = int(svs["ScoreViewWidth"])
+            if "ScoreViewHeight" in svs:
+                cut_h = int(svs["ScoreViewHeight"])
+        overlay_xml, (bx, by, bw, bh), dots = render_b2s_dmd_overlay_xml(
+            (cw, ch), (cut_x, cut_y, cut_w, cut_h), b2s_dmd_img_size
+        )
+        # Never hardlink a .directb2s that we patch in the 10.9 destination
+        b2s_tr.kind = "directb2s_mutable"
+        dest_b2s = b2s_tr.dest
+        sidecar_dest = dest / f"{plan.stem}{B2S_OVERLAY_SIDECAR_SUFFIX}"
+        sidecar_bytes = render_b2s_overlay_sidecar_json(
+            (cw, ch), (cut_x, cut_y, cut_w, cut_h), b2s_dmd_img_size, dots, overlay_xml
+        )
+        already_patched = _directb2s_tail_has_overlay(
+            dest_b2s, expected_snippet=overlay_xml if cabinet.force_dmd_ini else None
+        )
+        plan.transfers.append(
+            Transfer(
+                "CREATE" if already_patched else "UPDATE",
+                None,
+                dest_b2s,
+                "directb2s_overlay",
+                f"embed ScoreView DMD overlay ({bx},{by} {bw}x{bh} {dots}) in migrated .directb2s",
+                payload=overlay_xml,
+            )
+        )
+        if not already_patched or sidecar_dest.is_file():
+            sidecar_same = False
+            if sidecar_dest.is_file():
+                try:
+                    sidecar_same = sidecar_dest.read_bytes() == sidecar_bytes
+                except OSError:
+                    sidecar_same = False
+            plan.transfers.append(
+                Transfer(
+                    "CREATE" if (sidecar_same or not sidecar_dest.is_file()) else "UPDATE",
+                    None,
+                    sidecar_dest,
+                    "b2s_overlay_meta",
+                    "reversible/re-applicable B2S overlay record",
+                    payload=sidecar_bytes,
+                )
+            )
+        b2s_sv_settings = {
+            "Priority.B2S": "40",
+            "Priority.PUP": INI_DELETE_KEY,
+            "ScoreViewDisplay": INI_DELETE_KEY,
+            "ScoreViewWndX": INI_DELETE_KEY,
+            "ScoreViewWndY": INI_DELETE_KEY,
+            "ScoreViewWidth": INI_DELETE_KEY,
+            "ScoreViewHeight": INI_DELETE_KEY,
+            "ScoreViewFullScreen": INI_DELETE_KEY,
+            "ScoreViewOutput": INI_DELETE_KEY,
+        }
+        existing_ini_path = dest / f"{plan.stem}.ini"
+        needs_ini_fix = False
+        if existing_ini_path.is_file():
+            try:
+                cur_sv = read_ini_values(existing_ini_path).get("scoreview", {})
+                needs_ini_fix = (
+                    cur_sv.get("priority.b2s", "") != "40"
+                    or bool(cur_sv.get("priority.pup", ""))
+                    or bool(cur_sv.get("scoreviewwidth", ""))
+                    or bool(cur_sv.get("scoreviewwndx", ""))
+                )
+            except OSError:
+                needs_ini_fix = True
+        _apply_scoreview_ini(
+            b2s_sv_settings,
+            f"Priority.B2S=40 (3-screen B2S with DMD overlay {bx},{by} {bw}x{bh})",
+            "Prioritize 3-screen B2S on ScoreView (DMD overlay embedded in .directb2s)",
+            "3-screen B2S",
+            force_update=bool(cabinet.force_dmd_ini) or needs_ini_fix,
+        )
+        dmd_ini_handled = True
+        plan.warnings.append(
+            f"detected 3-screen B2S ({b2s_dmd_img_size[0]}x{b2s_dmd_img_size[1]}): "
+            f"embedded VPX 10.9 <DMD Target=\"ScoreView\"> overlay ({bx},{by} {bw}x{bh}) in migrated "
+            f"{dest_b2s.name} and set Priority.B2S=40 in {plan.stem}.ini (ignored Popper Menu video)"
+        )
 
     if use_pup_scoreview and plan.pup_dir is not None and pup_screens is not None:
         dmd_ini_handled = True
@@ -7397,8 +7977,8 @@ def _table_file_transfers(
             f"set Priority.PUP=40 in {plan.stem}.ini [ScoreView]{displays_note}"
         )
 
-    # Clean up generated FullDMD video PuP-Pack folders when switching back to 'none' or 'nix'
-    if effective_fulldmd in {"none", "nix"} and cabinet.force_dmd_ini:
+    # Clean up generated FullDMD video PuP-Pack folders when switching back to 'none'/'nix' or when B2S owns ScoreView
+    if (effective_fulldmd in {"none", "nix"} and cabinet.force_dmd_ini) or use_b2s_scoreview:
         dest_pup_root = dest / "pupvideos"
         if dest_pup_root.is_dir():
             try:
@@ -7497,6 +8077,118 @@ def _table_file_transfers(
                 f"generated pupvideos/{plan.rom} FullDMD video PuP-Pack from {video_bg.name} "
                 f"(Priority.PUP=40; DMD overlay {cut_x},{cut_y} {cut_w}x{cut_h})"
             )
+
+    # Patch existing PuP-Packs that do not yet own ScoreView:
+    # 1. Virtual Topper (Screen 0) mapped inside FullDMD in PinUpPlayer.ini (3-screen cabs like Batman)
+    # 2. Backglass-only PuP-Packs with a Popper Menu FullDMD background video under fulldmd_mode=pup-video
+    if (
+        not pup_video_planned
+        and plan.pup_dir is not None
+        and pup_screens is not None
+        and pup_screens.has_screens_pup
+        and not use_pup_scoreview
+        and not pup_screens.custompos_issue
+        and not use_b2s_scoreview
+        and not (matched_dmd_ov and matched_dmd_ov.enabled is False)
+    ):
+        want_topper_remap = bool(pup_screens.has_active_topper and cabinet.pinup_topper_custompos)
+        patch_video_bg: Path | None = None
+        if effective_fulldmd == "pup-video":
+            _st_img, patch_video_bg, _ex_bg = _find_dmd_bg_media()
+        if want_topper_remap or patch_video_bg is not None:
+            _cw, _ch, def_dx, def_dy, def_dw, def_dh = cabinet.default_dmd_cutout
+            cut_x, cut_y, cut_w, cut_h = def_dx, def_dy, def_dw, def_dh
+            if matched_sv_plan is not None and matched_sv_plan.status == "migrated" and matched_sv_plan.settings:
+                svs = matched_sv_plan.settings
+                if "ScoreViewWndX" in svs and "ScoreViewWndY" in svs and "ScoreViewDisplay" not in svs:
+                    cut_x = int(svs["ScoreViewWndX"])
+                    cut_y = int(svs["ScoreViewWndY"])
+                if "ScoreViewWidth" in svs:
+                    cut_w = int(svs["ScoreViewWidth"])
+                if "ScoreViewHeight" in svs:
+                    cut_h = int(svs["ScoreViewHeight"])
+            vid_name_p = f"bg{patch_video_bg.suffix.casefold()}" if patch_video_bg is not None else None
+            patched_files, bg_sn = patch_pup_pack_for_scoreview(
+                plan.pup_dir,
+                topper_custompos=cabinet.pinup_topper_custompos if want_topper_remap else None,
+                bg_video_filename=vid_name_p,
+                cutout=(cut_x, cut_y, cut_w, cut_h),
+                include_displays_pup=not pup_screens.has_displays_pup,
+            )
+            did_bg_inject = bg_sn is not None and patch_video_bg is not None and vid_name_p is not None
+            if patched_files and (want_topper_remap or did_bg_inject):
+                pup_dest_dir = dest / "pupvideos" / plan.pup_dir.name
+                if did_bg_inject and patch_video_bg is not None and vid_name_p is not None:
+                    vid_dest = pup_dest_dir / "FullDMD_VPX109" / vid_name_p
+                    if cabinet.force_dmd_ini and vid_dest.is_file() and _media_needs_update(patch_video_bg, vid_dest):
+                        _add(plan, "UPDATE", patch_video_bg, vid_dest, "pup_fulldmd", "update FullDMD video background")
+                    else:
+                        _add(plan, "COPY", patch_video_bg, vid_dest, "pup_fulldmd", "FullDMD video background")
+                for fname, fbytes in patched_files.items():
+                    fdest = pup_dest_dir / fname
+                    if fname == "displays.pup":
+                        if cabinet.force_dmd_ini and fdest.is_file():
+                            try:
+                                changed = fdest.read_bytes() != fbytes
+                            except OSError:
+                                changed = True
+                            act = "UPDATE" if changed else "CREATE"
+                        else:
+                            act = "CREATE"
+                        plan.transfers.append(
+                            Transfer(
+                                act,
+                                None,
+                                fdest,
+                                "pup_displays",
+                                f"ScoreView DMD overlay ({cut_x},{cut_y} {cut_w}x{cut_h})",
+                                payload=fbytes,
+                            )
+                        )
+                    else:
+                        already_same = False
+                        if fdest.is_file():
+                            try:
+                                already_same = fdest.read_bytes() == fbytes
+                            except OSError:
+                                already_same = False
+                        act = "CREATE" if already_same else "UPDATE"
+                        plan.transfers.append(
+                            Transfer(
+                                act,
+                                None,
+                                fdest,
+                                "pup_fulldmd_cfg",
+                                f"patch {fname} for VPX 10.9 ScoreView",
+                                payload=fbytes,
+                            )
+                        )
+                existing_ini_path = dest / f"{plan.stem}.ini"
+                cur_pup_prio = ""
+                if existing_ini_path.is_file():
+                    try:
+                        cur_pup_prio = read_ini_values(existing_ini_path).get("scoreview", {}).get("priority.pup", "")
+                    except OSError:
+                        cur_pup_prio = ""
+                _apply_scoreview_ini(
+                    {"Priority.PUP": "40"},
+                    "Priority.PUP=40 (PuP-Pack ScoreView)",
+                    "Prioritize PuP-Pack on ScoreView",
+                    "PuP-Pack",
+                    force_update=bool(cabinet.force_dmd_ini) or (existing_ini_path.is_file() and not cur_pup_prio),
+                )
+                pup_video_planned = True
+                dmd_ini_handled = True
+                notes_bits: list[str] = []
+                if want_topper_remap and cabinet.pinup_topper_custompos:
+                    notes_bits.append(f"remapped Screen 0 Topper onto ScoreView ({cabinet.pinup_topper_custompos})")
+                if did_bg_inject and patch_video_bg is not None:
+                    notes_bits.append(f"added FullDMD video {patch_video_bg.name} on Screen {bg_sn}")
+                plan.warnings.append(
+                    f"patched migrated pupvideos/{plan.pup_dir.name}: "
+                    + " & ".join(notes_bits)
+                    + f" (Priority.PUP=40; DMD overlay {cut_x},{cut_y} {cut_w}x{cut_h})"
+                )
 
     # Plan optional dual-mode Nixie .nix FullDMD layout (static PNG on direct launch, DMD-only on Popper,
     # or fallback under pup-video for non-ROM tables, static PNG backgrounds, and Backglass-only PuP-Packs)
@@ -7604,7 +8296,7 @@ def _table_file_transfers(
                 f"generated {plan.stem}.nix FullDMD layout (16:9 static background + 4:1 Popper DMD-only; cutout {cut_x},{cut_y} {cut_w}x{cut_h})"
             )
 
-    if not use_pup_scoreview and (
+    if not use_pup_scoreview and not b2s_type_b_fullframe and (
         matched_dmd_ov is not None
         or (
             cabinet.dmddevice_settings
@@ -8260,6 +8952,7 @@ class PupScreensInfo:
     has_screens_pup: bool = False
     has_active_scoreview: bool = False
     scoreview_screen_num: int | None = None
+    has_active_topper: bool = False
     custompos_issue: str = ""
     has_displays_pup: bool = False
 
@@ -8398,25 +9091,188 @@ def inspect_pup_screens(pup_dir: Path) -> PupScreensInfo:
                 "target Screen 5; VPX 10.9's PUP plugin will not render ScoreView"
             )
 
-    # 3. Check whether PUP has a valid active ScoreView root (Screen 5 preferred, else Screen 1)
+    # 3. Check whether PUP has a valid active ScoreView root (Screen 5 preferred, else Screen 1),
+    # including packs whose Screen 5 row is 'off' while active child screens target Screen 5 (e.g. taf_L7_bw).
     if not info.custompos_issue:
         for sv_id in (5, 1):
+            direct_active = False
+            remapped_away = False
             if sv_id in screens:
                 act, parent = screens[sv_id]
-                if parent is None and _is_visual_active(act):
-                    info.has_active_scoreview = True
-                    info.scoreview_screen_num = sv_id
-                    break
-            else:
+                remapped_away = parent is not None
+                direct_active = (not remapped_away) and _is_visual_active(act)
+            if direct_active:
+                info.has_active_scoreview = True
+                info.scoreview_screen_num = sv_id
+                break
+            if not remapped_away:
                 has_active_child = any(
-                    parent == sv_id and _is_visual_active(act)
-                    for act, parent in screens.values()
+                    sn != sv_id and parent == sv_id and _is_visual_active(act)
+                    for sn, (act, parent) in screens.items()
                 )
                 if has_active_child:
                     info.has_active_scoreview = True
                     info.scoreview_screen_num = sv_id
                     break
+
+    # 4. Check whether Screen 0 (Topper) is visually active and not already remapped via CustomPos
+    if 0 in screens:
+        t_act, t_parent = screens[0]
+        if t_parent is None and _is_visual_active(t_act):
+            info.has_active_topper = True
     return info
+
+
+def _csv_dump_bytes(rows: Sequence[Sequence[str]]) -> bytes:
+    buf = io.StringIO()
+    writer = csv.writer(buf, lineterminator="\r\n")
+    for row in rows:
+        writer.writerow(row)
+    return buf.getvalue().encode("utf-8")
+
+
+def patch_pup_pack_for_scoreview(
+    pup_dir: Path,
+    *,
+    topper_custompos: str | None = None,
+    bg_video_filename: str | None = None,
+    cutout: tuple[int, int, int, int],
+    include_displays_pup: bool = True,
+) -> tuple[dict[str, bytes], int | None]:
+    """Build patched PuP-Pack CSVs (and ``displays.pup``) for a migrated 10.9 PuP-Pack copy.
+
+    - If ``topper_custompos`` is provided, remaps Screen 0 (Topper) onto ScoreView (Screen 5)
+      using the cabinet's ``PinUpPlayer.ini`` coordinates so 3-screen cabinets render Topper videos
+      above the DMD without a separate 4th display.
+    - If ``bg_video_filename`` is provided, injects a looping ``FullDMD_VPX109`` background screen
+      on Screen 5 (if free/off) or an unused high screen number (19..7) targeting Screen 5, along
+      with matching ``playlists.pup`` and ``triggers.pup`` entries.
+    """
+
+    screens_path = _find_child_ci(pup_dir, "screens.pup", want_dir=False)
+    if screens_path is None:
+        return {}, None
+    try:
+        screen_rows = list(csv.reader(read_text(screens_path).splitlines()))
+    except OSError:
+        return {}, None
+    if not screen_rows:
+        return {}, None
+
+    header = list(screen_rows[0])
+    while len(header) < 8:
+        defaults = ["ScreenNum", "ScreenDes", "PlayList", "PlayFile", "Loopit", "Active", "Priority", "CustomPos"]
+        header.append(defaults[len(header)])
+    body = [list(r) + [""] * max(0, len(header) - len(r)) for r in screen_rows[1:] if any(c.strip() for c in r)]
+
+    def _is_vis(act: str) -> bool:
+        return act.strip().casefold() not in {"", "off", "musiconly"}
+
+    row_by_sn: dict[int, list[str]] = {}
+    for r in body:
+        tok = r[0].strip()
+        if tok.isdigit():
+            row_by_sn[int(tok)] = r
+
+    # Inspect triggers.pup to avoid reusing a screen number referenced by existing triggers
+    triggers_path = _find_child_ci(pup_dir, "triggers.pup", want_dir=False)
+    trigger_rows: list[list[str]] = []
+    triggered_screens: set[int] = set()
+    max_trig_id = 0
+    if triggers_path is not None:
+        try:
+            trigger_rows = [r for r in csv.reader(read_text(triggers_path).splitlines()) if any(c.strip() for c in r)]
+        except OSError:
+            trigger_rows = []
+    for tr in trigger_rows[1:]:
+        if len(tr) >= 1 and tr[0].strip().isdigit():
+            max_trig_id = max(max_trig_id, int(tr[0].strip()))
+        if len(tr) >= 5 and tr[4].strip().isdigit():
+            triggered_screens.add(int(tr[4].strip()))
+
+    bg_sn: int | None = None
+    if bg_video_filename:
+        s5 = row_by_sn.get(5)
+        s5_cpos = s5[7].strip() if (s5 is not None and len(s5) > 7) else ""
+        s5_src = s5_cpos.split(",", 1)[0].strip() if s5_cpos else ""
+        s5_remapped = s5_src.isdigit() and int(s5_src) != 5
+        if s5 is None or (not s5_remapped and not _is_vis(s5[5]) and 5 not in triggered_screens):
+            bg_sn = 5
+        else:
+            for cand in range(19, 6, -1):
+                cr = row_by_sn.get(cand)
+                if cand in triggered_screens:
+                    continue
+                if cr is None or not _is_vis(cr[5]):
+                    bg_sn = cand
+                    break
+
+    modified_screens = False
+    if topper_custompos and 0 in row_by_sn:
+        r0 = row_by_sn[0]
+        r0[7] = topper_custompos
+        if bg_sn is not None and r0[5].strip().casefold() in {"show", "forceback"}:
+            r0[5] = "ForceOn"
+        modified_screens = True
+
+    patched: dict[str, bytes] = {}
+    if bg_sn is not None and bg_video_filename:
+        bg_cpos = "" if bg_sn == 5 else "5,0,0,100,100"
+        bg_row = [str(bg_sn), "FullDMD", "FullDMD_VPX109", bg_video_filename, "1", "ForceBack", "", bg_cpos]
+        if len(header) > 8:
+            bg_row.extend([""] * (len(header) - 8))
+        if bg_sn in row_by_sn:
+            target_r = row_by_sn[bg_sn]
+            target_r[: len(bg_row)] = bg_row
+        else:
+            body.append(bg_row)
+            row_by_sn[bg_sn] = bg_row
+        modified_screens = True
+
+        # Patch playlists.pup
+        pl_path = _find_child_ci(pup_dir, "playlists.pup", want_dir=False)
+        pl_rows: list[list[str]] = []
+        if pl_path is not None:
+            try:
+                pl_rows = [r for r in csv.reader(read_text(pl_path).splitlines()) if any(c.strip() for c in r)]
+            except OSError:
+                pl_rows = []
+        if not pl_rows:
+            pl_rows = [["ScreenNum", "Folder", "Descript", "AlphaSort", "RestSeconds", "Volume", "Priority", "Function"]]
+        has_pl = any(len(r) >= 2 and r[1].strip().casefold() == "fulldmd_vpx109" for r in pl_rows[1:])
+        if not has_pl:
+            pl_len = max(7, len(pl_rows[0]))
+            new_pl = [str(bg_sn), "FullDMD_VPX109", "FullDMD Background", "1", "0", "0", "1", "0"][:pl_len]
+            if len(new_pl) < pl_len:
+                new_pl.extend([""] * (pl_len - len(new_pl)))
+            pl_rows.append(new_pl)
+        patched[pl_path.name if pl_path is not None else "playlists.pup"] = _csv_dump_bytes(pl_rows)
+
+        # Patch triggers.pup
+        if not trigger_rows:
+            trigger_rows = [
+                [
+                    "ID", "Active", "Descript", "Trigger", "ScreenNum", "PlayList",
+                    "PlayFile", "Volume", "Priority", "Length", "Counter", "RestSeconds", "Loop", "Defaults",
+                ]
+            ]
+        has_tr = any(len(r) >= 6 and r[5].strip().casefold() == "fulldmd_vpx109" for r in trigger_rows[1:])
+        if not has_tr:
+            tr_len = max(14, len(trigger_rows[0]))
+            new_tr = [
+                str(max_trig_id + 1), "1", "FullDMD BG", "D0", str(bg_sn),
+                "FullDMD_VPX109", bg_video_filename, "0", "1", "", "", "", "SetBG", "0",
+            ][:tr_len]
+            if len(new_tr) < tr_len:
+                new_tr.extend([""] * (tr_len - len(new_tr)))
+            trigger_rows.append(new_tr)
+        patched[triggers_path.name if triggers_path is not None else "triggers.pup"] = _csv_dump_bytes(trigger_rows)
+
+    if modified_screens:
+        patched[screens_path.name] = _csv_dump_bytes([header, *body])
+        if include_displays_pup:
+            patched["displays.pup"] = render_pup_displays_json(cutout).encode("utf-8")
+    return patched, bg_sn
 
 
 _PUP_PLACEHOLDER_FILES = frozenset({"thumbs.db", "desktop.ini", ".ds_store", "puphidenext.txt"})
@@ -9026,6 +9882,7 @@ class Cabinet:
     gamelist_families: dict[str, tuple[str, bool]] = field(default_factory=dict)
     zip_member_counts: dict[str, int] = field(default_factory=dict)
     b2s_settings: dict[str, dict[str, str]] = field(default_factory=dict)
+    b2s_hide_dmd_roms: set[str] = field(default_factory=set)
     dmddevice_settings: dict[str, str] = field(default_factory=dict)
     dmddevice_overrides: dict[str, DmdDeviceOverride] = field(default_factory=dict)
     dmddevice_global_override: DmdDeviceOverride | None = None
@@ -9036,6 +9893,7 @@ class Cabinet:
     generate_nix: bool = False
     ffmpeg_path: str | None = None
     default_dmd_cutout: tuple[int, int, int, int, int, int] = (1920, 1080, 72, 588, 1776, 444)
+    pinup_topper_custompos: str | None = None
     keep_displays: str = ""
     nix_media: dict[str, dict[str, list[Path]]] = field(default_factory=dict)
     dmd_origin: tuple[int, int] | None = None
@@ -9132,6 +9990,16 @@ class Cabinet:
         default_cutout = resolve_default_dmd_cutout(
             default_dmd_mon, dmd_global_ov, pinup_dmd_rect, sv_origin
         )
+        pinup_topper_cpos = (
+            None
+            if media_only
+            else load_pinup_topper_on_scoreview(
+                pup_root=layout.pup_root,
+                media_root=layout.media_root,
+                vpx_root=layout.vpx_root,
+                scan_root=Path(args.scan_root) if getattr(args, "scan_root", None) else None,
+            )
+        )
         dof_check_res = (
             None
             if media_only
@@ -9188,6 +10056,7 @@ class Cabinet:
             clone_parents={} if media_only else load_pinmame_clones(layout.vpinmame),
             gamelist_families={} if media_only else load_gamelist_families(layout.vpinmame),
             b2s_settings={} if media_only else load_b2s_settings(layout.tables),
+            b2s_hide_dmd_roms=set() if media_only else load_b2s_hide_dmd_roms(layout.tables),
             dmddevice_settings={k: v.summary for k, v in dmd_overrides.items()},
             dmddevice_overrides=dmd_overrides,
             dmddevice_global_override=dmd_global_ov,
@@ -9198,6 +10067,7 @@ class Cabinet:
             generate_nix=gen_nix,
             ffmpeg_path=ffmpeg_bin,
             default_dmd_cutout=default_cutout,
+            pinup_topper_custompos=pinup_topper_cpos,
             keep_displays=layout.keep_displays,
             dmd_origin=sv_origin,
             display_monitors=resolved_monitors,
@@ -9455,6 +10325,9 @@ def execute_transfer(transfer: Transfer, dry_run: bool) -> str:
                 merged = merge_ini_section(merged, sec, updates, header_comment=comment)
             _atomic_write_bytes(transfer.dest, (merged or "").encode("utf-8"))
             return "updated"
+        if transfer.kind == "directb2s_overlay" and transfer.payload is not None:
+            patch_directb2s_scoreview_overlay(transfer.dest, transfer.payload)
+            return "updated"
         if transfer.payload is not None:
             _atomic_write_bytes(transfer.dest, transfer.payload)
             return "updated"
@@ -9484,7 +10357,7 @@ def execute_transfer(transfer: Transfer, dry_run: bool) -> str:
             data = transfer.payload if transfer.payload is not None else empty_compound_file()
             _atomic_write_bytes(transfer.dest, data)
             return "created"
-        if transfer.kind in {"ini", "nix", "pup_displays", "pup_fulldmd_cfg"} and transfer.payload is not None:
+        if transfer.kind in {"ini", "nix", "pup_displays", "pup_fulldmd_cfg", "b2s_overlay_meta"} and transfer.payload is not None:
             _atomic_write_bytes(transfer.dest, transfer.payload)
             return "created"
         return "skipped"
@@ -10891,6 +11764,12 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--no-retire-popper", action="store_true", help="With --retire-from-108, only move 10.8 files to staging and leave PUPDatabase.db untouched")
     parser.add_argument("--list-retired", action="store_true", help="List tables currently staged in _retired_to_109/ and exit")
     parser.add_argument("--restore-retired", default=None, metavar="TABLE_OR_BATCH::TABLE", help="Restore a previously retired table (files + Popper 10.8 rows) from staging (pass --execute to apply)")
+    parser.add_argument(
+        "--b2s-overlays",
+        choices=["reapply", "remove"],
+        default=None,
+        help="Re-apply (after downloading a new .directb2s) or cleanly remove migrator-embedded ScoreView DMD overlays in --dest-tables using *.b2s-overlay.json sidecars (pass --execute to apply)",
+    )
     parser.add_argument("--self-test", action="store_true", help="Run parser checks and exit")
     return parser
 
@@ -11227,6 +12106,23 @@ def run(args: argparse.Namespace) -> int:
     if media_only and getattr(args, "no_media", False):
         args.no_media = False
     dry_run = not args.execute
+    if getattr(args, "b2s_overlays", None):
+        layout = layout_for(args)
+        b2s_act = str(args.b2s_overlays)
+        res = manage_b2s_overlays(layout.dest, b2s_act, only=args.only or (), dry_run=dry_run)
+        prefix = "[DRY-RUN] " if dry_run else ""
+        print(f"{prefix}B2S ScoreView overlays ({b2s_act}) in {layout.dest}:")
+        for line in res["details"]:
+            print("  " + line)
+        cnt = res["counts"]
+        print(
+            f"\nSummary: applied={cnt['applied']} removed={cnt['removed']} "
+            f"already_present={cnt['already_present']} skipped={cnt['skipped']} errors={cnt['errors']}"
+        )
+        if dry_run:
+            print("Dry-run only. Pass --execute to apply.")
+        return 1 if cnt["errors"] else 0
+
     if getattr(args, "list_retired", False):
         layout = layout_for(args)
         staging_root = (
@@ -13601,6 +14497,199 @@ def run_self_test() -> int:
         assert execute_transfer(cleanup_trs[0], dry_run=False) == "removed"
         assert not afm_pup.exists()
         assert (real_pup_dest / "screens.pup").is_file()
+
+        # Verify large >256KB <DMDImage> detection in directb2s_dmd_info()
+        tbase = fd_root.parent
+        big_b2s = tbase / "big_dmd.directb2s"
+        big_b2s.write_bytes(
+            b'<B2SBackglassData><Images><DMDImage Value="' + (b"A" * 320000) + b'" /></Images></B2SBackglassData>'
+        )
+        assert directb2s_dmd_info(big_b2s) == (True, False), directb2s_dmd_info(big_b2s)
+
+        # Verify inspect_pup_screens() detects active children on Screen 5 even when Screen 5 itself is 'off'
+        child_pup = tbase / "pup_child_s5"
+        child_pup.mkdir()
+        (child_pup / "screens.pup").write_text(
+            "ScreenNum,ScreenDes,PlayList,PlayFile,Loopit,Active,Priority,CustomPos\n"
+            "2,Backglass,BG,bg.png,,ForceBack,,\n"
+            "5,Menu,,,0,off,,\n"
+            "12,FullDMD,FullDMD,FullDMD_Default.mp4,,ForceBack,,\"5,0,0,100,100\"\n",
+            encoding="utf-8",
+        )
+        c_info = inspect_pup_screens(child_pup)
+        assert c_info.has_active_scoreview and c_info.scoreview_screen_num == 5, c_info
+
+        # Verify load_pinup_topper_on_scoreview(): 3-screen virtual topper vs 4-screen dedicated topper
+        ini_3scr = tbase / "PinUpPlayer_3scr.ini"
+        ini_3scr.write_text(
+            "[INFO]\nScreenXPos=6636\nScreenYPos=50\nScreenWidth=1460\nScreenHeight=365\n"
+            "[INFO5]\nScreenXPos=6400\nScreenYPos=0\nScreenWidth=1920\nScreenHeight=1080\n",
+            encoding="utf-8",
+        )
+        assert load_pinup_topper_on_scoreview(ini_path=ini_3scr) == "5,12.29,4.63,76.04,33.8"
+        ini_4scr = tbase / "PinUpPlayer_4scr.ini"
+        ini_4scr.write_text(
+            "[INFO]\nScreenXPos=8320\nScreenYPos=0\nScreenWidth=1920\nScreenHeight=540\n"
+            "[INFO5]\nScreenXPos=6400\nScreenYPos=0\nScreenWidth=1920\nScreenHeight=1080\n",
+            encoding="utf-8",
+        )
+        assert load_pinup_topper_on_scoreview(ini_path=ini_4scr) is None
+
+        # Verify virtual Topper remap (btmn_106 style) + Backglass-only PuP-Pack FullDMD video injection (TAF_L7 style)
+        p2_root = tbase / "pup_patch_cab"
+        p2_tables = p2_root / "Visual Pinball" / "Tables"
+        p2_vpm = p2_root / "Visual Pinball" / "VPinMAME"
+        p2_roms = p2_vpm / "roms"
+        p2_pup = p2_root / "PinUPSystem" / "PUPVideos"
+        p2_media = p2_root / "PinUPSystem" / "POPMedia" / "Visual Pinball X"
+        p2_dest = p2_root / "Dest"
+        for d in (p2_tables, p2_roms, p2_pup / "btmn_106", p2_pup / "taf_l7", p2_media / "Menu"):
+            d.mkdir(parents=True)
+        (p2_root / "PinUPSystem" / "PinUpPlayer.ini").write_text(ini_3scr.read_text(encoding="utf-8"), encoding="utf-8")
+        (p2_tables / "Batman.vpx").write_bytes(
+            build_compound_file({"GameStg": {"GameData": b'Const cGameName = "btmn_106"'}})
+        )
+        (p2_tables / "TAF.vpx").write_bytes(
+            build_compound_file({"GameStg": {"GameData": b'Const cGameName = "taf_l7"'}})
+        )
+        (p2_roms / "btmn_106.zip").write_bytes(b"zip")
+        (p2_roms / "taf_l7.zip").write_bytes(b"zip")
+        (p2_pup / "btmn_106" / "screens.pup").write_text(
+            "ScreenNum,ScreenDes,PlayList,PlayFile,Loopit,Active,Priority\n"
+            "0,Topper,topper,Idle.m4v,0,show,\n"
+            "2,Backglass,Idle,,0,show,\n",
+            encoding="utf-8",
+        )
+        (p2_pup / "taf_l7" / "screens.pup").write_text(
+            "ScreenNum,ScreenDes,PlayList,PlayFile,Loopit,Active,Priority,CustomPos\n"
+            "2,Backglass,Backglass,mansion.mp4,0,show,,\"2,19.5,0,62,77\"\n"
+            "5,backglass dmd,dmd,spider.mp4,0,ForceBack,,\"2,21,72.5,60,30\"\n"
+            "19,PuP 19,,,0,off,,\n",
+            encoding="utf-8",
+        )
+        (p2_pup / "taf_l7" / "playlists.pup").write_text(
+            "ScreenNum,Folder,Des,AlphaSort,RestSeconds,Volume,Priority\n0,Backglass,,0,30,100,0\n",
+            encoding="utf-8",
+        )
+        (p2_pup / "taf_l7" / "triggers.pup").write_text(
+            "ID,Active,Descript,Trigger,ScreenNum,PlayList,PlayFile,Volume,Priority,Length,Counter,RestSeconds,Loop,Defaults\n"
+            "1,1,Startup,D0,2,Backglass,mansion.mp4,,,,,,,0\n",
+            encoding="utf-8",
+        )
+        (p2_media / "Menu" / "TAF.mp4").write_bytes(b"taf-menu-video")
+        p2_args = build_parser().parse_args(
+            [
+                "--no-config",
+                "--fulldmd-mode", "pup-video",
+                "--migrate-dmd-positions",
+                "--dmd-origin", "6400,0",
+                "--source-vpx", str(p2_root / "Visual Pinball"),
+                "--source-tables", str(p2_tables),
+                "--source-vpinmame", str(p2_vpm),
+                "--source-roms", str(p2_roms),
+                "--source-popper-media", str(p2_media),
+                "--source-pupvideos", str(p2_pup),
+                "--dest-tables", str(p2_dest),
+            ]
+        )
+        p2_cab = Cabinet.open(p2_args)
+        assert p2_cab.pinup_topper_custompos == "5,12.29,4.63,76.04,33.8", p2_cab.pinup_topper_custompos
+        p_btmn = analyze_table(p2_tables / "Batman.vpx", p2_cab, {})
+        p_taf = analyze_table(p2_tables / "TAF.vpx", p2_cab, {})
+        apply_share_policy([p_btmn, p_taf], move=False, hardlink=False)
+        for tplan in (p_btmn, p_taf):
+            for tr in tplan.transfers:
+                execute_transfer(tr, dry_run=False)
+        btmn_scr = (p2_dest / "Batman" / "pupvideos" / "btmn_106" / "screens.pup").read_text(encoding="utf-8")
+        assert "5,12.29,4.63,76.04,33.8" in btmn_scr, btmn_scr
+        assert (p2_dest / "Batman" / "pupvideos" / "btmn_106" / "displays.pup").is_file()
+        assert read_ini_values(p2_dest / "Batman" / "Batman.ini").get("scoreview", {}).get("priority.pup") == "40"
+        # Source 10.8 screens.pup was never modified
+        assert "5,12.29" not in (p2_pup / "btmn_106" / "screens.pup").read_text(encoding="utf-8")
+
+        taf_scr = (p2_dest / "TAF" / "pupvideos" / "taf_l7" / "screens.pup").read_text(encoding="utf-8")
+        assert "19,FullDMD,FullDMD_VPX109,bg.mp4,1,ForceBack,," in taf_scr and "5,0,0,100,100" in taf_scr, taf_scr
+        assert "2,21,72.5,60,30" in taf_scr  # existing Screen 5 on Backglass preserved
+        assert (p2_dest / "TAF" / "pupvideos" / "taf_l7" / "FullDMD_VPX109" / "bg.mp4").read_bytes() == b"taf-menu-video"
+        assert (p2_dest / "TAF" / "pupvideos" / "taf_l7" / "displays.pup").is_file()
+        assert read_ini_values(p2_dest / "TAF" / "TAF.ini").get("scoreview", {}).get("priority.pup") == "40"
+        # Rescan after execution detects both tables as already migrated (idempotent!)
+        p_btmn_re = analyze_table(p2_tables / "Batman.vpx", p2_cab, {})
+        p_taf_re = analyze_table(p2_tables / "TAF.vpx", p2_cab, {})
+        already_m, partial_m = detect_existing_migrations([p_btmn_re, p_taf_re])
+        assert already_m == {"Batman", "TAF"} and not partial_m, (already_m, partial_m)
+
+        # Verify Type B 3-screen B2S auto-embeds <Displays><DMD Target="ScoreView"/></Displays> scaled to DMDImage
+        b2s_png_hdr = (
+            b"\x89PNG\r\n\x1a\n"
+            + struct.pack(">I", 13)
+            + b"IHDR"
+            + struct.pack(">IIBBBBB", 1929, 1028, 8, 2, 0, 0, 0)
+            + b"\x00\x00\x00\x00"
+        )
+        b2s_b64 = base64.b64encode(b2s_png_hdr).decode("ascii")
+        t24_vpx = p2_tables / "24Test.vpx"
+        t24_vpx.write_bytes(build_compound_file({"GameStg": {"GameData": b'Const cGameName = "twenty4_150"'}}))
+        (p2_roms / "twenty4_150.zip").write_bytes(b"zip")
+        t24_b2s_src = p2_tables / "24Test.directb2s"
+        t24_b2s_src.write_text(
+            f'<DirectB2SData>\r\n  <Images>\r\n    <DMDImage Value="{b2s_b64}" />\r\n  </Images>\r\n</DirectB2SData>',
+            encoding="utf-8",
+        )
+        (p2_media / "Menu" / "24Test.mp4").write_bytes(b"popper-hiscore-video")
+        (p2_vpm / "DmdDevice.ini").write_text(
+            "[virtualdmd]\nleft = 6472\ntop = 588\nwidth = 1776\nheight = 444\n"
+            "[twenty4_150]\nvirtualdmd left = 6522\nvirtualdmd top = 339\nvirtualdmd width = 1692\nvirtualdmd height = 423\n",
+            encoding="utf-8",
+        )
+        p2_cab2 = Cabinet.open(p2_args)
+        p2_cab2.display_monitors = []
+        p2_cab2.default_dmd_monitor = None
+        p_t24 = analyze_table(t24_vpx, p2_cab2, {})
+        # Must NOT hardlink patched .directb2s, must NOT generate Popper Menu FullDMD PuP-Pack
+        apply_share_policy([p_t24], move=False, hardlink=True)
+        b2s_copy_tr = next(tr for tr in p_t24.transfers if tr.kind == "directb2s_mutable")
+        assert b2s_copy_tr.action == "COPY", b2s_copy_tr.action
+        assert not any(tr.kind == "pup_fulldmd" for tr in p_t24.transfers)
+        for tr in p_t24.transfers:
+            execute_transfer(tr, dry_run=False)
+        t24_dest_b2s = p2_dest / "24Test" / "24Test.directb2s"
+        t24_b2s_txt = t24_dest_b2s.read_text(encoding="utf-8")
+        assert '<DMD Target="ScoreView" X="123" Y="323" W="1700" H="403" Style="Neon Plasma" Dots="128,32"/>' in t24_b2s_txt, t24_b2s_txt
+        assert "<Displays>" not in t24_b2s_src.read_text(encoding="utf-8")  # 10.8 source untouched!
+        t24_ini_sv = read_ini_values(p2_dest / "24Test" / "24Test.ini").get("scoreview", {})
+        assert t24_ini_sv.get("priority.b2s") == "40" and "scoreviewwidth" not in t24_ini_sv, t24_ini_sv
+        # Rescan is idempotent -> Already Migrated!
+        p_t24_re = analyze_table(t24_vpx, p2_cab2, {})
+        already_24, partial_24 = detect_existing_migrations([p_t24_re])
+        assert already_24 == {"24Test"} and not partial_24, (already_24, partial_24)
+
+        # Verify *.b2s-overlay.json sidecar + reapply on new .directb2s + clean removal
+        t24_sidecar = p2_dest / "24Test" / f"24Test{B2S_OVERLAY_SIDECAR_SUFFIX}"
+        assert t24_sidecar.is_file(), t24_sidecar
+        new_png_hdr = (
+            b"\x89PNG\r\n\x1a\n"
+            + struct.pack(">I", 13)
+            + b"IHDR"
+            + struct.pack(">IIBBBBB", 1920, 1080, 8, 2, 0, 0, 0)
+            + b"\x00\x00\x00\x00"
+        )
+        new_b2s_orig = (
+            f'<DirectB2SData>\r\n  <Images>\r\n    <DMDImage Value="{base64.b64encode(new_png_hdr).decode("ascii")}" />\r\n  </Images>\r\n</DirectB2SData>'
+        )
+        t24_dest_b2s.write_text(new_b2s_orig, encoding="utf-8")
+        re_res = manage_b2s_overlays(p2_dest, "reapply", dry_run=False)
+        assert re_res["counts"]["applied"] == 1, re_res
+        re_txt = t24_dest_b2s.read_text(encoding="utf-8")
+        assert '<DMD Target="ScoreView" X="122" Y="339" W="1692" H="423" Style="Neon Plasma" Dots="128,32"/>' in re_txt, re_txt
+        # Re-applying again skips because overlay is already present
+        re_res2 = manage_b2s_overlays(p2_dest, "reapply", dry_run=False)
+        assert re_res2["counts"]["already_present"] == 1, re_res2
+        # Cleanly removes the exact migrator overlay and restores original bytes + removes sidecar
+        rm_res = manage_b2s_overlays(p2_dest, "remove", dry_run=False)
+        assert rm_res["counts"]["removed"] == 1, rm_res
+        assert t24_dest_b2s.read_bytes() == new_b2s_orig.encode("utf-8"), repr(t24_dest_b2s.read_bytes())
+        assert not t24_sidecar.exists()
     print("self-test passed")
     return 0
 
