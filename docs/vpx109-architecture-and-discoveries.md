@@ -138,7 +138,8 @@ Real PuP-Packs have several non-obvious cabinet variations that we handle automa
   ```text
   models → cfb → script_parser
        ↘ displays → diagnostics → discovery
-       ↘ popper / pup → planner → executor → reporting → manage109 → cli
+       ↘ popper / pup → scoreview (shared by both Migrate & Manage 10.9)
+                      → planner → executor → reporting → manage109 → cli
   ui/ (helpers, state, server + static/{index.html, login.html, app.css, app.js})
   tests/ (test_core.py, test_ui.py, test_suite.py)
   ```

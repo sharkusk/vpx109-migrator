@@ -34,7 +34,6 @@ from .displays import (
     DmdDeviceOverride,
     INI_DELETE_KEY,
     ScoreViewMigrationPlan,
-    _directb2s_tail_has_overlay,
     build_scoreview_override,
     detect_windows_monitors,
     directb2s_dmd_image_size,
@@ -51,11 +50,22 @@ from .displays import (
     load_vpx109_display_origins,
     merge_ini_section,
     parse_dmd_origin,
-    render_b2s_dmd_overlay_xml,
-    render_b2s_overlay_sidecar_json,
-    render_nix_layout,
     resolve_cabinet_monitors,
     resolve_default_dmd_cutout,
+)
+from .scoreview import (
+    B2S_SCOREVIEW_INI_SETTINGS,
+    PUP_SCOREVIEW_INI_SETTINGS,
+    build_b2s_overlay_transfers,
+    build_fulldmd_cleanup_transfers,
+    build_fulldmd_pup_transfers,
+    build_nix_layout_transfers,
+    build_real_pup_scoreview_transfers,
+    ini_needs_b2s_scoreview_fix,
+    ini_needs_pup_scoreview_fix,
+    is_fullframe_b2s_dmd_image,
+    is_native_pupdmd_script,
+    resolve_cutout_with_override,
 )
 from .models import (
     AUDIO_EXT,
@@ -1005,9 +1015,7 @@ def _table_file_transfers(
     # B2S owns the ScoreView window for:
     # - Type A: self-contained 3-screen B2S (embedded <Score Parent="DMD"> or <DMD Target="ScoreView">)
     # - Type B: full-frame 3-screen B2S (<DMDImage> >= 400x200 with aspect <= 3.0, e.g. 24 / Big Bang Bar),
-    #   when active (not parked behind a PuP-Pack) and not hidden via <HideB2SDMD>1</HideB2SDMD>; we inject
-    #   a native VPX 10.9 <Displays><DMD Target="ScoreView" .../></Displays> overlay into the migrated
-    #   .directb2s copy (scaled to <DMDImage> pixel dimensions) so both B2S art/lights and PinMAME DMD render.
+    #   when active (not parked behind a PuP-Pack) and not hidden via <HideB2SDMD>1</HideB2SDMD>.
     # - Disabled virtualdmd alongside a 3-screen B2S (e.g. Centaur).
     b2s_type_b_fullframe = bool(
         (not use_pup_scoreview)
@@ -1016,10 +1024,7 @@ def _table_file_transfers(
         and b2s_tr is not None
         and not (b2s_is_parked and plan.pup_dir is not None)
         and not (matched_dmd_ov is not None and matched_dmd_ov.enabled is False)
-        and b2s_dmd_img_size is not None
-        and b2s_dmd_img_size[0] >= 400
-        and b2s_dmd_img_size[1] >= 200
-        and (b2s_dmd_img_size[0] / b2s_dmd_img_size[1]) <= 3.0
+        and is_fullframe_b2s_dmd_image(b2s_dmd_img_size)
     )
     use_b2s_scoreview = (not use_pup_scoreview) and b2s_has_3rd_dmd and (
         b2s_self_contained_dmd
@@ -1027,88 +1032,33 @@ def _table_file_transfers(
         or (matched_dmd_ov is not None and matched_dmd_ov.enabled is False)
     )
 
+    cw, ch, cut_x, cut_y, cut_w, cut_h = resolve_cutout_with_override(
+        cabinet.default_dmd_cutout, matched_sv_plan
+    )
+    cutout_rect = (cut_x, cut_y, cut_w, cut_h)
+    is_pupdmd_table = is_native_pupdmd_script(script_text, info.uses_vpinmame)
+    dmd_is_disabled = bool(matched_dmd_ov and matched_dmd_ov.enabled is False)
+
     if b2s_type_b_fullframe and b2s_tr is not None and b2s_dmd_img_size is not None:
-        cw, ch, def_dx, def_dy, def_dw, def_dh = cabinet.default_dmd_cutout
-        cut_x, cut_y, cut_w, cut_h = def_dx, def_dy, def_dw, def_dh
-        if matched_sv_plan is not None and matched_sv_plan.status == "migrated" and matched_sv_plan.settings:
-            svs = matched_sv_plan.settings
-            if "ScoreViewWndX" in svs and "ScoreViewWndY" in svs and "ScoreViewDisplay" not in svs:
-                cut_x = int(svs["ScoreViewWndX"])
-                cut_y = int(svs["ScoreViewWndY"])
-            if "ScoreViewWidth" in svs:
-                cut_w = int(svs["ScoreViewWidth"])
-            if "ScoreViewHeight" in svs:
-                cut_h = int(svs["ScoreViewHeight"])
-        overlay_xml, (bx, by, bw, bh), dots = render_b2s_dmd_overlay_xml(
-            (cw, ch), (cut_x, cut_y, cut_w, cut_h), b2s_dmd_img_size
-        )
         # Never hardlink a .directb2s that we patch in the 10.9 destination
         b2s_tr.kind = "directb2s_mutable"
         dest_b2s = b2s_tr.dest
         sidecar_dest = dest / f"{plan.stem}{B2S_OVERLAY_SIDECAR_SUFFIX}"
-        sidecar_bytes = render_b2s_overlay_sidecar_json(
-            (cw, ch), (cut_x, cut_y, cut_w, cut_h), b2s_dmd_img_size, dots, overlay_xml
+        ov_trs, (bx, by, bw, bh), _dots = build_b2s_overlay_transfers(
+            dest_b2s,
+            sidecar_dest,
+            (cw, ch),
+            cutout_rect,
+            b2s_dmd_img_size,
+            force_update=bool(cabinet.force_dmd_ini),
         )
-        already_patched = _directb2s_tail_has_overlay(
-            dest_b2s, expected_snippet=overlay_xml if cabinet.force_dmd_ini else None
-        )
-        plan.transfers.append(
-            Transfer(
-                "CREATE" if already_patched else "UPDATE",
-                None,
-                dest_b2s,
-                "directb2s_overlay",
-                f"embed ScoreView DMD overlay ({bx},{by} {bw}x{bh} {dots}) in migrated .directb2s",
-                payload=overlay_xml,
-            )
-        )
-        if not already_patched or sidecar_dest.is_file():
-            sidecar_same = False
-            if sidecar_dest.is_file():
-                try:
-                    sidecar_same = sidecar_dest.read_bytes() == sidecar_bytes
-                except OSError:
-                    sidecar_same = False
-            plan.transfers.append(
-                Transfer(
-                    "CREATE" if (sidecar_same or not sidecar_dest.is_file()) else "UPDATE",
-                    None,
-                    sidecar_dest,
-                    "b2s_overlay_meta",
-                    "reversible/re-applicable B2S overlay record",
-                    payload=sidecar_bytes,
-                )
-            )
-        b2s_sv_settings = {
-            "Priority.B2S": "40",
-            "Priority.PUP": INI_DELETE_KEY,
-            "ScoreViewDisplay": INI_DELETE_KEY,
-            "ScoreViewWndX": INI_DELETE_KEY,
-            "ScoreViewWndY": INI_DELETE_KEY,
-            "ScoreViewWidth": INI_DELETE_KEY,
-            "ScoreViewHeight": INI_DELETE_KEY,
-            "ScoreViewFullScreen": INI_DELETE_KEY,
-            "ScoreViewOutput": INI_DELETE_KEY,
-        }
-        existing_ini_path = dest / f"{plan.stem}.ini"
-        needs_ini_fix = False
-        if existing_ini_path.is_file():
-            try:
-                cur_sv = read_ini_values(existing_ini_path).get("scoreview", {})
-                needs_ini_fix = (
-                    cur_sv.get("priority.b2s", "") != "40"
-                    or bool(cur_sv.get("priority.pup", ""))
-                    or bool(cur_sv.get("scoreviewwidth", ""))
-                    or bool(cur_sv.get("scoreviewwndx", ""))
-                )
-            except OSError:
-                needs_ini_fix = True
+        plan.transfers.extend(ov_trs)
         _apply_scoreview_ini(
-            b2s_sv_settings,
+            B2S_SCOREVIEW_INI_SETTINGS,
             f"Priority.B2S=40 (3-screen B2S with DMD overlay {bx},{by} {bw}x{bh})",
             "Prioritize 3-screen B2S on ScoreView (DMD overlay embedded in .directb2s)",
             "3-screen B2S",
-            force_update=bool(cabinet.force_dmd_ini) or needs_ini_fix,
+            force_update=bool(cabinet.force_dmd_ini) or ini_needs_b2s_scoreview_fix(dest / f"{plan.stem}.ini"),
         )
         dmd_ini_handled = True
         plan.warnings.append(
@@ -1118,38 +1068,12 @@ def _table_file_transfers(
         )
 
     def _apply_pup_scoreview_ini(desc: str, header_comment: str, origin_label: str) -> None:
-        pup_sv_settings = {
-            "Priority.PUP": "40",
-            "Priority.B2S": INI_DELETE_KEY,
-            "ScoreViewDisplay": INI_DELETE_KEY,
-            "ScoreViewWndX": INI_DELETE_KEY,
-            "ScoreViewWndY": INI_DELETE_KEY,
-            "ScoreViewWidth": INI_DELETE_KEY,
-            "ScoreViewHeight": INI_DELETE_KEY,
-            "ScoreViewFullScreen": INI_DELETE_KEY,
-            "ScoreViewOutput": INI_DELETE_KEY,
-        }
-        existing_ini_path = dest / f"{plan.stem}.ini"
-        needs_fix = False
-        if existing_ini_path.is_file():
-            try:
-                cur_sv = read_ini_values(existing_ini_path).get("scoreview", {})
-                needs_fix = (
-                    cur_sv.get("priority.pup", "") != "40"
-                    or bool(cur_sv.get("priority.b2s", ""))
-                    or bool(cur_sv.get("scoreviewwidth", ""))
-                    or bool(cur_sv.get("scoreviewheight", ""))
-                    or bool(cur_sv.get("scoreviewwndx", ""))
-                    or bool(cur_sv.get("scoreviewwndy", ""))
-                )
-            except OSError:
-                needs_fix = True
         _apply_scoreview_ini(
-            pup_sv_settings,
+            PUP_SCOREVIEW_INI_SETTINGS,
             desc,
             header_comment,
             origin_label,
-            force_update=bool(cabinet.force_dmd_ini) or needs_fix,
+            force_update=bool(cabinet.force_dmd_ini) or ini_needs_pup_scoreview_fix(dest / f"{plan.stem}.ini"),
         )
 
     if use_pup_scoreview and plan.pup_dir is not None and pup_screens is not None:
@@ -1159,148 +1083,37 @@ def _table_file_transfers(
             "Prioritize PuP-Pack videos on ScoreView",
             "PuP-Pack",
         )
-        displays_note = ""
-        displays_dest = dest / "pupvideos" / plan.pup_dir.name / "displays.pup"
-        is_pupdmd_table = (not info.uses_vpinmame) and bool(
-            re.search(r"\b(?:LabelNew|LabelSet|PuPDMD|PuPDMDDriverType)\b", script_text, re.I)
-        )
-        if is_pupdmd_table:
-            if not pup_screens.has_displays_pup and displays_dest.is_file():
-                try:
-                    existing_disp = json.loads(read_text(displays_dest))
-                    disp_list = existing_disp.get("Displays") if isinstance(existing_disp, dict) else None
-                    is_gen_single = (
-                        isinstance(disp_list, list)
-                        and len(disp_list) == 1
-                        and isinstance(disp_list[0], dict)
-                        and disp_list[0].get("Target") == "ScoreView"
-                    )
-                except (OSError, ValueError):
-                    is_gen_single = False
-                if is_gen_single:
-                    plan.transfers.append(
-                        Transfer(
-                            "REMOVE",
-                            None,
-                            displays_dest,
-                            "pup_displays_cleanup",
-                            "remove generated displays.pup (table renders native PuPDMD)",
-                        )
-                    )
-                    displays_note = f" and scheduled removal of generated pupvideos/{plan.pup_dir.name}/displays.pup (native PuPDMD)"
-            if not displays_note:
-                displays_note = " (skipped displays.pup DMD overlay: table renders native PuPDMD)"
-        elif not pup_screens.has_displays_pup and not (matched_dmd_ov and matched_dmd_ov.enabled is False):
-            _cw, _ch, def_dx, def_dy, def_dw, def_dh = cabinet.default_dmd_cutout
-            cut_x, cut_y, cut_w, cut_h = def_dx, def_dy, def_dw, def_dh
-            if matched_sv_plan is not None and matched_sv_plan.status == "migrated" and matched_sv_plan.settings:
-                svs = matched_sv_plan.settings
-                if "ScoreViewWndX" in svs and "ScoreViewWndY" in svs and "ScoreViewDisplay" not in svs:
-                    cut_x = int(svs["ScoreViewWndX"])
-                    cut_y = int(svs["ScoreViewWndY"])
-                if "ScoreViewWidth" in svs:
-                    cut_w = int(svs["ScoreViewWidth"])
-                if "ScoreViewHeight" in svs:
-                    cut_h = int(svs["ScoreViewHeight"])
-            displays_payload = render_pup_displays_json((cut_x, cut_y, cut_w, cut_h)).encode("utf-8")
-            plan.transfers.append(
-                Transfer(
-                    "CREATE",
-                    None,
-                    displays_dest,
-                    "pup_displays",
-                    f"ScoreView DMD overlay ({cut_x},{cut_y} {cut_w}x{cut_h})",
-                    payload=displays_payload,
-                )
-            )
-            displays_note = (
-                f" and created pupvideos/{plan.pup_dir.name}/displays.pup "
-                f"(DMD overlay {cut_x},{cut_y} {cut_w}x{cut_h})"
-            )
-        topper_note = ""
-        want_topper_sv = bool(
-            pup_screens.has_active_topper
-            and pup_screens.scoreview_screen_num != 5
-            and cabinet.pinup_topper_custompos
-            and not pup_screens.custompos_issue
-        )
         sv_bg_video: Path | None = None
-        if (
-            pup_screens.scoreview_is_popup_only
-            and not is_pupdmd_table
-            and effective_fulldmd == "pup-video"
-            and not pup_screens.custompos_issue
-        ):
+        if pup_screens.scoreview_is_popup_only and not is_pupdmd_table and effective_fulldmd == "pup-video":
             _st_sv, sv_bg_video, _ex_sv = _find_dmd_bg_media()
-        if want_topper_sv or sv_bg_video is not None:
-            vid_name_sv = f"bg{sv_bg_video.suffix.casefold()}" if sv_bg_video is not None else None
-            patched_sv, bg_sn_sv = patch_pup_pack_for_scoreview(
-                plan.pup_dir,
-                topper_custompos=cabinet.pinup_topper_custompos if want_topper_sv else None,
-                bg_video_filename=vid_name_sv,
-                cutout=(0, 0, 0, 0),
-                include_displays_pup=False,
-            )
-            pup_dest_dir = dest / "pupvideos" / plan.pup_dir.name
-            did_sv_bg = bg_sn_sv is not None and sv_bg_video is not None and vid_name_sv is not None
-            if did_sv_bg and sv_bg_video is not None and vid_name_sv is not None:
-                vid_dest_sv = pup_dest_dir / "FullDMD_VPX109" / vid_name_sv
-                if cabinet.force_dmd_ini and vid_dest_sv.is_file() and _media_needs_update(sv_bg_video, vid_dest_sv):
-                    _add(plan, "UPDATE", sv_bg_video, vid_dest_sv, "pup_fulldmd", "update FullDMD video background")
-                else:
-                    _add(plan, "COPY", sv_bg_video, vid_dest_sv, "pup_fulldmd", "FullDMD video background")
-            for fname, fbytes in patched_sv.items():
-                fdest = pup_dest_dir / fname
-                already_same = False
-                if fdest.is_file():
-                    try:
-                        already_same = fdest.read_bytes() == fbytes
-                    except OSError:
-                        already_same = False
-                plan.transfers.append(
-                    Transfer(
-                        "CREATE" if already_same else "UPDATE",
-                        None,
-                        fdest,
-                        "pup_fulldmd_cfg",
-                        f"patch {fname} for VPX 10.9 ScoreView",
-                        payload=fbytes,
-                    )
-                )
-            sv_bits: list[str] = []
-            if want_topper_sv and cabinet.pinup_topper_custompos and patched_sv:
-                sv_bits.append(f"remapped Screen 0 Topper onto ScoreView ({cabinet.pinup_topper_custompos})")
-            if did_sv_bg and sv_bg_video is not None:
-                sv_bits.append(f"added FullDMD video {sv_bg_video.name} on Screen {bg_sn_sv}")
-            if sv_bits:
-                topper_note = "; " + " & ".join(sv_bits)
+        pup_trs, displays_note, topper_note, _did = build_real_pup_scoreview_transfers(
+            plan.pup_dir,
+            dest / "pupvideos" / plan.pup_dir.name,
+            pup_screens,
+            is_native_pupdmd=is_pupdmd_table,
+            cutout=cutout_rect,
+            topper_custompos=cabinet.pinup_topper_custompos,
+            bg_video=sv_bg_video,
+            allow_bg_inject=(effective_fulldmd == "pup-video"),
+            dmd_disabled=dmd_is_disabled,
+            force_update=bool(cabinet.force_dmd_ini),
+        )
+        plan.transfers.extend(pup_trs)
         plan.warnings.append(
             f"detected PuP-Pack ScoreView (Screen {pup_screens.scoreview_screen_num}): "
             f"set Priority.PUP=40 in {plan.stem}.ini [ScoreView]{displays_note}{topper_note}"
         )
 
-    # Clean up generated FullDMD video PuP-Pack folders when switching back to 'none'/'nix' or when B2S owns ScoreView
+    # Clean up generated FullDMD video PuP-Pack folders (and .nix when switching to Off)
     if (effective_fulldmd in {"none", "nix"} and cabinet.force_dmd_ini) or use_b2s_scoreview:
-        dest_pup_root = dest / "pupvideos"
-        if dest_pup_root.is_dir():
-            try:
-                pup_children = sorted(
-                    (Path(e.path) for e in os.scandir(dest_pup_root) if e.is_dir(follow_symlinks=False)),
-                    key=lambda p: p.name.casefold(),
-                )
-            except OSError:
-                pup_children = []
-            for child in pup_children:
-                if (child / FULLDMD_PUP_MARKER).is_file():
-                    plan.transfers.append(
-                        Transfer(
-                            "REMOVE",
-                            None,
-                            child,
-                            "pup_fulldmd_cleanup",
-                            "remove generated FullDMD video PuP-Pack",
-                        )
-                    )
+        plan.transfers.extend(
+            build_fulldmd_cleanup_transfers(
+                dest,
+                plan.stem,
+                remove_pup=True,
+                remove_nix=(effective_fulldmd == "none" and bool(cabinet.force_dmd_ini)) or b2s_type_b_fullframe,
+            )
+        )
 
     # Plan optional animated video FullDMD PuP-Pack (single-config animated background + displays.pup DMD overlay)
     pup_video_planned = False
@@ -1310,7 +1123,7 @@ def _table_file_transfers(
         and plan.pup_dir is None
         and not use_b2s_scoreview
         and not use_pup_scoreview
-        and not (matched_dmd_ov and matched_dmd_ov.enabled is False)
+        and not dmd_is_disabled
     ):
         _static_img, video_bg, _existing_bg = _find_dmd_bg_media()
         pup_gen_dir = dest / "pupvideos" / plan.rom
@@ -1320,45 +1133,14 @@ def _table_file_transfers(
             and _dir_has_real_files(pup_gen_dir)
         )
         if video_bg is not None and not has_real_user_pup:
-            _cw, _ch, def_dx, def_dy, def_dw, def_dh = cabinet.default_dmd_cutout
-            cut_x, cut_y, cut_w, cut_h = def_dx, def_dy, def_dw, def_dh
-            if matched_sv_plan is not None and matched_sv_plan.status == "migrated" and matched_sv_plan.settings:
-                svs = matched_sv_plan.settings
-                if "ScoreViewWndX" in svs and "ScoreViewWndY" in svs and "ScoreViewDisplay" not in svs:
-                    cut_x = int(svs["ScoreViewWndX"])
-                    cut_y = int(svs["ScoreViewWndY"])
-                if "ScoreViewWidth" in svs:
-                    cut_w = int(svs["ScoreViewWidth"])
-                if "ScoreViewHeight" in svs:
-                    cut_h = int(svs["ScoreViewHeight"])
-            vid_name = f"bg{video_bg.suffix.casefold()}"
-            vid_dest = pup_gen_dir / "FullDMD" / vid_name
-            if cabinet.force_dmd_ini and vid_dest.is_file() and _media_needs_update(video_bg, vid_dest):
-                _add(plan, "UPDATE", video_bg, vid_dest, "pup_fulldmd", "update FullDMD video background")
-            else:
-                _add(plan, "COPY", video_bg, vid_dest, "pup_fulldmd", "FullDMD video background")
-            for fname, fbytes in render_fulldmd_pup_files(vid_name, (cut_x, cut_y, cut_w, cut_h)).items():
-                fdest = pup_gen_dir / fname
-                if cabinet.force_dmd_ini and fdest.is_file():
-                    try:
-                        changed = fdest.read_bytes() != fbytes
-                    except OSError:
-                        changed = True
-                    if changed:
-                        plan.transfers.append(
-                            Transfer(
-                                "UPDATE",
-                                None,
-                                fdest,
-                                "pup_fulldmd_cfg",
-                                "update FullDMD video PuP-Pack config",
-                                payload=fbytes,
-                            )
-                        )
-                    else:
-                        _add(plan, "CREATE", None, fdest, "pup_fulldmd_cfg", "FullDMD video PuP-Pack", payload=fbytes)
-                else:
-                    _add(plan, "CREATE", None, fdest, "pup_fulldmd_cfg", "FullDMD video PuP-Pack", payload=fbytes)
+            plan.transfers.extend(
+                build_fulldmd_pup_transfers(
+                    pup_gen_dir,
+                    video_bg,
+                    cutout_rect,
+                    force_update=bool(cabinet.force_dmd_ini),
+                )
+            )
             _apply_pup_scoreview_ini(
                 "Priority.PUP=40 (FullDMD video PuP-Pack)",
                 "Prioritize FullDMD video PuP-Pack on ScoreView",
@@ -1371,213 +1153,71 @@ def _table_file_transfers(
                 f"(Priority.PUP=40; DMD overlay {cut_x},{cut_y} {cut_w}x{cut_h})"
             )
 
-    # Patch existing PuP-Packs that do not yet own ScoreView:
-    # 1. Virtual Topper (Screen 0) mapped inside FullDMD in PinUpPlayer.ini (3-screen cabs like Batman)
-    # 2. Backglass-only PuP-Packs with a Popper Menu FullDMD background video under fulldmd_mode=pup-video
+    # Patch existing backglass-only PuP-Packs (virtual Topper remap and/or FullDMD background video injection)
     if (
         not pup_video_planned
         and plan.pup_dir is not None
         and pup_screens is not None
-        and pup_screens.has_screens_pup
         and not use_pup_scoreview
-        and not pup_screens.custompos_issue
         and not use_b2s_scoreview
-        and not (matched_dmd_ov and matched_dmd_ov.enabled is False)
+        and not dmd_is_disabled
     ):
-        want_topper_remap = bool(pup_screens.has_active_topper and cabinet.pinup_topper_custompos)
         patch_video_bg: Path | None = None
         if effective_fulldmd == "pup-video":
             _st_img, patch_video_bg, _ex_bg = _find_dmd_bg_media()
-        if want_topper_remap or patch_video_bg is not None:
-            _cw, _ch, def_dx, def_dy, def_dw, def_dh = cabinet.default_dmd_cutout
-            cut_x, cut_y, cut_w, cut_h = def_dx, def_dy, def_dw, def_dh
-            if matched_sv_plan is not None and matched_sv_plan.status == "migrated" and matched_sv_plan.settings:
-                svs = matched_sv_plan.settings
-                if "ScoreViewWndX" in svs and "ScoreViewWndY" in svs and "ScoreViewDisplay" not in svs:
-                    cut_x = int(svs["ScoreViewWndX"])
-                    cut_y = int(svs["ScoreViewWndY"])
-                if "ScoreViewWidth" in svs:
-                    cut_w = int(svs["ScoreViewWidth"])
-                if "ScoreViewHeight" in svs:
-                    cut_h = int(svs["ScoreViewHeight"])
-            vid_name_p = f"bg{patch_video_bg.suffix.casefold()}" if patch_video_bg is not None else None
-            patched_files, bg_sn = patch_pup_pack_for_scoreview(
-                plan.pup_dir,
-                topper_custompos=cabinet.pinup_topper_custompos if want_topper_remap else None,
-                bg_video_filename=vid_name_p,
-                cutout=(cut_x, cut_y, cut_w, cut_h),
-                include_displays_pup=not pup_screens.has_displays_pup,
+        bg_trs, _dn, patch_note, did_patch = build_real_pup_scoreview_transfers(
+            plan.pup_dir,
+            dest / "pupvideos" / plan.pup_dir.name,
+            pup_screens,
+            is_native_pupdmd=is_pupdmd_table,
+            cutout=cutout_rect,
+            topper_custompos=cabinet.pinup_topper_custompos,
+            bg_video=patch_video_bg,
+            allow_bg_inject=(effective_fulldmd == "pup-video"),
+            dmd_disabled=dmd_is_disabled,
+            force_update=bool(cabinet.force_dmd_ini),
+        )
+        if did_patch and bg_trs:
+            plan.transfers.extend(bg_trs)
+            _apply_pup_scoreview_ini(
+                "Priority.PUP=40 (PuP-Pack ScoreView)",
+                "Prioritize PuP-Pack on ScoreView",
+                "PuP-Pack",
             )
-            did_bg_inject = bg_sn is not None and patch_video_bg is not None and vid_name_p is not None
-            if patched_files and (want_topper_remap or did_bg_inject):
-                pup_dest_dir = dest / "pupvideos" / plan.pup_dir.name
-                if did_bg_inject and patch_video_bg is not None and vid_name_p is not None:
-                    vid_dest = pup_dest_dir / "FullDMD_VPX109" / vid_name_p
-                    if cabinet.force_dmd_ini and vid_dest.is_file() and _media_needs_update(patch_video_bg, vid_dest):
-                        _add(plan, "UPDATE", patch_video_bg, vid_dest, "pup_fulldmd", "update FullDMD video background")
-                    else:
-                        _add(plan, "COPY", patch_video_bg, vid_dest, "pup_fulldmd", "FullDMD video background")
-                for fname, fbytes in patched_files.items():
-                    fdest = pup_dest_dir / fname
-                    if fname == "displays.pup":
-                        if cabinet.force_dmd_ini and fdest.is_file():
-                            try:
-                                changed = fdest.read_bytes() != fbytes
-                            except OSError:
-                                changed = True
-                            act = "UPDATE" if changed else "CREATE"
-                        else:
-                            act = "CREATE"
-                        plan.transfers.append(
-                            Transfer(
-                                act,
-                                None,
-                                fdest,
-                                "pup_displays",
-                                f"ScoreView DMD overlay ({cut_x},{cut_y} {cut_w}x{cut_h})",
-                                payload=fbytes,
-                            )
-                        )
-                    else:
-                        already_same = False
-                        if fdest.is_file():
-                            try:
-                                already_same = fdest.read_bytes() == fbytes
-                            except OSError:
-                                already_same = False
-                        act = "CREATE" if already_same else "UPDATE"
-                        plan.transfers.append(
-                            Transfer(
-                                act,
-                                None,
-                                fdest,
-                                "pup_fulldmd_cfg",
-                                f"patch {fname} for VPX 10.9 ScoreView",
-                                payload=fbytes,
-                            )
-                        )
-                _apply_pup_scoreview_ini(
-                    "Priority.PUP=40 (PuP-Pack ScoreView)",
-                    "Prioritize PuP-Pack on ScoreView",
-                    "PuP-Pack",
-                )
-                pup_video_planned = True
-                dmd_ini_handled = True
-                notes_bits: list[str] = []
-                if want_topper_remap and cabinet.pinup_topper_custompos:
-                    notes_bits.append(f"remapped Screen 0 Topper onto ScoreView ({cabinet.pinup_topper_custompos})")
-                if did_bg_inject and patch_video_bg is not None:
-                    notes_bits.append(f"added FullDMD video {patch_video_bg.name} on Screen {bg_sn}")
-                plan.warnings.append(
-                    f"patched migrated pupvideos/{plan.pup_dir.name}: "
-                    + " & ".join(notes_bits)
-                    + f" (Priority.PUP=40; DMD overlay {cut_x},{cut_y} {cut_w}x{cut_h})"
-                )
+            pup_video_planned = True
+            dmd_ini_handled = True
+            plan.warnings.append(
+                f"patched migrated pupvideos/{plan.pup_dir.name}: "
+                f"{patch_note} (Priority.PUP=40; DMD overlay {cut_x},{cut_y} {cut_w}x{cut_h})"
+            )
 
-    # Plan optional static PNG Nixie .nix FullDMD layout (static background image + DMD cutout).
-    # or fallback under pup-video for non-ROM tables, static PNG backgrounds, and Backglass-only PuP-Packs)
+    # Plan optional static PNG Nixie .nix FullDMD layout (static background image + DMD cutout)
     nix_planned = False
     if (
         effective_fulldmd in {"nix", "pup-video"}
         and not pup_video_planned
         and not use_b2s_scoreview
         and not use_pup_scoreview
-        and not (matched_dmd_ov and matched_dmd_ov.enabled is False)
+        and not dmd_is_disabled
     ):
         static_img, video_bg, existing_bg_rel = _find_dmd_bg_media()
-        nix_bg_rel: str | None = existing_bg_rel
-        if static_img is not None:
-            # Reuse existing planned media copy if copy_media already scheduled it; else copy just this image.
-            existing_media_tr = next(
-                (tr for tr in plan.transfers if tr.source is not None and source_key(tr.source) == source_key(static_img)),
-                None,
-            )
-            if existing_media_tr is not None:
-                nix_bg_rel = f"./medias/{existing_media_tr.dest.name}"
-            else:
-                img_dest_name = f"(Nixie) {plan.stem}{static_img.suffix}"
-                _add(plan, "COPY", static_img, dest / "medias" / img_dest_name, "nix_bg", "static FullDMD background for .nix")
-                nix_bg_rel = f"./medias/{img_dest_name}"
-        elif nix_bg_rel is None and video_bg is not None:
-            if cabinet.ffmpeg_path:
-                png_dest = dest / "medias" / f"(Nixie) {plan.stem}.png"
-                plan.transfers.append(
-                    Transfer(
-                        "EXTRACT",
-                        video_bg,
-                        png_dest,
-                        "nix_bg",
-                        f"extract PNG frame from {video_bg.name} via ffmpeg",
-                        payload=cabinet.ffmpeg_path.encode("utf-8"),
-                    )
-                )
-                nix_bg_rel = f"./medias/{png_dest.name}"
-            else:
-                plan.warnings.append(
-                    f"Popper DMD media {video_bg.name} is a video; install ffmpeg (or PinUPSystem\\Recordings\\ffmpeg.exe) to extract a static PNG for {plan.stem}.nix"
-                )
-        if nix_bg_rel is not None:
-            canvas_w, canvas_h, def_dx, def_dy, def_dw, def_dh = cabinet.default_dmd_cutout
-            cut_x, cut_y, cut_w, cut_h = def_dx, def_dy, def_dw, def_dh
-            if matched_sv_plan is not None and matched_sv_plan.status == "migrated" and matched_sv_plan.settings:
-                svs = matched_sv_plan.settings
-                if "ScoreViewWndX" in svs and "ScoreViewWndY" in svs and "ScoreViewDisplay" not in svs:
-                    cut_x = int(svs["ScoreViewWndX"])
-                    cut_y = int(svs["ScoreViewWndY"])
-                if "ScoreViewWidth" in svs:
-                    cut_w = int(svs["ScoreViewWidth"])
-                if "ScoreViewHeight" in svs:
-                    cut_h = int(svs["ScoreViewHeight"])
-            nix_text = render_nix_layout(
-                canvas_w,
-                canvas_h,
-                nix_bg_rel,
-                (cut_x, cut_y, cut_w, cut_h),
-                table_stem=plan.stem,
-            )
-            nix_dest = dest / f"{plan.stem}.nix"
-            nix_payload = nix_text.encode("utf-8")
-            if cabinet.force_dmd_ini and nix_dest.is_file():
-                try:
-                    same_nix = read_text(nix_dest) == nix_text
-                except OSError:
-                    same_nix = False
-                if not same_nix:
-                    plan.transfers.append(
-                        Transfer(
-                            "UPDATE",
-                            None,
-                            nix_dest,
-                            "nix",
-                            f"update FullDMD layout ({cut_x},{cut_y} {cut_w}x{cut_h})",
-                            payload=nix_payload,
-                        )
-                    )
-                else:
-                    plan.transfers.append(
-                        Transfer(
-                            "CREATE",
-                            None,
-                            nix_dest,
-                            "nix",
-                            f"FullDMD layout ({cut_x},{cut_y} {cut_w}x{cut_h})",
-                            payload=nix_payload,
-                        )
-                    )
-            else:
-                plan.transfers.append(
-                    Transfer(
-                        "CREATE",
-                        None,
-                        nix_dest,
-                        "nix",
-                        f"FullDMD layout ({cut_x},{cut_y} {cut_w}x{cut_h})",
-                        payload=nix_payload,
-                    )
-                )
-            nix_planned = True
+        nix_trs, nix_warns, nix_planned = build_nix_layout_transfers(
+            dest,
+            plan.stem,
+            (cw, ch),
+            cutout_rect,
+            static_img=static_img,
+            video_bg=video_bg,
+            existing_bg_rel=existing_bg_rel,
+            planned_transfers=plan.transfers,
+            ffmpeg_path=cabinet.ffmpeg_path,
+            force_update=bool(cabinet.force_dmd_ini),
+        )
+        plan.transfers.extend(nix_trs)
+        plan.warnings.extend(nix_warns)
+        if nix_planned:
             plan.warnings.append(
-                f"generated {plan.stem}.nix FullDMD layout (16:9 static background + 4:1 Popper DMD-only; cutout {cut_x},{cut_y} {cut_w}x{cut_h})"
+                f"generated {plan.stem}.nix FullDMD layout (static background; cutout {cut_x},{cut_y} {cut_w}x{cut_h})"
             )
 
     if not use_pup_scoreview and not b2s_type_b_fullframe and (

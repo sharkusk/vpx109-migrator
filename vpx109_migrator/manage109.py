@@ -41,9 +41,6 @@ from .displays import (
     load_vpx109_display_origins,
     manage_b2s_overlays,
     merge_ini_section,
-    render_b2s_dmd_overlay_xml,
-    render_b2s_overlay_sidecar_json,
-    render_nix_layout,
     resolve_cabinet_monitors,
     resolve_default_dmd_cutout,
 )
@@ -63,37 +60,20 @@ from .pup import (
     _dir_has_real_files,
     inspect_pup_screens,
     normalize_fulldmd_mode,
-    patch_pup_pack_for_scoreview,
-    render_fulldmd_pup_files,
-    render_pup_displays_json,
+)
+from .scoreview import (
+    B2S_SCOREVIEW_INI_SETTINGS,
+    PUP_SCOREVIEW_INI_SETTINGS,
+    build_b2s_overlay_transfers,
+    build_fulldmd_cleanup_transfers,
+    build_fulldmd_pup_transfers,
+    build_nix_layout_transfers,
+    build_real_pup_scoreview_transfers,
+    is_fullframe_b2s_dmd_image,
+    is_migrator_generated_displays_pup,
+    is_native_pupdmd_script,
 )
 from .script_parser import extract_script, parse_script
-
-_PUP_STALE_SV_KEYS = {
-    "ScoreViewOutput": INI_DELETE_KEY,
-    "ScoreViewDisplay": INI_DELETE_KEY,
-    "ScoreViewFullScreen": INI_DELETE_KEY,
-    "ScoreViewWndX": INI_DELETE_KEY,
-    "ScoreViewWndY": INI_DELETE_KEY,
-    "ScoreViewWidth": INI_DELETE_KEY,
-    "ScoreViewHeight": INI_DELETE_KEY,
-    "Priority.B2S": INI_DELETE_KEY,
-}
-
-_B2S_STALE_SV_KEYS = {
-    "ScoreViewOutput": INI_DELETE_KEY,
-    "ScoreViewDisplay": INI_DELETE_KEY,
-    "ScoreViewFullScreen": INI_DELETE_KEY,
-    "ScoreViewWndX": INI_DELETE_KEY,
-    "ScoreViewWndY": INI_DELETE_KEY,
-    "ScoreViewWidth": INI_DELETE_KEY,
-    "ScoreViewHeight": INI_DELETE_KEY,
-    "Priority.PUP": INI_DELETE_KEY,
-}
-
-_NATIVE_PUPDMD_RE = re.compile(
-    r"(?i)\b(?:LabelNew|LabelSet|LabelShowPage|PuPDMDDriverType|pDMD\s*\.\s*Init|PuPDMD)\b"
-)
 
 _NIX_CANVAS_RE = re.compile(
     r"(?is)\bScoreView:\s.*?Width:\s*(\d+)\s+Height:\s*(\d+).*?DMD:\s.*?X:\s*(\d+)\s+Y:\s*(\d+)\s+Width:\s*(\d+)\s+Height:\s*(\d+)"
@@ -434,7 +414,7 @@ def scan_109_tables(
             info = parse_script(script)
             rom = info.roms[0] if info.roms else ""
             uses_vpinmame = bool(info.uses_vpinmame)
-            is_native_pupdmd = (not uses_vpinmame) and bool(_NATIVE_PUPDMD_RE.search(script))
+            is_native_pupdmd = is_native_pupdmd_script(script, uses_vpinmame)
         except Exception as exc:
             notes.append(f"Script parse warning: {exc}")
 
@@ -474,13 +454,7 @@ def scan_109_tables(
             elif has_dmd_img:
                 img_sz = directb2s_dmd_image_size(b2s_path)
                 b2s_dmd_img_size = img_sz
-                is_fullframe = (
-                    img_sz is not None
-                    and img_sz[0] >= 400
-                    and img_sz[1] >= 200
-                    and (img_sz[0] / max(1, img_sz[1])) <= 3.0
-                )
-                if is_fullframe and not (pup_dir is not None and not pup_is_generated):
+                if is_fullframe_b2s_dmd_image(img_sz) and not (pup_dir is not None and not pup_is_generated):
                     b2s_overlay_state = "eligible"
 
         bg_media, bg_kind, bg_source = _find_table_bg_media(
@@ -492,12 +466,13 @@ def scan_109_tables(
         attention_reason = ""
         if pup_dir is not None and not pup_is_generated:
             scoreview_mode = "pup-real"
-            # Check if real PuP-Pack is missing displays.pup (for PinMAME/FlexDMD tables)
-            if not is_native_pupdmd:
-                ps = inspect_pup_screens(pup_dir)
-                if ps.has_active_scoreview and not (pup_dir / "displays.pup").is_file():
-                    needs_attention = True
-                    attention_reason = "Real PuP-Pack missing displays.pup"
+            ps = inspect_pup_screens(pup_dir)
+            if is_native_pupdmd and is_migrator_generated_displays_pup(pup_dir / "displays.pup"):
+                needs_attention = True
+                attention_reason = "Native PuPDMD original has stale generated displays.pup (click Patch)"
+            elif not is_native_pupdmd and ps.has_active_scoreview and not (pup_dir / "displays.pup").is_file():
+                needs_attention = True
+                attention_reason = "Real PuP-Pack missing displays.pup"
         elif b2s_overlay_state == "active":
             scoreview_mode = "b2s-overlay"
         elif b2s_overlay_state == "native" or is_b2s_self_contained:
@@ -619,223 +594,135 @@ def plan_109_display_actions(
         cw, ch, dx, dy, dw, dh = _read_existing_cutout(tdir, tbl.stem, tbl.rom, tbl.pup_dir, ctx)
         cutout = (dx, dy, dw, dh)
 
-        # Case 1: Real PuP-Pack (not migrator-generated)
+        # Case 1: Real PuP-Pack (not migrator-generated) — uses shared scoreview.py rules
         if tbl.pup_dir is not None and not tbl.pup_is_generated:
             ps = inspect_pup_screens(tbl.pup_dir)
-            need_topper = bool(ctx.topper_on_sv and ps.has_active_topper and ps.scoreview_screen_num != 5)
-            need_bg = bool(
-                tbl.bg_media is not None
-                and tbl.bg_media_kind == "video"
-                and (not ps.has_active_scoreview or ps.scoreview_is_popup_only)
+            pup_trs, _dn, _pn, did_sv = build_real_pup_scoreview_transfers(
+                tbl.pup_dir,
+                tbl.pup_dir,
+                ps,
+                is_native_pupdmd=tbl.is_native_pupdmd,
+                cutout=cutout,
+                topper_custompos=ctx.topper_on_sv,
+                bg_video=tbl.bg_media if tbl.bg_media_kind == "video" else None,
+                allow_bg_inject=(mode == "pup-video"),
+                force_update=True,
+                skip_unchanged=True,
             )
-            want_displays = not tbl.is_native_pupdmd
-            if ps.has_active_scoreview or need_topper or need_bg:
-                bg_name = f"bg{tbl.bg_media.suffix.lower()}" if (need_bg and tbl.bg_media) else None
-                patched_files, _bg_scr = patch_pup_pack_for_scoreview(
-                    tbl.pup_dir,
-                    topper_custompos=ctx.topper_on_sv if need_topper else None,
-                    bg_video_filename=bg_name,
-                    cutout=cutout,
-                    include_displays_pup=want_displays,
-                )
-                if need_bg and tbl.bg_media is not None and bg_name:
-                    vid_dest = tbl.pup_dir / "FullDMD_VPX109" / bg_name
-                    if not vid_dest.is_file():
-                        plan.transfers.append(
-                            Transfer("COPY", tbl.bg_media, vid_dest, "pup_fulldmd", note="ScoreView background video for PuP-Pack")
-                        )
-                for rel_name, payload in patched_files.items():
-                    fdest = tbl.pup_dir / rel_name
-                    if fdest.is_file():
-                        try:
-                            if fdest.read_bytes() == payload:
-                                continue
-                        except OSError:
-                            pass
-                        plan.transfers.append(
-                            Transfer("UPDATE", None, fdest, "pup_displays", note="Update PuP-Pack ScoreView config", payload=payload, already_exists=True)
-                        )
-                    else:
-                        plan.transfers.append(
-                            Transfer("CREATE", None, fdest, "pup_displays", note="Create PuP-Pack ScoreView config", payload=payload)
-                        )
-                sv_vals = {"Priority.PUP": "40", **_PUP_STALE_SV_KEYS}
-                ini_tr = _plan_ini_merge(tdir, tbl.stem, "ScoreView", sv_vals, "VPX 10.9 PuP ScoreView priority")
+            plan.transfers.extend(pup_trs)
+            if did_sv:
+                ini_tr = _plan_ini_merge(tdir, tbl.stem, "ScoreView", PUP_SCOREVIEW_INI_SETTINGS, "VPX 10.9 PuP ScoreView priority")
                 if ini_tr is not None:
                     plan.transfers.append(ini_tr)
             if plan.transfers:
                 plans.append(plan)
             continue
 
-        # Case 2: Active full-frame 3-screen .directb2s (eligible or needs_reapply)
+        # Case 2: Active full-frame 3-screen .directb2s (eligible or needs_reapply) — uses shared scoreview.py rules
         if tbl.b2s_path is not None and tbl.b2s_overlay_state in {"eligible", "needs_reapply"} and tbl.b2s_dmd_img_size:
-            ov_xml, _scaled, dots = render_b2s_dmd_overlay_xml((cw, ch), cutout, tbl.b2s_dmd_img_size)
-            sidecar_json = render_b2s_overlay_sidecar_json((cw, ch), cutout, tbl.b2s_dmd_img_size, dots, ov_xml)
-            plan.transfers.append(
-                Transfer(
-                    action="UPDATE",
-                    source=None,
-                    dest=tbl.b2s_path,
-                    kind="directb2s_overlay",
-                    note="Embed VPX 10.9 ScoreView <DMD> overlay in 3-screen .directb2s",
-                    payload=ov_xml,
-                    already_exists=True,
-                )
-            )
             sidecar_dest = tdir / f"{tbl.stem}{B2S_OVERLAY_SIDECAR_SUFFIX}"
-            plan.transfers.append(
-                Transfer(
-                    action="UPDATE" if sidecar_dest.is_file() else "CREATE",
-                    source=None,
-                    dest=sidecar_dest,
-                    kind="b2s_overlay_meta",
-                    note="Reversible B2S ScoreView overlay sidecar",
-                    payload=sidecar_json,
-                    already_exists=sidecar_dest.is_file(),
-                )
+            ov_trs, _scaled, _dots = build_b2s_overlay_transfers(
+                tbl.b2s_path,
+                sidecar_dest,
+                (cw, ch),
+                cutout,
+                tbl.b2s_dmd_img_size,
+                force_update=True,
+                skip_unchanged=True,
             )
-            sv_vals = {"Priority.B2S": "40", **_B2S_STALE_SV_KEYS}
-            ini_tr = _plan_ini_merge(tdir, tbl.stem, "ScoreView", sv_vals, "3-screen B2S ScoreView priority")
+            plan.transfers.extend(ov_trs)
+            ini_tr = _plan_ini_merge(tdir, tbl.stem, "ScoreView", B2S_SCOREVIEW_INI_SETTINGS, "3-screen B2S ScoreView priority")
             if ini_tr is not None:
                 plan.transfers.append(ini_tr)
-            # Clean up any stale generated FullDMD PuP-Pack or .nix on 3-screen B2S
-            if tbl.pup_dir is not None and tbl.pup_is_generated:
-                plan.transfers.append(
-                    Transfer("REMOVE", None, tbl.pup_dir, "pup_fulldmd_cleanup", note="Remove superseded FullDMD PuP-Pack on 3-screen B2S", already_exists=True)
+            plan.transfers.extend(
+                build_fulldmd_cleanup_transfers(
+                    tdir,
+                    tbl.stem,
+                    remove_pup=True,
+                    remove_nix=True,
+                    reason_suffix=" (superseded by 3-screen B2S overlay)",
                 )
-            if tbl.has_nix:
-                plan.transfers.append(
-                    Transfer("REMOVE", None, tdir / f"{tbl.stem}.nix", "nix_cleanup", note="Remove superseded .nix on 3-screen B2S", already_exists=True)
-                )
-            plans.append(plan)
+            )
+            if plan.transfers:
+                plans.append(plan)
             continue
 
         # Case 3: Native / already-active 3-screen B2S -> leave untouched
         if tbl.b2s_overlay_state in {"active", "native"}:
             continue
 
-        # Case 4: Standard table -> apply requested FullDMD mode (pup-video | nix | none)
+        # Case 4: Standard table -> apply requested FullDMD mode (pup-video | nix | none) via shared scoreview.py
         effective_mode = mode
         if effective_mode == "pup-video":
             if not tbl.rom or tbl.bg_media is None or tbl.bg_media_kind != "video":
-                # Auto-fallback to Static PNG .nix if non-ROM or only static image available
                 effective_mode = "nix" if tbl.bg_media is not None else "none"
+
+        preserve_vid = (
+            tbl.bg_media
+            if (tbl.bg_media is not None and tbl.bg_media_kind == "video" and tbl.bg_media_source == "fulldmd-pup")
+            else None
+        )
 
         if effective_mode == "pup-video" and tbl.bg_media is not None and tbl.rom:
             pup_target = tdir / "pupvideos" / tbl.rom
-            bg_name = f"bg{tbl.bg_media.suffix.lower()}"
-            vid_dest = pup_target / "FullDMD" / bg_name
-            if not vid_dest.is_file() or vid_dest.resolve() != tbl.bg_media.resolve():
-                if not vid_dest.is_file():
-                    plan.transfers.append(
-                        Transfer("COPY", tbl.bg_media, vid_dest, "pup_fulldmd", note="FullDMD looping background video")
-                    )
-            pup_files = render_fulldmd_pup_files(bg_name, cutout)
-            for rel_name, payload in pup_files.items():
-                fdest = pup_target / rel_name
-                if fdest.is_file():
-                    try:
-                        if fdest.read_bytes() == payload:
-                            continue
-                    except OSError:
-                        pass
-                    plan.transfers.append(
-                        Transfer("UPDATE", None, fdest, "pup_fulldmd_cfg", note="Update FullDMD PuP-Pack config", payload=payload, already_exists=True)
-                    )
-                else:
-                    plan.transfers.append(
-                        Transfer("CREATE", None, fdest, "pup_fulldmd_cfg", note="Create FullDMD PuP-Pack config", payload=payload)
-                    )
-            sv_vals = {"Priority.PUP": "40", **_PUP_STALE_SV_KEYS}
-            ini_tr = _plan_ini_merge(tdir, tbl.stem, "ScoreView", sv_vals, "VPX 10.9 FullDMD PuP ScoreView priority")
+            plan.transfers.extend(
+                build_fulldmd_pup_transfers(
+                    pup_target,
+                    tbl.bg_media,
+                    cutout,
+                    force_update=True,
+                    skip_unchanged=True,
+                )
+            )
+            ini_tr = _plan_ini_merge(tdir, tbl.stem, "ScoreView", PUP_SCOREVIEW_INI_SETTINGS, "VPX 10.9 FullDMD PuP ScoreView priority")
             if ini_tr is not None:
                 plan.transfers.append(ini_tr)
-            # Remove stale .nix if switching from nix -> pup-video
-            if tbl.has_nix:
-                plan.transfers.append(
-                    Transfer("REMOVE", None, tdir / f"{tbl.stem}.nix", "nix_cleanup", note="Remove superseded .nix layout (switched to Animated Video)", already_exists=True)
+            plan.transfers.extend(
+                build_fulldmd_cleanup_transfers(
+                    tdir, tbl.stem, remove_pup=False, remove_nix=True, reason_suffix=" (switched to Animated Video)"
                 )
+            )
 
         elif effective_mode == "nix" and tbl.bg_media is not None:
-            # Ensure a copy of the background video stays in medias/(ScoreView) before removing FullDMD PuP-Pack!
-            if tbl.bg_media_kind == "video" and tbl.bg_media_source == "fulldmd-pup":
-                sv_keep = tdir / "medias" / f"(ScoreView) {tbl.stem}{tbl.bg_media.suffix.lower()}"
-                if not sv_keep.is_file():
-                    plan.transfers.append(
-                        Transfer("COPY", tbl.bg_media, sv_keep, "media", note="Preserve FullDMD video in medias/ so you can switch back later")
-                    )
-            # Prepare static PNG image in medias/(Nixie) <Table>.png
-            if tbl.bg_media_kind == "video":
-                nix_img_name = f"(Nixie) {tbl.stem}.png"
-                nix_img_dest = tdir / "medias" / nix_img_name
-                if not nix_img_dest.is_file():
-                    if ctx.ffmpeg:
-                        plan.transfers.append(
-                            Transfer("EXTRACT", tbl.bg_media, nix_img_dest, "nix_bg", note="Extract static PNG frame from FullDMD video", payload=ctx.ffmpeg.encode("utf-8"))
-                        )
-                    else:
-                        plan.warnings.append("ffmpeg not found; cannot extract static PNG from FullDMD video")
-                        continue
-            else:
-                nix_img_name = f"(Nixie) {tbl.stem}{tbl.bg_media.suffix.lower()}"
-                nix_img_dest = tdir / "medias" / nix_img_name
-                if not nix_img_dest.is_file() and tbl.bg_media.resolve() != nix_img_dest.resolve():
-                    plan.transfers.append(
-                        Transfer("COPY", tbl.bg_media, nix_img_dest, "nix_bg", note="Copy static FullDMD PNG for Nixie")
-                    )
-
-            nix_text = render_nix_layout(cw, ch, f"medias/{nix_img_name}", cutout, table_stem=tbl.stem)
-            nix_bytes = nix_text.encode("utf-8")
-            nix_dest = tdir / f"{tbl.stem}.nix"
-            need_nix_write = True
-            if nix_dest.is_file():
-                try:
-                    if nix_dest.read_bytes() == nix_bytes:
-                        need_nix_write = False
-                except OSError:
-                    pass
-            if need_nix_write:
-                plan.transfers.append(
-                    Transfer(
-                        "UPDATE" if nix_dest.is_file() else "CREATE",
-                        None,
-                        nix_dest,
-                        "nix",
-                        note="Static PNG FullDMD Nixie layout",
-                        payload=nix_bytes,
-                        already_exists=nix_dest.is_file(),
+            nix_trs, nix_warns, nix_ok = build_nix_layout_transfers(
+                tdir,
+                tbl.stem,
+                (cw, ch),
+                cutout,
+                static_img=tbl.bg_media if tbl.bg_media_kind == "image" else None,
+                video_bg=tbl.bg_media if tbl.bg_media_kind == "video" else None,
+                ffmpeg_path=ctx.ffmpeg,
+                force_update=True,
+                skip_unchanged=True,
+            )
+            plan.warnings.extend(nix_warns)
+            if nix_ok:
+                plan.transfers.extend(
+                    build_fulldmd_cleanup_transfers(
+                        tdir,
+                        tbl.stem,
+                        remove_pup=True,
+                        remove_nix=False,
+                        preserve_video_src=preserve_vid,
+                        reason_suffix=" (switched to Static PNG)",
                     )
                 )
-            # Clean up migrator-generated FullDMD PuP-Pack and clear Priority.PUP so Nixie wins
-            if tbl.pup_dir is not None and tbl.pup_is_generated:
-                plan.transfers.append(
-                    Transfer("REMOVE", None, tbl.pup_dir, "pup_fulldmd_cleanup", note="Remove FullDMD PuP-Pack (switched to Static PNG)", already_exists=True)
-                )
-            ini_tr = _plan_ini_merge(tdir, tbl.stem, "ScoreView", {"Priority.PUP": INI_DELETE_KEY}, "Clear Priority.PUP so Nixie renders ScoreView")
-            if ini_tr is not None:
-                plan.transfers.append(ini_tr)
+                plan.transfers.extend(nix_trs)
+                ini_tr = _plan_ini_merge(tdir, tbl.stem, "ScoreView", {"Priority.PUP": INI_DELETE_KEY}, "Clear Priority.PUP so Nixie renders ScoreView")
+                if ini_tr is not None:
+                    plan.transfers.append(ini_tr)
 
         else:
-            # Mode == "none": cleanly remove generated FullDMD PuP-Pack, .nix, _Popper.ini, and Priority.PUP
-            if tbl.bg_media is not None and tbl.bg_media_kind == "video" and tbl.bg_media_source == "fulldmd-pup":
-                sv_keep = tdir / "medias" / f"(ScoreView) {tbl.stem}{tbl.bg_media.suffix.lower()}"
-                if not sv_keep.is_file():
-                    plan.transfers.append(
-                        Transfer("COPY", tbl.bg_media, sv_keep, "media", note="Preserve FullDMD video in medias/ so you can switch back later")
-                    )
-            if tbl.pup_dir is not None and tbl.pup_is_generated:
-                plan.transfers.append(
-                    Transfer("REMOVE", None, tbl.pup_dir, "pup_fulldmd_cleanup", note="Remove FullDMD PuP-Pack (FullDMD set to Off)", already_exists=True)
+            plan.transfers.extend(
+                build_fulldmd_cleanup_transfers(
+                    tdir,
+                    tbl.stem,
+                    remove_pup=True,
+                    remove_nix=True,
+                    preserve_video_src=preserve_vid,
+                    reason_suffix=" (FullDMD set to Off)",
                 )
-            if tbl.has_nix:
-                plan.transfers.append(
-                    Transfer("REMOVE", None, tdir / f"{tbl.stem}.nix", "nix_cleanup", note="Remove .nix layout (FullDMD set to Off)", already_exists=True)
-                )
-            popper_ini = tdir / f"{tbl.stem}_Popper.ini"
-            if popper_ini.is_file():
-                plan.transfers.append(
-                    Transfer("REMOVE", None, popper_ini, "nix_cleanup", note="Remove _Popper.ini profile (FullDMD set to Off)", already_exists=True)
-                )
+            )
             ini_tr = _plan_ini_merge(tdir, tbl.stem, "ScoreView", {"Priority.PUP": INI_DELETE_KEY}, "Clear Priority.PUP (FullDMD set to Off)")
             if ini_tr is not None:
                 plan.transfers.append(ini_tr)
@@ -847,7 +734,7 @@ def plan_109_display_actions(
 
 
 def execute_109_plans(plans: Sequence[TablePlan], *, dry_run: bool = False) -> dict[str, Any]:
-    """Execute ``plan_109_display_actions`` plans (safely handling ``nix_cleanup`` file removals)."""
+    """Execute ``plan_109_display_actions`` plans using the shared ``execute_transfer`` engine."""
     counts = {"copied": 0, "created": 0, "updated": 0, "extracted": 0, "removed": 0, "skipped": 0, "failed": 0}
     details: list[dict[str, Any]] = []
 
@@ -855,16 +742,7 @@ def execute_109_plans(plans: Sequence[TablePlan], *, dry_run: bool = False) -> d
         tbl_items: list[dict[str, Any]] = []
         for tr in plan.transfers:
             try:
-                if tr.action == "REMOVE" and tr.kind == "nix_cleanup":
-                    if dry_run:
-                        status = "planned"
-                    elif tr.dest.is_file():
-                        tr.dest.unlink()
-                        status = "removed"
-                    else:
-                        status = "skipped"
-                else:
-                    status = execute_transfer(tr, dry_run=dry_run)
+                status = execute_transfer(tr, dry_run=dry_run)
                 tr.status = status
                 if status in {"copied", "linked", "moved"}:
                     counts["copied"] += 1

@@ -38,6 +38,16 @@ def execute_transfer(transfer: Transfer, dry_run: bool) -> str:
         ):
             transfer.dest.unlink()
             return "removed"
+        if (
+            transfer.kind == "nix_cleanup"
+            and transfer.dest.is_file()
+            and (
+                transfer.dest.suffix.casefold() == ".nix"
+                or transfer.dest.name.casefold().endswith("_popper.ini")
+            )
+        ):
+            transfer.dest.unlink()
+            return "removed"
         is_marked_fulldmd_pup = (
             transfer.kind == "pup_fulldmd_cleanup"
             and transfer.dest.is_dir()
