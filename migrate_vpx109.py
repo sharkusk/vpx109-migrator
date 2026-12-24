@@ -14632,9 +14632,8 @@ def run_self_test() -> int:
         t24_vpx.write_bytes(build_compound_file({"GameStg": {"GameData": b'Const cGameName = "twenty4_150"'}}))
         (p2_roms / "twenty4_150.zip").write_bytes(b"zip")
         t24_b2s_src = p2_tables / "24Test.directb2s"
-        t24_b2s_src.write_text(
-            f'<DirectB2SData>\r\n  <Images>\r\n    <DMDImage Value="{b2s_b64}" />\r\n  </Images>\r\n</DirectB2SData>',
-            encoding="utf-8",
+        t24_b2s_src.write_bytes(
+            f'<DirectB2SData>\r\n  <Images>\r\n    <DMDImage Value="{b2s_b64}" />\r\n  </Images>\r\n</DirectB2SData>'.encode("utf-8")
         )
         (p2_media / "Menu" / "24Test.mp4").write_bytes(b"popper-hiscore-video")
         (p2_vpm / "DmdDevice.ini").write_text(
@@ -14676,8 +14675,8 @@ def run_self_test() -> int:
         )
         new_b2s_orig = (
             f'<DirectB2SData>\r\n  <Images>\r\n    <DMDImage Value="{base64.b64encode(new_png_hdr).decode("ascii")}" />\r\n  </Images>\r\n</DirectB2SData>'
-        )
-        t24_dest_b2s.write_text(new_b2s_orig, encoding="utf-8")
+        ).encode("utf-8")
+        t24_dest_b2s.write_bytes(new_b2s_orig)
         re_res = manage_b2s_overlays(p2_dest, "reapply", dry_run=False)
         assert re_res["counts"]["applied"] == 1, re_res
         re_txt = t24_dest_b2s.read_text(encoding="utf-8")
@@ -14688,7 +14687,7 @@ def run_self_test() -> int:
         # Cleanly removes the exact migrator overlay and restores original bytes + removes sidecar
         rm_res = manage_b2s_overlays(p2_dest, "remove", dry_run=False)
         assert rm_res["counts"]["removed"] == 1, rm_res
-        assert t24_dest_b2s.read_bytes() == new_b2s_orig.encode("utf-8"), repr(t24_dest_b2s.read_bytes())
+        assert t24_dest_b2s.read_bytes() == new_b2s_orig, repr(t24_dest_b2s.read_bytes())
         assert not t24_sidecar.exists()
     print("self-test passed")
     return 0
