@@ -10,7 +10,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Sequence
 
-__version__ = "1.1.0-rc3"
+__version__ = "1.1.0-rc4"
 
 # Built-in Windows paths. A Popper emulator path that exists on disk is
 # preferred, and an explicit flag wins over both. Child folders follow
