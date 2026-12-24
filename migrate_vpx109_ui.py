@@ -588,41 +588,65 @@ def _build_checklist(
         {
             "id": "popper-emu",
             "html": (
-                "In PinUP Popper, add a new <strong>VPX 10.9</strong> emulator launching "
-                "<code>VPinballX_BGFX64.exe -play \"[GAMEFULLNAME]\"</code> with "
-                "<strong>subfolder scanning</strong> enabled (point its media path at your existing "
-                "<code>POPMedia\\Visual Pinball X</code> to avoid duplicating media)."
+                "<strong>Add VPX 10.9 to PinUP Popper:</strong> With Popper closed, use opt-in "
+                "<strong>Add Migrated to Popper 10.9</strong> in the Web UI (or <code>--popper-add-109 --execute</code>) "
+                "to automatically create <code>Visual Pinball X 10.9</code> sharing your existing "
+                "<code>POPMedia</code> folder, clear <code>KeepDisplays</code> on 10.9 (pass "
+                "<code>--popper-keep-displays</code> to keep 10.8's overlays), clone playlists + "
+                "<code>GamesExtra</code>, and add a 10.9 SQL playlist (with an automatic <code>PUPDatabase.db</code> backup) "
+                "&mdash; <em>or</em> add the emulator manually launching "
+                "<code>VPinballX_BGFX64.exe -play \"[GAMEFULLNAME]\"</code> with <strong>subfolder scanning</strong> enabled."
             ),
             "jump": None,
         },
         {
             "id": "popper-sql",
             "html": (
-                "During transition, widen your Visual Pinball playlist SQL in Popper to include both the "
-                "10.8 and 10.9 emulator IDs, and test tables standalone in 10.9 before switching them over."
+                "<strong>Verify &amp; Retire from 10.8 gradually:</strong> Test migrated tables in VPX 10.9 across sessions "
+                "and mark them <strong>Verified</strong> (saved in <code>migration_state.json</code>), then use "
+                "<strong>Retire Verified from 10.8</strong> in the Web UI (or <code>--retire-from-108 --execute</code>) "
+                "to stage verified 10.8 files into <code>_retired_to_109/</code> (with <strong>1-click Restore</strong> / "
+                "<code>--restore-retired</code>) and merge play stats &amp; <code>HighScores</code> into 10.9 "
+                "&mdash; or optionally widen your 10.8 Popper playlist SQL manually to include both emulator IDs while testing."
             ),
             "jump": None,
         },
     ]
+    pup_fulldmd_tables = sum(1 for p in plans if any(t.kind == "pup_fulldmd_cfg" for t in p.transfers))
     nix_tables = sum(1 for p in plans if any(t.kind == "nix" for t in p.transfers))
     orphan_html = core.format_orphan_sidecars_html(orphans or [])
     if orphan_html:
         items.append({"id": "orphan-sidecars", "html": orphan_html, "jump": None})
+    if pup_fulldmd_tables:
+        items.append(
+            {
+                "id": "fulldmd-pup-video",
+                "html": (
+                    f"<strong>Animated Video FullDMD PuP-Packs for {pup_fulldmd_tables} table(s):</strong> "
+                    "These tables use native VPX 10.9 looping Screen 5 PuP-Packs (<code>pupvideos/&lt;rom&gt;/</code>, "
+                    "per-table <code>Priority.PUP = 40</code>, and <code>displays.pup</code>) &mdash; "
+                    "<strong>no <code>VPinballX_Popper.ini</code> dual-profile needed</strong>. Just leave "
+                    "<code>KeepDisplays</code> cleared on your 10.9 Popper emulator (the default in "
+                    "<strong>Add Migrated to Popper 10.9</strong> / <code>--popper-add-109</code>) so Popper doesn't "
+                    "decode videos underneath VPX."
+                ),
+                "jump": None,
+            }
+        )
     if nix_tables:
         items.append(
             {
                 "id": "nix-dual-mode",
                 "html": (
-                    f"<strong>Dual-mode FullDMD (<code>.nix</code> static PNG + Popper <code>KeepDisplays</code> video) "
-                    f"for {nix_tables} table(s):</strong> Keep ScoreView in <strong>Windowed</strong> mode in "
-                    "both configs: for direct launches (<code>VPinballX.ini</code>), size the ScoreView window "
-                    "to your full 3rd screen (e.g. <code>1920x1080</code> at <code>X=0, Y=0</code>) so Nixie "
-                    "picks the 16:9 static FullDMD background from <code>&lt;TableName&gt;.nix</code>. For PinUP "
-                    "Popper, copy <code>VPinballX.ini</code> &rarr; <code>VPinballX_Popper.ini</code>, set "
-                    "<code>[Global] ProfileName = _Popper</code> and size the <strong>Windowed</strong> "
-                    "ScoreView to your 4:1 DMD cutout so Popper's <code>KeepDisplays</code> video plays behind "
-                    "it, and launch VPX 10.9 from Popper with "
-                    "<code>-Ini \"%APPDATA%\\VPinballX\\10.9\\VPinballX_Popper.ini\" -play \"[GAMEFULLNAME]\"</code>."
+                    f"<strong>Static PNG FullDMD (<code>.nix</code>) for {nix_tables} table(s):</strong> "
+                    "With ScoreView in <strong>Windowed</strong> mode sized to your full 3rd screen (e.g. "
+                    "<code>1920x1080</code> at <code>X=0, Y=0</code>), VPX 10.9 displays the 16:9 static "
+                    "<code>(Nixie)</code> PNG background from <code>&lt;TableName&gt;.nix</code> out of the box with "
+                    "<strong>no extra INI needed</strong>. A separate <code>VPinballX_Popper.ini</code> "
+                    "(<code>[Global] ProfileName = _Popper</code> + 4:1 Windowed ScoreView cutout, launched with "
+                    "<code>-Ini \"%APPDATA%\\VPinballX\\10.9\\VPinballX_Popper.ini\" -play \"[GAMEFULLNAME]\"</code>) "
+                    "is <strong>only needed if</strong> you keep Popper's <code>KeepDisplays</code> animated video "
+                    "playing behind the DMD instead of the static 16:9 PNG."
                 ),
                 "jump": None,
             }
