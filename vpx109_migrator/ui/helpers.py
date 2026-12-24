@@ -559,10 +559,9 @@ def _build_checklist(
                 "id": "fulldmd-pup-video",
                 "html": (
                     f"<strong>Animated Video FullDMD PuP-Packs for {pup_fulldmd_tables} table(s):</strong> "
-                    "These tables use native VPX 10.9 looping Screen 5 PuP-Packs (<code>pupvideos/&lt;rom&gt;/</code>, "
-                    "per-table <code>Priority.PUP = 40</code>, and <code>displays.pup</code>) &mdash; "
-                    "<strong>no <code>VPinballX_Popper.ini</code> dual-profile needed</strong>. Just leave "
-                    "<code>KeepDisplays</code> cleared on your 10.9 Popper emulator (the default in "
+                    "These tables play looping FullDMD videos natively inside VPX 10.9 "
+                    "(<code>pupvideos/&lt;rom&gt;/</code>, <code>Priority.PUP = 40</code>, and <code>displays.pup</code>). "
+                    "Leave <code>KeepDisplays</code> cleared on your 10.9 Popper emulator (the default in "
                     "<strong>Add Migrated to Popper 10.9</strong> / <code>--popper-add-109</code>) so Popper doesn't "
                     "decode videos underneath VPX."
                 ),
@@ -572,17 +571,13 @@ def _build_checklist(
     if nix_tables:
         items.append(
             {
-                "id": "nix-dual-mode",
+                "id": "nix-fulldmd",
                 "html": (
                     f"<strong>Static PNG FullDMD (<code>.nix</code>) for {nix_tables} table(s):</strong> "
                     "With ScoreView in <strong>Windowed</strong> mode sized to your full 3rd screen (e.g. "
-                    "<code>1920x1080</code> at <code>X=0, Y=0</code>), VPX 10.9 displays the 16:9 static "
-                    "<code>(Nixie)</code> PNG background from <code>&lt;TableName&gt;.nix</code> out of the box with "
-                    "<strong>no extra INI needed</strong>. A separate <code>VPinballX_Popper.ini</code> "
-                    "(<code>[Global] ProfileName = _Popper</code> + 4:1 Windowed ScoreView cutout, launched with "
-                    "<code>-Ini \"%APPDATA%\\VPinballX\\10.9\\VPinballX_Popper.ini\" -play \"[GAMEFULLNAME]\"</code>) "
-                    "is <strong>only needed if</strong> you keep Popper's <code>KeepDisplays</code> animated video "
-                    "playing behind the DMD instead of the static 16:9 PNG."
+                    "<code>1920x1080</code> at <code>X=0, Y=0</code>), VPX 10.9 displays the static "
+                    "<code>(Nixie)</code> PNG background from <code>&lt;TableName&gt;.nix</code> automatically. "
+                    "Leave Popper's <code>KeepDisplays</code> cleared on your 10.9 emulator so VPX drives ScoreView directly."
                 ),
                 "jump": None,
             }

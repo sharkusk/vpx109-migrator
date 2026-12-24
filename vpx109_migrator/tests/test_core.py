@@ -1231,14 +1231,15 @@ def run_self_test() -> int:
         assert keep_displays_media_folders("2,5", "") == ["menu"]
         assert keep_displays_media_folders("", "") is None
 
-        # Dual-mode Nixie .nix FullDMD layout + Popper _Popper.ini profile tests
+        # Static PNG Nixie .nix FullDMD layout tests (no _Popper.ini dual-mode clutter)
         cut = resolve_default_dmd_cutout(def_dmd, g_ov, pdmd)
         assert cut == (1920, 1080, 72, 588, 1776, 444), cut
         nix_sample = render_nix_layout(1920, 1080, "./medias/(DMD) Attack.png", (91, 613, 1735, 434), table_stem="Attack")
         assert "\tWidth: 1920\n\tHeight: 1080" in nix_sample
         assert "\t\t\tImage: ./medias/(DMD) Attack.png" in nix_sample
         assert "\t\t\tRect: [91, 613, 1735, 434]" in nix_sample
-        assert "\tWidth: 128\n\tHeight: 32" in nix_sample and "\tWidth: 128\n\tHeight: 16" in nix_sample
+        assert "\t\t\tSize: [128, 32]" in nix_sample and "\t\t\tSize: [128, 16]" in nix_sample
+        assert "\tWidth: 128\n\tHeight: 32" not in nix_sample
         nix_media_dir = cabinet_path / "PinUPSystem" / "POPMedia" / "Visual Pinball X" / "DMD"
         nix_media_dir.mkdir(parents=True, exist_ok=True)
         atk_dmd_png = nix_media_dir / "Attack.png"
@@ -1270,28 +1271,26 @@ def run_self_test() -> int:
         p_nix_atk = analyze_table(attack_vpx, nix_cab, {})
         p_nix_vid = analyze_table(vid_vpx, nix_cab, {})
         p_nix_taxi = analyze_table(taxi3_vpx, nix_cab, {})
-        # Attack gets Attack.nix + Attack_Popper.ini (NOT windowed ScoreView in Attack.ini!)
+        # Attack gets Attack.nix with the DmdDevice.ini cutout and NO Attack_Popper.ini
         atk_nix_tr = next(tr for tr in p_nix_atk.transfers if tr.kind == "nix")
         assert atk_nix_tr.dest.name == "Attack.nix" and atk_nix_tr.payload is not None
         assert b"Rect: [91, 613, 1735, 434]" in atk_nix_tr.payload
         assert b"Image: ./medias/(Nixie) Attack.png" in atk_nix_tr.payload
-        atk_pop_ini = next(tr for tr in p_nix_atk.transfers if tr.dest.name == "Attack_Popper.ini")
-        assert atk_pop_ini.payload is not None and b"ScoreViewFullScreen = 0" in atk_pop_ini.payload and b"LUT = 3" in atk_pop_ini.payload
+        assert not any(tr.dest.name == "Attack_Popper.ini" for tr in p_nix_atk.transfers)
         # VideoTable gets EXTRACT transfer + VideoTable.nix; apply_share_policy preserves EXTRACT
         vid_ext_tr = next(tr for tr in p_nix_vid.transfers if tr.action == "EXTRACT")
         assert vid_ext_tr.dest.name == "(Nixie) VideoTable.png"
         apply_share_policy([p_nix_atk, p_nix_vid], move=True, hardlink=False)
         assert vid_ext_tr.action == "EXTRACT"
-        # 3-screen B2S Taxi3 skips .nix and sets Priority.B2S=20
+        # 3-screen B2S Taxi3 skips .nix and sets Priority.B2S=40
         assert not any(tr.kind == "nix" for tr in p_nix_taxi.transfers)
-        # Execute Attack.nix + Attack_Popper.ini
+        # Execute Attack.nix
         assert execute_transfer(atk_nix_tr, dry_run=False) == "created"
-        assert execute_transfer(atk_pop_ini, dry_run=False) == "created"
         assert (nix_dest / "Attack" / "Attack.nix").is_file()
-        assert (nix_dest / "Attack" / "Attack_Popper.ini").is_file()
+        assert not (nix_dest / "Attack" / "Attack_Popper.ini").exists()
         # Size estimates exclude already-existing destination files from new_disk_bytes
         est_after_nix = compute_size_estimates([p_nix_atk])
-        assert atk_nix_tr.already_exists and atk_pop_ini.already_exists
+        assert atk_nix_tr.already_exists
         assert p_nix_atk.new_disk_bytes < p_nix_atk.size_bytes
         assert est_after_nix.estimated_new_same_drive == p_nix_atk.new_disk_bytes
         # Verify Popper KeepDisplays=5 reads Menu (ignoring browsing DMD videos) and GKeepDisplays=NONE skips .nix

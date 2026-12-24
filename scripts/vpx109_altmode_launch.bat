@@ -8,14 +8,10 @@ REM   backglass  - disable built-in PUP plugin so the table's .directb2s runs
 REM   origsound  - disable AltSound (use original ROM audio) + disable PUP
 REM   altsound   - explicitly enable AltSound plugin
 REM
-REM Optional dual-mode FullDMD (.nix + Popper KeepDisplays video):
-REM   Uncomment the INI_ARG line below if you created VPinballX_Popper.ini.
-
 START "" "[STARTDIR]Launch\VPXSTARTER.exe" 30 10 60 "Visual Pinball Player" 2
 CD /d "[DIREMU]"
 
 SET "VPXARGS="
-REM SET "VPXARGS=-Ini "%APPDATA%\VPinballX\10.9\VPinballX_Popper.ini""
 
 IF /I "[ALTMODE]"=="backglass" SET "VPXARGS=%VPXARGS% -c Plugin.PUP.Enable=0"
 IF /I "[ALTMODE]"=="origsound" SET "VPXARGS=%VPXARGS% -c Plugin.AltSound.Enable=0 -c Plugin.PUP.Enable=0"

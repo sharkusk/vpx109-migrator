@@ -76,7 +76,7 @@ At a glance, the migrator handles every piece of a legacy cabinet — click any 
 
 - **Web UI, Remote LAN & Terminal Wizard** — zero third-party dependencies (Python 3.9+ stdlib only)
 - **Complete ROM, Alias, Colorization, PuP-Pack, DMD & `VPReg.stg` Migration**
-- **DMD Overrides (`DmdDevice.ini`), 3-Screen B2S & Dual-Mode Nixie `.nix` Layouts**
+- **DMD Overrides (`DmdDevice.ini`), 3-Screen B2S & Nixie `.nix` FullDMD Layouts**
 - **DirectOutput (DOF) & Global Display Pre-Flight Checks**
 - **Copy, Same-Drive Hardlink (NTFS), Move & Incremental Re-Scans**
 
@@ -103,20 +103,19 @@ At a glance, the migrator handles every piece of a legacy cabinet — click any 
 </details>
 
 <details>
-<summary><strong>3. DMD Position Overrides, 3-Screen B2S & Dual-Mode Nixie <code>.nix</code></strong></summary>
+<summary><strong>3. DMD Position Overrides, 3-Screen B2S &amp; Nixie <code>.nix</code> FullDMD</strong></summary>
 
 - **`DmdDevice.ini` → `[ScoreView]` (`--migrate-dmd-positions`):**
   - Reads `VPinMAME/DmdDevice.ini` per-ROM, base-ROM, PuP-Pack, and table-stem sections.
   - Cross-checks live Windows `EnumDisplayMonitors` rectangles with `PinUPSystem\PinUpPlayer.ini` roles (`Playfield`, `Backglass`, `FullDMD`, `Topper`) — and falls back to `PinUpPlayer.ini` automatically when scanning a backup off-cabinet (or accepts `--dmd-origin X,Y`).
   - Converts custom virtual-desktop coordinates into monitor-relative `ScoreViewWndX/Y/Width/Height` in `<TableName>.ini` (merging safely with any legacy `.ini`).
 - **Per-Table `.ini` Files & Re-Run Updates (`--force-dmd-ini`):**
-  - Inside each migrated `Tables\<TableName>\` folder, the migrator seeds `<TableName>.ini` from any legacy 10.8 `.ini` and merges only the display/plugin sections needed for that table: **`[ScoreView]`** (per-table DMD geometry or `Priority.B2S = 40` / `Priority.PUP = 40` / `ScoreViewOutput = 0`), **`[Plugin.B2S]`** (per-ROM overrides from `B2STableSettings.xml`), and **`[Plugin.PinMAME]`** (`Cheat = 1` if set in VPinMAME's registry). In **Static PNG `.nix`** mode with a windowed cutout, it also creates `<TableName>_Popper.ini` for dual-mode Popper launches. *(VPX 10.9's global `%APPDATA%\VPinballX\10.9\VPinballX.ini` is separate — never created here, and only edited if you explicitly run the `VPinballX.ini` Health Check fixer.)*
+  - Inside each migrated `Tables\<TableName>\` folder, the migrator seeds `<TableName>.ini` from any legacy 10.8 `.ini` and merges only the display/plugin sections needed for that table: **`[ScoreView]`** (per-table DMD geometry or `Priority.B2S = 40` / `Priority.PUP = 40` / `ScoreViewOutput = 0`), **`[Plugin.B2S]`** (per-ROM overrides from `B2STableSettings.xml`), and **`[Plugin.PinMAME]`** (`Cheat = 1` if set in VPinMAME's registry). *(VPX 10.9's global `%APPDATA%\VPinballX\10.9\VPinballX.ini` is separate — never created here, and only edited if you explicitly run the `VPinballX.ini` Health Check fixer.)*
   - **Leave "Update existing 10.9 `.ini` / FullDMD files" (`--force-dmd-ini`) off on your first migration.** Check it on a **re-run** when you want to re-merge `[ScoreView]`/`[Plugin.B2S]`/`[Plugin.PinMAME]` into already-migrated 10.9 `<TableName>.ini` files (without touching your other 10.9 table settings like POV, lighting, physics, or audio), refresh `.nix` / B2S overlays / FullDMD PuP-Packs, or cleanly remove migrator-generated FullDMD PuP-Packs after switching back to Static PNG or Off.
 - **3-Screen B2S Protection & Native DMD Overlays:** Distinguishes self-contained 3-screen `.directb2s` tables (with `<Score Parent="DMD">` digits like *Taxi*, *FunHouse*, *BK2K*, or `virtualdmd enabled = false` like *Centaur*) from full-frame 3-screen B2S speaker panels (like *24*, *Big Bang Bar*, *Congo* that expect PinMAME's DMD on top). For active full-frame 3-screen B2S tables, automatically scales your `DmdDevice.ini` cutout into `<DMDImage>` pixel space, embeds VPX 10.9 `<Displays><DMD Target="ScoreView" .../></Displays>` into the migrated 10.9 `.directb2s` copy with `Priority.B2S = 40`, ignores Popper's browsing `Menu` video, and saves a reversible `<TableName>.b2s-overlay.json` sidecar for `--b2s-overlays reapply|remove`.
-- **Dual-Mode Nixie `.nix` FullDMD Layouts (`--generate-nix`):**
-  - Reads Popper's `Emulators.KeepDisplays` & `Games.GKeepDisplays` (e.g. screen `5` → `Menu`, skipping browsing-only `DMD` attract videos and `GKeepDisplays = NONE`), and extracts a static PNG frame from `.mp4` into `medias/(ScoreView) <Table>.png` via `tools\ffmpeg.exe`, `PATH`, or `PinUPSystem\Recordings\ffmpeg.exe`.
-  - Writes `<TableName>.nix` containing **both** a 16:9 FullDMD section (static PNG + DMD cutout) and 4:1/8:1/3:1 DMD-only sections, and puts per-table windowed cutouts into `<TableName>_Popper.ini`.
-  - **Direct launch** (Windowed ScoreView sized to full 3rd screen, e.g. `1920×1080`) displays the static PNG behind your DMD; **Popper launch** (`-Ini "...\VPinballX_Popper.ini"` with `[Global] ProfileName = _Popper` and Windowed 4:1 cutout) displays DMD-only over Popper's animated `KeepDisplays` video.
+- **Static PNG Nixie `.nix` FullDMD Layouts (`--fulldmd-mode nix` / `--generate-nix`):**
+  - Reads Popper's `Emulators.KeepDisplays` & `Games.GKeepDisplays` (e.g. screen `5` → `Menu`, skipping browsing-only `DMD` attract videos and `GKeepDisplays = NONE`), and extracts a static PNG frame from `.mp4` into `medias/(Nixie) <Table>.png` via `tools\ffmpeg.exe`, `PATH`, or `PinUPSystem\Recordings\ffmpeg.exe`.
+  - Writes a clean `<TableName>.nix` positioning your DMD cutout over the full-screen static PNG (with automatic layouts for `128×32`, `128×16`, and `192×64` DMDs). Leave Popper's `KeepDisplays` cleared on your VPX 10.9 emulator so VPX drives ScoreView directly. *(For historical reference on running Popper's `KeepDisplays` video underneath VPX via `ProfileName = _Popper`, see [docs/dual-mode-popper-keepdisplays.md](docs/dual-mode-popper-keepdisplays.md).)*
 
 </details>
 
@@ -192,8 +191,7 @@ C:\VisualPinball109\
     │   ├── Attack from Mars (Bally 1995).directb2s   <-- restored from .BG
     │   ├── Attack from Mars (Bally 1995).pov
     │   ├── Attack from Mars (Bally 1995).info        <-- generated from Popper metadata/stats
-    │   ├── Attack from Mars (Bally 1995).nix         <-- optional dual-mode FullDMD layout
-    │   ├── Attack from Mars (Bally 1995)_Popper.ini  <-- optional Popper windowed cutout
+    │   ├── Attack from Mars (Bally 1995).nix         <-- optional static FullDMD layout (in nix mode)
     │   ├── pinmame\{roms,nvram,cfg}\...              <-- active + parent ROMs + saves
     │   ├── altsound\afm_113b\
     │   ├── vni\afm_113b\afm_113b.{pal,vni}           <-- renamed from pin2dmd.*
@@ -232,8 +230,8 @@ python migrate_vpx109.py --execute             # Copy (safest; leaves 10.8 untou
 python migrate_vpx109.py --execute --hardlink  # Hardlink on same NTFS drive
 python migrate_vpx109.py --execute --move      # Move unique files; keep shared files in 10.8
 
-# Optional: include DMD overrides + dual-mode .nix FullDMD layouts
-python migrate_vpx109.py --execute --migrate-dmd-positions --generate-nix
+# Optional: include DMD overrides + static PNG .nix FullDMD layouts
+python migrate_vpx109.py --execute --migrate-dmd-positions --fulldmd-mode nix
 ```
 
 </details>
@@ -307,4 +305,4 @@ By default, this tool is read-only toward `PUPDatabase.db`, DirectOutput, and yo
 2. **Check DirectOutput (DOF):** Point VPX 10.9's **DOF Folder (`DOFPath`)** at `C:\DirectOutput` and review any DOF Pre-Flight warnings in your migration report (`directoutputconfig` junction & `<IniFilesPath>`).
 3. **Add VPX 10.9 to PinUP Popper & Transition Gradually:**
    - **Popper Emulator & Staged Retirement:** Use opt-in **Add Migrated to Popper 10.9…** (`--popper-add-109`) to create/update a `"Visual Pinball X 10.9"` emulator sharing `POPMedia\Visual Pinball X`, clear `KeepDisplays` on 10.9, clone playlists + `GamesExtra`, and add a 10.9 SQL playlist (with an automatic `PUPDatabase.db` backup), then stage verified 10.8 copies into `_retired_to_109/` (with 1-click Restore and stats/`HighScores` merge) via **Retire Verified from 10.8…** (`--retire-from-108`) — or configure your 10.9 emulator manually launching `VPinballX_BGFX64.exe -play "[GAMEFULLNAME]"` with subfolder scanning enabled.
-   - **FullDMD Backgrounds:** Native **Animated Video FullDMD PuP-Packs** (`--fulldmd-mode pup-video`) play `.mp4` inside VPX 10.9 with **no `VPinballX_Popper.ini` needed** (just keep Popper `KeepDisplays` cleared on 10.9); **Static PNG `.nix`** (`--generate-nix`) works out of the box in full-screen Windowed ScoreView and **only** needs a separate `-Ini "%APPDATA%\VPinballX\10.9\VPinballX_Popper.ini"` (`ProfileName = _Popper` + 4:1 cutout) if keeping Popper's `KeepDisplays` video behind a 4:1 DMD cutout.
+   - **FullDMD Backgrounds:** Leave Popper's `KeepDisplays` cleared on your VPX 10.9 emulator (the default in **Add Migrated to Popper 10.9**) so VPX 10.9 drives ScoreView natively — either via **Animated Video FullDMD PuP-Packs** (`--fulldmd-mode pup-video`) or **Static PNG `.nix`** (`--fulldmd-mode nix`), with no extra launch flags or profile `.ini` files needed. *(If you still prefer Popper's `KeepDisplays` behind a 4:1 cutout, see [docs/dual-mode-popper-keepdisplays.md](docs/dual-mode-popper-keepdisplays.md).)*

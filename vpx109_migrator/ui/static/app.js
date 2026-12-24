@@ -1648,7 +1648,6 @@
               <li><code>[Plugin.PinMAME]</code> — <code>Cheat = 1</code> when enabled in the VPinMAME registry.</li>
             </ul>
           </li>
-          <li><strong><code>&lt;TableName&gt;_Popper.ini</code></strong> — Created <em>only</em> in Static PNG (<code>.nix</code>) mode when a windowed DMD cutout exists, for optional dual-mode Popper launches.</li>
           <li><strong>3-Screen B2S Overlays</strong> — For active full-frame 3-screen <code>.directb2s</code> tables (e.g. <em>24</em>, <em>Big Bang Bar</em>), embeds VPX 10.9's <code>&lt;Displays&gt;&lt;DMD Target="ScoreView"&gt;</code> into the migrated 10.9 copy and writes a reversible <code>.b2s-overlay.json</code> sidecar (never touches 10.8).</li>
         </ul>
         <div class="info-tip"><strong>Note:</strong> VPX 10.9's global <code>%APPDATA%\\VPinballX\\10.9\\VPinballX.ini</code> is separate and is never created by this option (use the <em>VPinballX.ini Health Check</em> in Step 3 for global settings).</div>

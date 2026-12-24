@@ -849,7 +849,7 @@ def _table_file_transfers(
             ),
             None,
         )
-        # For profile variants like `<TableName>_Popper.ini`, seed from the legacy `<TableName>.ini`
+        # When merging a named table .ini variant, fall back to the legacy `<TableName>.ini` if present.
         # so Popper inherits all table POV/LUT overrides as well as the windowed ScoreView cutout.
         base_ini_tr = (
             plan.transfers[existing_idx]
@@ -1474,7 +1474,7 @@ def _table_file_transfers(
                     + f" (Priority.PUP=40; DMD overlay {cut_x},{cut_y} {cut_w}x{cut_h})"
                 )
 
-    # Plan optional dual-mode Nixie .nix FullDMD layout (static PNG on direct launch, DMD-only on Popper,
+    # Plan optional static PNG Nixie .nix FullDMD layout (static background image + DMD cutout).
     # or fallback under pup-video for non-ROM tables, static PNG backgrounds, and Backglass-only PuP-Packs)
     nix_planned = False
     if (
@@ -1647,14 +1647,12 @@ def _table_file_transfers(
                 )
             elif sv.status in {"migrated", "migrated_diff_display"} and sv.settings:
                 dmd_ini_handled = True
-                # When a FullDMD .nix layout is active AND this override sets a windowed cutout on the
-                # DMD monitor, write the windowed cutout into `<TableName>_Popper.ini` so direct launches
-                # keep Fullscreen 16:9 (.nix static PNG) while Popper launches use the 4:1 windowed cutout!
-                # When a FullDMD video PuP-Pack is planned, `displays.pup` already positions the DMD on
-                # the 1920x1080 ScoreView, so no windowed cutout INI override is written.
+                # When a FullDMD video PuP-Pack or static PNG .nix layout is planned, `displays.pup` /
+                # `<TableName>.nix` already positions the DMD inside the full 3rd-screen ScoreView, so
+                # skip writing a windowed 4:1 cutout into `<TableName>.ini`.
                 is_windowed_cutout = sv.settings.get("ScoreViewFullScreen") == "0" and "ScoreViewDisplay" not in sv.settings
-                if not (pup_video_planned and is_windowed_cutout):
-                    target_ini = f"{plan.stem}_Popper.ini" if (nix_planned and is_windowed_cutout) else f"{plan.stem}.ini"
+                if not ((pup_video_planned or nix_planned) and is_windowed_cutout):
+                    target_ini = f"{plan.stem}.ini"
                     _apply_scoreview_ini(
                         sv.settings,
                         sv.description,

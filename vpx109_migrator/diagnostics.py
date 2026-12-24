@@ -687,8 +687,8 @@ def inspect_vpx109_ini(
                 "ScoreViewOutput": "1",
                 "ScoreViewFullScreen": "0",
             },
-            "Windowed floating mode lets ScoreView coexist cleanly with PinUP Popper overlays "
-            "and dual-mode .nix layouts (Borderless Fullscreen blocks overlays and steals focus).",
+            "Windowed floating mode lets ScoreView size cleanly for per-table DMD cutouts and "
+            "FullDMD layouts (Borderless Fullscreen blocks overlays and steals focus).",
         )
     )
 

@@ -161,7 +161,7 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="FullDMD background mode on ScoreView: 'none' (Off / 4:1 DMD only), 'nix' (Static PNG <TableName>.nix layout), or 'pup-video' (Animated Video FullDMD PuP-Pack from Popper media + automatic .nix fallback)",
     )
-    parser.add_argument("--generate-nix", action="store_true", help="Generate dual-mode Nixie <TableName>.nix FullDMD layouts from Popper DMD media (16:9 static PNG for direct launch + 4:1 DMD-only for Popper .mp4; uses ffmpeg/PinUPSystem\\Recordings\\ffmpeg.exe if present)")
+    parser.add_argument("--generate-nix", action="store_true", help="Generate static PNG Nixie <TableName>.nix FullDMD layouts from Popper DMD media (alias for --fulldmd-mode nix; uses ffmpeg/PinUPSystem\\Recordings\\ffmpeg.exe if present)")
     parser.add_argument("--dmd-origin", default=None, help="Optional DMD monitor origin X,Y (e.g. 6400,0) for --migrate-dmd-positions when running off-cabinet (auto-detected on Windows or from VPX 10.9 VPinballX.ini)")
     parser.add_argument("--vpx109-ini", default=None, help="Optional path to VPX 10.9 global VPinballX.ini (auto-detected from %%APPDATA%%\\VPinballX\\10.9\\VPinballX.ini on Windows)")
     parser.add_argument("--fix-vpx109-ini", action="store_true", help="Apply recommended Tier 1 fixes (ScoreView priorities, Windowed mode, DOFPath, Frontend TableFolders) to VPX 10.9 VPinballX.ini with an automatic timestamped backup")
@@ -391,7 +391,7 @@ def run_interactive(args: argparse.Namespace) -> int:
         force_dmd = False
 
     nix_ans = _prompt(
-        "Generate dual-mode Nixie .nix FullDMD layouts from Popper DMD media (static PNG direct + .mp4 via Popper)? (y/n)",
+        "Generate static PNG Nixie .nix FullDMD layouts from Popper DMD media? (y/n)",
         "y" if gen_nix else "n",
     ).casefold()
     gen_nix = nix_ans in {"y", "yes"}
