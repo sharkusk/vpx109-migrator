@@ -4,7 +4,7 @@
 
 Safely migrate a legacy **Visual Pinball X (≤ 10.8) + PinUP Popper** cabinet into **VPX 10.9's self-contained per-table folder layout** — and manage your VPX 10.9 tables directly *(Manage mode coming in `v1.1.0`)* — non-destructively, with a browser UI and zero dependencies.
 
-[Two Modes](#-two-modes) · [Quick Start](#-quick-start) · [New in v1.0.8](#-new-in-v108) · [Video Demo](#-video-demo) · [Features](#-features) · [CLI Options](#-cli-reference) · [Post-Migration](#-after-migrating) · [Architecture &amp; Discoveries](docs/vpx109-architecture-and-discoveries.md)
+[Two Modes](#-two-modes) · [Quick Start](#-quick-start) · [New in v1.0.8](#-new-in-v108) · [Video Demo](#-video-demo) · [Features](#-features) · [CLI Options](#-cli-reference) · [Post-Migration](#-after-migrating) · [VPX 10.9 Dev Guide](docs/vpx109-platform-guide.md) · [Tool Architecture](docs/tool-architecture.md)
 
 ---
 
@@ -336,6 +336,7 @@ By default, this tool is read-only toward `PUPDatabase.db`, DirectOutput, and yo
 
 ## 📚 Technical Docs & Design Notes
 
-- **[VPX 10.9 Architecture & Discoveries](docs/vpx109-architecture-and-discoveries.md):** Deep-dive reference on VPX 10.9's single-renderer rule, global display priorities, 3-screen `.directb2s` `<Displays>` overlays, PuP-Pack ScoreView & virtual Topper handling, Nixie `.nix` quirks, `AlphaDMD`, DOF, and staged retirement invariants.
+- **[VPX 10.9 Developer Guide & Technical Discoveries](docs/vpx109-platform-guide.md):** Standalone, tool-agnostic reference for VPin tool developers and cabinet builders — covers VPX 10.9's single-renderer rule, global display priorities, 3-screen `.directb2s` `<Displays>` XML overlays, minimal FullDMD PuP-Packs + `displays.pup`, Nixie `.nix` parser quirks, real PuP-Pack ScoreView & 3-screen virtual Topper patching, legacy `DmdDevice.ini`/`B2STableSettings.xml` mapping, `AlphaDMD`, and DOF.
+- **[Tool Architecture & Maintainer Guide](docs/tool-architecture.md):** Internal architecture of `vpx109-migrator` — acyclic module graph, shared `scoreview.py` engine across Migrate & Manage 10.9, safety invariants, LAN security, testing, Windows portable packaging, and the release documentation checklist.
 - **[Dual-Mode Popper `KeepDisplays` Reference](docs/dual-mode-popper-keepdisplays.md):** Archived advanced guide for `VPinballX_Popper.ini` + `ProfileName = _Popper` + dual-aspect `.nix` (and why clearing `KeepDisplays` on 10.9 is recommended instead).
 - **[Standalone Helper Scripts](scripts/README.md):** Optional VPX 10.9 Popper Launch/HiScore scripts and `sync_hiscores.py`.
