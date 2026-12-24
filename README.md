@@ -136,7 +136,7 @@ At a glance, the migrator handles every piece of a legacy cabinet — click any 
 <details>
 <summary><strong>4. DirectOutput (DOF) & Display Pre-Flight Checks</strong></summary>
 
-- **DirectOutput (DOF) Diagnostics:** Automatically locates `DirectOutput`, checks whether a `directoutputconfig` subfolder exists (required by current VPX 10.9 `libdof` builds), parses `GlobalConfig_B2SServer.xml` to flag empty/broken `<IniFilesPath>` or `<CabinetConfigFilePattern>`, and prints both a non-breaking `mklink /J` junction command and the exact files (`GlobalConfig_B2SServer.xml`, `DOFLinx.ini`, etc.) that would need updating if you rename `Config`.
+- **DirectOutput (DOF) Diagnostics:** Automatically locates `DirectOutput`, checks whether a `directoutputconfig` subfolder exists (required by VPX 10.9.0 RC2 `libdof` builds), parses `GlobalConfig_B2SServer.xml` to flag empty/broken `<IniFilesPath>` or `<CabinetConfigFilePattern>`, and prints both a non-breaking `mklink /J` junction command and the exact files (`GlobalConfig_B2SServer.xml`, `DOFLinx.ini`, etc.) that would need updating if you rename `Config`.
 - **Legacy Display Reference:** Summarizes legacy `ScreenRes.txt` (including modern `B2SServer\ScreenRes.txt`) and `DmdDevice.ini [virtualdmd]` coordinates right inside the Post-Migration Checklist for easy F12 reference.
 
 </details>

@@ -1,8 +1,8 @@
 # VPX 10.9 Developer Guide & Technical Discoveries
 
-*Last updated for `v1.1.0` — a practical, tool-agnostic reference for Virtual Pinball developers, frontend authors, and cabinet builders targeting **VPX 10.9 (BGFX)**.*
+*Last updated for `v1.1.0` · **Tested against:** Visual Pinball X 10.9.0 Release Candidate 2 (RC2, Windows x64 BGFX).*
 
-This guide documents empirical behaviors, file formats, coordinate systems, and workarounds discovered while migrating and managing full multi-screen PinUP Popper cabinets on VPX 10.9. It focuses strictly on **how VPX 10.9 and its plugins work** and the **methods used to solve real-world display, B2S, PuP-Pack, Nixie, ROM, and DOF problems** so other tools can adopt or integrate these techniques directly.
+This guide documents empirical behaviors, file formats, coordinate systems, and workarounds discovered while migrating and managing full multi-screen PinUP Popper cabinets on **Visual Pinball X 10.9.0 RC2**. It focuses strictly on **how VPX 10.9 and its plugins work** and the **methods used to solve real-world display, B2S, PuP-Pack, Nixie, ROM, and DOF problems** so other tools can adopt or integrate these techniques directly.
 
 *(For the internal design of `vpx109-migrator` itself, see [Tool Architecture & Maintainer Guide](tool-architecture.md).)*
 
@@ -211,7 +211,7 @@ When animated `.mp4` decoding isn't wanted (or on non-ROM tables / static PNG ba
 
 ### Empirical Nixie Parser Quirks & Rules
 1. **Strict tab indentation:** The Nixie parser validates indentation using literal **tabs** (`\t`), not spaces.
-2. **Fit modes:** Although the C++ header defines an enum (`Fill`, `Contain`, `Cover`, `None`, `ScaleDown`), current VPX 10.9 parser builds only accept **`Fit: Contain`**.
+2. **Fit modes:** Although the C++ header defines an enum (`Fill`, `Contain`, `Cover`, `None`, `ScaleDown`), as of **VPX 10.9.0 RC2** the Nixie parser only accepts **`Fit: Contain`**.
 3. **Exact DMD `Size` matching:** Nixie validates every visual element against live controller sources and **discards an entire `- ScoreView` layout if any visual's `Size` fails to match**. Because tables may expose `128×32` (standard WPC/Stern), `128×16` (Data East half-height), or `192×64` (Sega/Stern large), emitting all three `- ScoreView` blocks in `<TableName>.nix` lets Nixie automatically pick the exact match at runtime.
 4. **Element types are not interchangeable:**
    - `DMD` styles: `Neon Plasma`, `Red LED`, `Green LED`, `Yellow LED`, `Generic Plasma`, `Generic LED`.
@@ -289,7 +289,7 @@ Non-default per-ROM blocks in `B2STableSettings.xml` map directly to VPX 10.9's 
 
 ## 8. DirectOutput (DOF) on VPX 10.9
 
-- Current VPX 10.9 `libdof` builds look for a **`directoutputconfig`** subfolder inside `DOFPath`, whereas many 10.8 setups store DOF `.ini`/`.xml` files in `Config\`.
+- As of **VPX 10.9.0 RC2**, `libdof` looks for a **`directoutputconfig`** subfolder inside `DOFPath`, whereas many 10.8 setups store DOF `.ini`/`.xml` files in `Config\`.
 - **Non-breaking compatibility fix:** Create an NTFS directory junction so both 10.8 and 10.9 work side-by-side without moving files:
   ```bat
   mklink /J "C:\DirectOutput\directoutputconfig" "C:\DirectOutput\Config"

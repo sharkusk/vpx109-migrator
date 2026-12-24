@@ -154,7 +154,7 @@ The workflow runs `python migrate_vpx109.py --self-test` inside the built portab
 Before tagging any release (RC or final), verify all **five** documentation surfaces stay up to date:
 
 1. [README.md](../README.md) — promote any *Coming Soon* items shipping in the release; update CLI flags, Two Modes table, and highlights.
-2. [docs/vpx109-platform-guide.md](vpx109-platform-guide.md) — record any newly discovered VPX 10.9, Popper, B2S, PuP-Pack, Nixie, ROM, or DOF behaviors/workarounds for the broader VPin developer community.
+2. [docs/vpx109-platform-guide.md](vpx109-platform-guide.md) — record any newly discovered VPX 10.9, Popper, B2S, PuP-Pack, Nixie, ROM, or DOF behaviors/workarounds for the broader VPin developer community, and keep the tested VPX 10.9 version (e.g., `VPX 10.9.0 RC2`) explicit rather than saying "current".
 3. [docs/tool-architecture.md](tool-architecture.md) — update module graph, safety invariants, or testing/packaging details when the codebase changes.
 4. [vpx109_migrator/ui/static/app.js](../vpx109_migrator/ui/static/app.js) (`INFO_TOPICS`) & [index.html](../vpx109_migrator/ui/static/index.html) — keep all inline `i` info modals accurate for any changed or new UI options.
 5. [scripts/README.md](../scripts/README.md) — keep standalone helper script docs current.
