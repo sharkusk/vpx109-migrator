@@ -363,4 +363,13 @@ from .cli import (
     select_plans,
 )
 
+from .manage109 import (
+    Manage109Context,
+    Table109Status,
+    build_manage109_context,
+    execute_109_plans,
+    manage_109_b2s_overlays_action,
+    plan_109_display_actions,
+    scan_109_tables,
+)
 from .tests.test_core import run_self_test

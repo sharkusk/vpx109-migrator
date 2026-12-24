@@ -418,6 +418,49 @@ def make_handler(state: MigratorAppState, shutdown_fn: Any) -> type[BaseHTTPRequ
                     res = state.start_execute([str(s) for s in stems])
                     self._send_json(res)
                     return
+                if path == "/api/manage109/scan":
+                    res = state.manage109_scan(
+                        dest_tables=body.get("dest_tables"),
+                        popper_media=body.get("popper_media"),
+                        popper_db=body.get("popper_db"),
+                        dmd_origin=body.get("dmd_origin"),
+                    )
+                    self._send_json(res)
+                    return
+                if path == "/api/manage109/display":
+                    stems = body.get("stems") or []
+                    if not isinstance(stems, list):
+                        raise ValueError("stems must be a list.")
+                    res = state.manage109_display(
+                        fulldmd_mode=str(body.get("fulldmd_mode") or "pup-video"),
+                        stems=[str(s) for s in stems],
+                        dry_run=bool(body.get("dry_run", True)),
+                    )
+                    self._send_json(res)
+                    return
+                if path == "/api/manage109/b2s-overlays":
+                    stems = body.get("stems") or []
+                    if not isinstance(stems, list):
+                        raise ValueError("stems must be a list.")
+                    res = state.manage109_b2s_overlays(
+                        action=str(body.get("action") or "reapply"),
+                        stems=[str(s) for s in stems],
+                        dry_run=bool(body.get("dry_run", True)),
+                    )
+                    self._send_json(res)
+                    return
+                if path == "/api/manage109/sync-media":
+                    stems = body.get("stems") or []
+                    if not isinstance(stems, list):
+                        raise ValueError("stems must be a list.")
+                    res = state.manage109_sync_media(
+                        stems=[str(s) for s in stems],
+                        update_media=bool(body.get("update_media", False)),
+                        skip_menu_media=bool(body.get("skip_menu_media", False)),
+                        dry_run=bool(body.get("dry_run", True)),
+                    )
+                    self._send_json(res)
+                    return
                 if path == "/api/open-file":
                     target_raw = (body.get("path") or "").strip()
                     if not target_raw:

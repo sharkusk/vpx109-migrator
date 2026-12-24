@@ -385,6 +385,33 @@ def run_ui_self_test() -> int:
             assert rest_res["restored"]["restored_files"] >= 2, rest_res
             assert (tables_dir / "Attack from Mars (Bally 1995).vpx").is_file()
             assert rest_res["batches"] == []
+
+            # 8f. Manage 10.9 tab API: scan 10.9 directly, preview & apply FullDMD mode switch, sync media
+            (dest_dir / "Attack from Mars (Bally 1995)" / "medias").mkdir(parents=True, exist_ok=True)
+            (dest_dir / "Attack from Mars (Bally 1995)" / "medias" / "(ScoreView) Attack from Mars (Bally 1995).mp4").write_bytes(b"MP4")
+            m_scan = post_json("/api/manage109/scan", {"dest_tables": str(dest_dir)})
+            assert m_scan["counts"]["total"] == 2, m_scan
+            m_prev = post_json(
+                "/api/manage109/display",
+                {"fulldmd_mode": "pup-video", "stems": ["Attack from Mars (Bally 1995)"], "dry_run": True},
+            )
+            assert len(m_prev["result"]["tables"]) == 1, m_prev
+            m_apply = post_json(
+                "/api/manage109/display",
+                {"fulldmd_mode": "pup-video", "stems": ["Attack from Mars (Bally 1995)"], "dry_run": False},
+            )
+            assert m_apply["result"]["counts"]["failed"] == 0, m_apply
+            assert m_apply["scan"]["counts"]["pup_video"] == 1, m_apply["scan"]
+            m_off = post_json(
+                "/api/manage109/display",
+                {"fulldmd_mode": "none", "stems": ["Attack from Mars (Bally 1995)"], "dry_run": False},
+            )
+            assert m_off["scan"]["counts"]["pup_video"] == 0, m_off["scan"]
+            m_med = post_json(
+                "/api/manage109/sync-media",
+                {"stems": ["Attack from Mars (Bally 1995)"], "update_media": False, "dry_run": True},
+            )
+            assert "result" in m_med, m_med
         finally:
             httpd.shutdown()
             httpd.server_close()

@@ -69,6 +69,13 @@ from ..executor import (
     execute_transfer,
     hardlink_execution_issue,
 )
+from ..manage109 import (
+    build_manage109_context,
+    execute_109_plans,
+    manage_109_b2s_overlays_action,
+    plan_109_display_actions,
+    scan_109_tables,
+)
 from ..models import (
     DEFAULT_CONFIG_NAME,
     DEFAULT_DEST_TABLES,
@@ -2425,5 +2432,78 @@ def run_self_test() -> int:
         assert execute_transfer(bm_ini_tr, dry_run=False) == "updated"
         bm_sv_after = read_ini_values(bm_ini_path).get("scoreview", {})
         assert bm_sv_after.get("priority.pup") == "40" and "scoreviewwidth" not in bm_sv_after, bm_sv_after
+
+        # Manage 10.9 direct post-retirement / new-table workflow (zero 10.8 dependency!)
+        m109_root = p2_dest.parent / "manage109_dest"
+        # Table A: Retired table with FullDMD video in medias/(ScoreView) -> switch pup-video -> none -> pup-video
+        ta_dir = m109_root / "AFM_Direct"
+        (ta_dir / "medias").mkdir(parents=True)
+        (ta_dir / "AFM_Direct.vpx").write_bytes(
+            build_compound_file({"GameStg": {"GameData": b'Const cGameName = "afm_113b"\nLoadVPM "01560000", "WPC.VBS", 3.26\n'}})
+        )
+        (ta_dir / "medias" / "(ScoreView) AFM_Direct.mp4").write_bytes(b"MP4VIDEO")
+        # Table B: Brand-new 3-screen B2S table dropped straight into 10.9 (no sidecar yet)
+        tb_dir = m109_root / "New3ScreenB2S"
+        tb_dir.mkdir(parents=True)
+        (tb_dir / "New3ScreenB2S.vpx").write_bytes(
+            build_compound_file({"GameStg": {"GameData": b'Const cGameName = "tw24_150"\nLoadVPM "01560000", "SAM.VBS", 3.26\n'}})
+        )
+        # Minimal valid 1920x1080 PNG header inside <DMDImage Value="..."/>
+        png_1920 = (
+            b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR"
+            + (1920).to_bytes(4, "big")
+            + (1080).to_bytes(4, "big")
+            + b"\x08\x02\x00\x00\x00\x00\x00\x00\x00"
+        )
+        tb_b2s = tb_dir / "New3ScreenB2S.directb2s"
+        tb_b2s.write_bytes(
+            b"<DirectB2SData><Images><DMDImage Value=\""
+            + base64.b64encode(png_1920)
+            + b"\"/></Images></DirectB2SData>"
+        )
+
+        mctx = build_manage109_context(m109_root)
+        mscanned = scan_109_tables(m109_root, mctx)
+        by_stem = {t.stem: t for t in mscanned}
+        assert by_stem["AFM_Direct"].scoreview_mode == "plain", by_stem["AFM_Direct"]
+        assert by_stem["New3ScreenB2S"].b2s_overlay_state == "eligible", by_stem["New3ScreenB2S"]
+        assert by_stem["New3ScreenB2S"].needs_attention is True
+
+        # Apply Animated Video + 3-screen B2S overlay directly in 10.9
+        m_plans = plan_109_display_actions(mscanned, mctx, fulldmd_mode="pup-video")
+        m_exec = execute_109_plans(m_plans, dry_run=False)
+        assert m_exec["counts"]["failed"] == 0, m_exec
+        assert (ta_dir / "pupvideos" / "afm_113b" / FULLDMD_PUP_MARKER).is_file()
+        assert (ta_dir / "pupvideos" / "afm_113b" / "displays.pup").is_file()
+        assert (tb_dir / f"New3ScreenB2S{B2S_OVERLAY_SIDECAR_SUFFIX}").is_file()
+        assert b'Target="ScoreView"' in tb_b2s.read_bytes()
+
+        # Re-scan confirms both upgraded cleanly
+        mscanned2 = scan_109_tables(m109_root, mctx)
+        by_stem2 = {t.stem: t for t in mscanned2}
+        assert by_stem2["AFM_Direct"].scoreview_mode == "pup-video", by_stem2["AFM_Direct"]
+        assert by_stem2["New3ScreenB2S"].scoreview_mode == "b2s-overlay", by_stem2["New3ScreenB2S"]
+
+        # Switch AFM_Direct to Off -> removes generated FullDMD PuP-Pack and clears Priority.PUP
+        m_off = execute_109_plans(
+            plan_109_display_actions(mscanned2, mctx, fulldmd_mode="none", stems=["AFM_Direct"]),
+            dry_run=False,
+        )
+        assert m_off["counts"]["failed"] == 0 and not (ta_dir / "pupvideos" / "afm_113b").exists(), m_off
+        assert "priority.pup" not in read_ini_values(ta_dir / "AFM_Direct.ini").get("scoreview", {})
+
+        # Remove & re-apply 3-screen B2S overlay via manage_109_b2s_overlays_action
+        rm_ov = manage_109_b2s_overlays_action(m109_root, "remove", ctx=mctx, stems=["New3ScreenB2S"], dry_run=False)
+        assert rm_ov["counts"]["removed"] == 1 and b'Target="ScoreView"' not in tb_b2s.read_bytes(), rm_ov
+        re_ov = manage_109_b2s_overlays_action(m109_root, "reapply", ctx=mctx, stems=["New3ScreenB2S"], dry_run=False)
+        assert re_ov["counts"]["applied"] == 1 and b'Target="ScoreView"' in tb_b2s.read_bytes(), re_ov
+
+        # CLI --switch-fulldmd dry-run + execute smoke test
+        cli_rc = run(
+            build_parser().parse_args(
+                ["--dest-tables", str(m109_root), "--switch-fulldmd", "pup-video", "--only", "AFM_Direct", "--execute"]
+            )
+        )
+        assert cli_rc == 0 and (ta_dir / "pupvideos" / "afm_113b" / FULLDMD_PUP_MARKER).is_file()
     print("self-test passed")
     return 0

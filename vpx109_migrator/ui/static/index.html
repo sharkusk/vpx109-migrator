@@ -20,6 +20,13 @@
 </div>
 
 <div id="banner" class="banner"></div>
+
+<div class="tab-bar" role="tablist">
+  <button type="button" class="tab-btn active" id="tab-btn-migrate" data-tab="migrate" role="tab" aria-selected="true">Migrate (10.8 &rarr; 10.9)</button>
+  <button type="button" class="tab-btn" id="tab-btn-manage" data-tab="manage" role="tab" aria-selected="false">Manage 10.9</button>
+</div>
+
+<div id="tab-migrate">
 <div id="resume-banner" class="banner banner-info" style="display:none;">
   <span id="resume-banner-text"></span>
   <button id="btn-resume-transition" type="button" class="btn-primary btn-sm">Scan &amp; Resume Verify / Retire</button>
@@ -333,6 +340,136 @@
       <button id="btn-open-html" type="button" style="display:none;">Open HTML Report</button>
       <button id="btn-dl-csv" type="button" style="display:none;">Download CSV</button>
       <button id="btn-execute" type="button" class="btn-ok">Migrate Selected Tables</button>
+    </div>
+  </div>
+</div>
+</div>
+
+<div id="tab-manage" style="display:none;">
+  <section class="panel" id="m109-paths-panel">
+    <div class="panel-header">
+      <div class="row">
+        <h2 style="margin:0;">Manage VPX 10.9 Tables <button type="button" class="info-btn" data-info="manage109_overview" title="Details about Manage 10.9" aria-label="Details about Manage 10.9">i</button></h2>
+        <span class="badge b-split">No 10.8 install required</span>
+      </div>
+      <button id="btn-m109-scan" type="button" class="btn-primary">Scan 10.9 Tables</button>
+    </div>
+    <div class="muted" style="font-size:12px; margin-bottom:10px;">
+      Inspect and update already-migrated or brand-new tables directly in your VPX 10.9 <code>Tables</code> folder &mdash; switch FullDMD modes (Animated Video / Static PNG / Off), process new 3-screen B2S overlays or PuP-Packs, re-apply overlays after updating a <code>.directb2s</code>, and sync Popper media / <code>.info</code>.
+    </div>
+    <div class="grid-2" style="gap:10px;">
+      <div class="field">
+        <label><span>VPX 10.9 Tables Folder</span><span class="status-dot">required</span></label>
+        <div class="input-row">
+          <input id="m109-dest_tables" type="text" placeholder="C:\VisualPinball109\Tables">
+          <button type="button" class="btn-sm browse-btn" data-browse-input="m109-dest_tables" data-kind="dir">Browse&hellip;</button>
+        </div>
+      </div>
+      <div class="field">
+        <label><span>Popper Media Folder (<code>POPMedia</code>)</span><span class="status-dot">optional</span></label>
+        <div class="input-row">
+          <input id="m109-popper_media" type="text" placeholder="C:\PinUPSystem\POPMedia\Visual Pinball X">
+          <button type="button" class="btn-sm browse-btn" data-browse-input="m109-popper_media" data-kind="dir">Browse&hellip;</button>
+        </div>
+      </div>
+      <div class="field">
+        <label><span>Popper Database (<code>PUPDatabase.db</code>)</span><span class="status-dot">optional</span></label>
+        <div class="input-row">
+          <input id="m109-popper_db" type="text" placeholder="C:\PinUPSystem\PUPDatabase.db">
+          <button type="button" class="btn-sm browse-btn" data-browse-input="m109-popper_db" data-kind="file">Browse&hellip;</button>
+        </div>
+      </div>
+      <div class="field">
+        <label><span>DMD Monitor Origin (<code>X,Y</code>)</span><span class="status-dot">auto on Windows</span></label>
+        <input id="m109-dmd_origin" type="text" placeholder="Auto (e.g. 6400,0)">
+      </div>
+    </div>
+  </section>
+
+  <section id="m109-results" style="display:none;">
+    <div id="m109-cards" class="cards"></div>
+
+    <div class="panel">
+      <div class="panel-header" style="margin-bottom:8px;">
+        <h2 style="margin:0;">Actions on Selected 10.9 Tables</h2>
+        <span id="m109-sel-summary" class="muted" style="font-size:12px;">0 selected</span>
+      </div>
+      <div class="m109-actions">
+        <div class="m109-card">
+          <div>
+            <div class="m109-card-title">Display &amp; FullDMD Mode <button type="button" class="info-btn" data-info="fulldmd_mode" title="Details about FullDMD background modes" aria-label="Details about FullDMD background modes">i</button></div>
+            <div class="m109-card-desc">Switch FullDMD backgrounds on existing tables or process display setup on brand-new 10.9 tables (3-screen B2S overlays, real PuP-Packs, or FullDMD).</div>
+          </div>
+          <div class="row" style="gap:6px; flex-wrap:wrap;">
+            <select id="m109-fulldmd-mode" style="flex:1; min-width:155px;">
+              <option value="pup-video">Animated Video (PuP-Pack)</option>
+              <option value="nix">Static PNG (.nix)</option>
+              <option value="none">Off (Plain DMD)</option>
+            </select>
+            <button id="btn-m109-display" type="button" class="btn-primary btn-sm">Preview &amp; Apply&hellip;</button>
+          </div>
+        </div>
+        <div class="m109-card">
+          <div>
+            <div class="m109-card-title">3-Screen B2S ScoreView Overlays</div>
+            <div class="m109-card-desc">Re-apply saved <code>&lt;DMD&gt;</code> overlays after downloading an updated <code>.directb2s</code> (or on new 3-screen tables), or cleanly restore original bytes.</div>
+          </div>
+          <div class="row" style="gap:6px; flex-wrap:wrap;">
+            <button id="btn-m109-b2s-reapply" type="button" class="btn-sm">Re-apply Overlays&hellip;</button>
+            <button id="btn-m109-b2s-remove" type="button" class="btn-sm">Remove Overlays&hellip;</button>
+          </div>
+        </div>
+        <div class="m109-card">
+          <div>
+            <div class="m109-card-title">Popper Media, <code>.info</code> &amp; Popper 10.9</div>
+            <div class="m109-card-desc">Sync updated Popper artwork &amp; metadata into 10.9 table folders, or register new 10.9 tables in PinUP Popper.</div>
+          </div>
+          <div class="row" style="gap:6px; flex-wrap:wrap; align-items:center;">
+            <label class="toggle" style="font-size:12px;"><input id="m109-update-media" type="checkbox" checked><span>Replace updated</span></label>
+            <button id="btn-m109-sync-media" type="button" class="btn-sm">Sync Media &amp; .info&hellip;</button>
+            <button id="btn-m109-popper-add" type="button" class="btn-sm">Add to Popper 10.9&hellip;</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="toolbar">
+      <input id="m109-q" type="search" placeholder="Filter 10.9 tables by name or ROM...">
+      <div id="m109-filter-pills" class="row"></div>
+      <div style="flex:1;"></div>
+      <button id="btn-m109-sel-vis" type="button" class="btn-sm">Select Visible</button>
+      <button id="btn-m109-desel-vis" type="button" class="btn-sm">Deselect</button>
+      <button id="btn-m109-sel-attn" type="button" class="btn-sm">Select Attention</button>
+    </div>
+
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th class="chk-col"><input id="m109-chk-master" type="checkbox" title="Toggle all visible"></th>
+            <th>Table</th>
+            <th>ROM</th>
+            <th>ScoreView / FullDMD</th>
+            <th>B2S Overlay</th>
+            <th>Background Media</th>
+            <th>Media / .info</th>
+            <th>Popper 10.9</th>
+          </tr>
+        </thead>
+        <tbody id="m109-rows"></tbody>
+      </table>
+    </div>
+  </section>
+</div>
+
+<div id="manage-preview-modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="m109-modal-title">
+  <div class="modal modal-wide">
+    <h3 id="m109-modal-title">Preview 10.9 Changes</h3>
+    <div id="m109-modal-sub" class="muted" style="font-size:13px;"></div>
+    <div id="m109-modal-details" class="modal-meta">Loading preview&hellip;</div>
+    <div class="modal-actions">
+      <button id="btn-m109-modal-cancel" type="button">Cancel</button>
+      <button id="btn-m109-modal-go" type="button" class="btn-ok">Apply Changes</button>
     </div>
   </div>
 </div>

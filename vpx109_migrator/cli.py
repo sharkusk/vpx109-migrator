@@ -22,7 +22,13 @@ from .discovery import (
     render_config_ini,
     suggest_dest_tables,
 )
-from .displays import manage_b2s_overlays
+from .displays import manage_b2s_overlays, parse_dmd_origin
+from .manage109 import (
+    build_manage109_context,
+    execute_109_plans,
+    plan_109_display_actions,
+    scan_109_tables,
+)
 from .executor import (
     compute_size_estimates,
     detect_existing_migrations,
@@ -174,6 +180,12 @@ def build_parser() -> argparse.ArgumentParser:
         choices=["reapply", "remove"],
         default=None,
         help="Re-apply (after downloading a new .directb2s) or cleanly remove migrator-embedded ScoreView DMD overlays in --dest-tables using *.b2s-overlay.json sidecars (pass --execute to apply)",
+    )
+    parser.add_argument(
+        "--switch-fulldmd",
+        choices=list(FULLDMD_MODES),
+        default=None,
+        help="Directly update FullDMD / ScoreView setup (pup-video, nix, or none) on migrated or new tables inside --dest-tables without needing 10.8 sources (pass --execute to apply)",
     )
     parser.add_argument("--self-test", action="store_true", help="Run parser checks and exit")
     return parser
@@ -511,6 +523,38 @@ def run(args: argparse.Namespace) -> int:
     if media_only and getattr(args, "no_media", False):
         args.no_media = False
     dry_run = not args.execute
+    if getattr(args, "switch_fulldmd", None):
+        layout = layout_for(args)
+        target_mode = normalize_fulldmd_mode(args.switch_fulldmd)
+        dmd_orig = parse_dmd_origin(args.dmd_origin) if getattr(args, "dmd_origin", None) else None
+        ctx = build_manage109_context(
+            layout.dest,
+            popper_media=layout.media_root,
+            popper_db=layout.popper_db,
+            source_vpx=layout.vpx_root,
+            pup_root=layout.pup_root,
+            dmd_origin=dmd_orig,
+        )
+        scanned = scan_109_tables(layout.dest, ctx, only=args.only or ())
+        plans = plan_109_display_actions(scanned, ctx, fulldmd_mode=target_mode)
+        res = execute_109_plans(plans, dry_run=dry_run)
+        prefix = "[DRY-RUN] " if dry_run else ""
+        print(f"{prefix}Manage 10.9 display / FullDMD ({target_mode}) in {layout.dest} ({len(scanned)} table(s) scanned):")
+        for item in res["tables"]:
+            print(f"  {item['stem']}:")
+            for act in item["items"]:
+                print(f"    {act['action']:7s} {act['name']}  ({act['note']}) [{act['status']}]")
+            for w in item["warnings"]:
+                print(f"    WARN    {w}")
+        cnt = res["counts"]
+        print(
+            f"\nSummary: tables_changed={len(res['tables'])} copied={cnt['copied']} created={cnt['created']} "
+            f"updated={cnt['updated']} extracted={cnt['extracted']} removed={cnt['removed']} failed={cnt['failed']}"
+        )
+        if dry_run:
+            print("Dry-run only. Pass --execute to apply.")
+        return 1 if cnt["failed"] else 0
+
     if getattr(args, "b2s_overlays", None):
         layout = layout_for(args)
         b2s_act = str(args.b2s_overlays)

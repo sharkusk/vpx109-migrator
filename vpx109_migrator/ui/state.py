@@ -84,6 +84,8 @@ class MigratorAppState:
         self.partial_new_counts: dict[str, int] = {}
         self.executed_stems: set[str] = set()
         self.archived_report_paths: set[str] = set()
+        self.manage109_ctx: core.Manage109Context | None = None
+        self.manage109_tables: list[core.Table109Status] = []
 
         self.cancel_event = threading.Event()
         self._job_counter = 0
@@ -917,21 +919,29 @@ class MigratorAppState:
         """Preview or execute adding migrated 10.9 tables to PinUP Popper's database."""
 
         with self.lock:
-            if not self.last_plans or self.last_dest is None:
-                raise ValueError("Run a scan first before importing tables into PinUP Popper.")
+            dest = self.last_dest or (self.manage109_ctx.dest_tables if self.manage109_ctx else None)
+            all_plans: list[core.TablePlan] = list(self.last_plans)
+            if self.manage109_tables:
+                seen_stems = {p.stem.casefold() for p in all_plans}
+                for t in self.manage109_tables:
+                    if t.stem.casefold() not in seen_stems:
+                        all_plans.append(core.TablePlan(stem=t.stem, vpx=t.vpx, dest_dir=t.table_dir, rom=t.rom or None))
+                        seen_stems.add(t.stem.casefold())
+            if not all_plans or dest is None:
+                raise ValueError("Run a scan first (in Migrate or Manage 10.9) before importing tables into PinUP Popper.")
             db = self._resolved_popper_db()
             if db is None or not db.is_file():
                 raise ValueError("Popper PUPDatabase.db was not found. Configure its path in Step 1.")
             if stems:
                 wanted = {s.casefold() for s in stems}
-                target_plans = [p for p in self.last_plans if p.stem.casefold() in wanted]
+                target_plans = [p for p in all_plans if p.stem.casefold() in wanted]
             else:
-                target_plans = list(self.last_plans)
+                target_plans = all_plans
             try:
                 res = core.execute_popper_add_109(
                     db,
                     target_plans,
-                    self.last_dest,
+                    dest,
                     emu_name=emu_name.strip() or core.DEFAULT_POPPER_109_EMU_NAME,
                     copy_playlists=bool(copy_playlists),
                     create_playlist=bool(copy_playlists),
@@ -942,7 +952,16 @@ class MigratorAppState:
             except (RuntimeError, FileNotFoundError) as exc:
                 raise ValueError(str(exc)) from exc
             if not dry_run:
-                self._refresh_transition_meta()
+                if self.last_plans:
+                    self._refresh_transition_meta()
+                if self.manage109_ctx is not None:
+                    self.manage109_ctx.popper_109_stems = {
+                        k.casefold()
+                        for k in core.load_popper_109_status(
+                            db, dest, emu109_name=emu_name.strip() or core.DEFAULT_POPPER_109_EMU_NAME
+                        ).games_109
+                    }
+                    self.manage109_tables = core.scan_109_tables(dest, self.manage109_ctx)
             mode_label = (
                 self.last_size_estimate.mode_label
                 if self.last_size_estimate is not None
@@ -1386,3 +1405,216 @@ class MigratorAppState:
 
     def cancel_job(self) -> None:
         self.cancel_event.set()
+
+    @staticmethod
+    def _serialize_manage109_table(t: core.Table109Status) -> dict[str, Any]:
+        return {
+            "stem": t.stem,
+            "rom": t.rom or "",
+            "uses_vpinmame": bool(t.uses_vpinmame),
+            "is_native_pupdmd": bool(t.is_native_pupdmd),
+            "scoreview_mode": t.scoreview_mode,
+            "b2s_overlay_state": t.b2s_overlay_state,
+            "has_nix": bool(t.has_nix),
+            "has_info": bool(t.has_info),
+            "media_count": int(t.media_count),
+            "bg_media_kind": t.bg_media_kind,
+            "bg_media_source": t.bg_media_source,
+            "in_popper_109": t.in_popper_109,
+            "needs_attention": bool(t.needs_attention),
+            "attention_reason": t.attention_reason,
+            "notes": list(t.notes),
+        }
+
+    def _manage109_summary(
+        self,
+        dest: Path,
+        tables: list[core.Table109Status],
+        ctx: core.Manage109Context,
+        ini_check: core.Vpx109IniCheckResult | None = None,
+    ) -> dict[str, Any]:
+        counts: dict[str, int] = {
+            "total": len(tables),
+            "pup_video": 0,
+            "nix": 0,
+            "b2s_overlay": 0,
+            "b2s_native": 0,
+            "b2s_needs_overlay": 0,
+            "pup_real": 0,
+            "plain": 0,
+            "needs_attention": 0,
+            "not_in_popper": 0,
+        }
+        for t in tables:
+            key = t.scoreview_mode.replace("-", "_")
+            if key in counts:
+                counts[key] += 1
+            if t.needs_attention:
+                counts["needs_attention"] += 1
+            if t.in_popper_109 is False:
+                counts["not_in_popper"] += 1
+        return {
+            "dest_tables": str(dest),
+            "tables": [self._serialize_manage109_table(t) for t in tables],
+            "counts": counts,
+            "has_ffmpeg": bool(ctx.ffmpeg),
+            "vpx109_ini_check": core.vpx109_ini_check_to_dict(ini_check) if ini_check is not None else None,
+        }
+
+    def manage109_scan(
+        self,
+        *,
+        dest_tables: str | None = None,
+        popper_media: str | None = None,
+        popper_db: str | None = None,
+        dmd_origin: str | None = None,
+    ) -> dict[str, Any]:
+        """Scan ``10.9/Tables`` directly (no 10.8 source tables required)."""
+        with self.lock:
+            dest_raw = (dest_tables if dest_tables is not None else self.paths.get("dest_tables", "")).strip()
+            media_raw = (popper_media if popper_media is not None else self.paths.get("popper_media", "")).strip()
+            db_raw = (popper_db if popper_db is not None else self.paths.get("popper_db", "")).strip()
+            vpx_raw = (self.paths.get("source_vpx") or "").strip()
+            pup_raw = (self.paths.get("pupvideos") or "").strip()
+            origin_raw = (dmd_origin if dmd_origin is not None else str(self.options.get("dmd_origin") or "")).strip()
+            if dest_tables is not None and dest_raw:
+                self.paths["dest_tables"] = dest_raw
+            if popper_media is not None:
+                self.paths["popper_media"] = media_raw
+            if popper_db is not None:
+                self.paths["popper_db"] = db_raw
+            scan_root_p = Path(self.scan_root) if self.scan_root else None
+
+        if not dest_raw:
+            raise ValueError("Set a VPX 10.9 Tables folder before scanning.")
+        dest = Path(dest_raw)
+        if not dest.is_dir():
+            raise ValueError(f"VPX 10.9 Tables folder does not exist: {dest}")
+
+        dmd_orig = core.parse_dmd_origin(origin_raw) if origin_raw else None
+        ctx = core.build_manage109_context(
+            dest,
+            popper_media=Path(media_raw) if media_raw else None,
+            popper_db=Path(db_raw) if db_raw else None,
+            source_vpx=Path(vpx_raw) if vpx_raw else None,
+            pup_root=Path(pup_raw) if pup_raw else None,
+            scan_root=scan_root_p,
+            dmd_origin=dmd_orig,
+        )
+        tables = core.scan_109_tables(dest, ctx)
+        ini_check: core.Vpx109IniCheckResult | None = None
+        try:
+            ini_check = core.inspect_vpx109_ini(
+                dest_tables=dest,
+                dmd_monitor=ctx.dmd_mon,
+                dof_check=self.last_dof_check,
+            )
+        except Exception:
+            ini_check = None
+
+        with self.lock:
+            self.manage109_ctx = ctx
+            self.manage109_tables = tables
+            if ini_check is not None:
+                self.last_vpx109_ini_check = ini_check
+                self.last_dest = dest
+
+        return self._manage109_summary(dest, tables, ctx, ini_check)
+
+    def manage109_display(
+        self,
+        *,
+        fulldmd_mode: str = "pup-video",
+        stems: list[str] | None = None,
+        dry_run: bool = True,
+    ) -> dict[str, Any]:
+        """Preview or apply FullDMD / ScoreView / 3-screen B2S / PuP-Pack display actions on 10.9 tables."""
+        with self.lock:
+            ctx = self.manage109_ctx
+            tables = list(self.manage109_tables)
+        if ctx is None:
+            raise ValueError("Scan your 10.9 Tables folder first.")
+
+        mode = core.normalize_fulldmd_mode(fulldmd_mode)
+        plans = core.plan_109_display_actions(tables, ctx, fulldmd_mode=mode, stems=stems or ())
+        res = core.execute_109_plans(plans, dry_run=dry_run)
+        payload: dict[str, Any] = {"fulldmd_mode": mode, "result": res}
+        if not dry_run:
+            fresh = core.scan_109_tables(ctx.dest_tables, ctx)
+            with self.lock:
+                self.manage109_tables = fresh
+            payload["scan"] = self._manage109_summary(ctx.dest_tables, fresh, ctx, self.last_vpx109_ini_check)
+        return payload
+
+    def manage109_b2s_overlays(
+        self,
+        *,
+        action: str = "reapply",
+        stems: list[str] | None = None,
+        dry_run: bool = True,
+    ) -> dict[str, Any]:
+        """Preview or apply 3-screen B2S ScoreView overlay reapply/remove on 10.9 tables."""
+        if action not in {"reapply", "remove"}:
+            raise ValueError("action must be 'reapply' or 'remove'.")
+        with self.lock:
+            ctx = self.manage109_ctx
+        if ctx is None:
+            raise ValueError("Scan your 10.9 Tables folder first.")
+
+        res = core.manage_109_b2s_overlays_action(
+            ctx.dest_tables,
+            action,
+            ctx=ctx,
+            stems=stems or (),
+            dry_run=dry_run,
+        )
+        payload: dict[str, Any] = {"action": action, "dry_run": dry_run, "result": res}
+        if not dry_run:
+            fresh = core.scan_109_tables(ctx.dest_tables, ctx)
+            with self.lock:
+                self.manage109_tables = fresh
+            payload["scan"] = self._manage109_summary(ctx.dest_tables, fresh, ctx, self.last_vpx109_ini_check)
+        return payload
+
+    def manage109_sync_media(
+        self,
+        *,
+        stems: list[str] | None = None,
+        update_media: bool = False,
+        skip_menu_media: bool = False,
+        dry_run: bool = True,
+    ) -> dict[str, Any]:
+        """Preview or apply Popper media & ``.info`` sync on selected (or all) 10.9 tables."""
+        with self.lock:
+            ctx = self.manage109_ctx
+            paths_copy = dict(self.paths)
+            opts_copy = dict(self.options)
+        if ctx is None:
+            raise ValueError("Scan your 10.9 Tables folder first.")
+
+        paths_copy["dest_tables"] = str(ctx.dest_tables)
+        opts_copy["copy_media"] = True
+        opts_copy["update_media"] = bool(update_media)
+        opts_copy["skip_menu_media"] = bool(skip_menu_media)
+        args = self._build_args(paths_copy, opts_copy, media_only=True, execute=not dry_run)
+        cabinet = core.Cabinet.open(args)
+        popper_db_p = self._resolved_popper_db()
+        popper_games = core.load_popper_games(popper_db_p, prefer_109=True) if popper_db_p else {}
+
+        stem_filter = {s.casefold() for s in (stems or []) if s}
+        plans: list[core.TablePlan] = []
+        for table_dir, vpx in core.discover_dest_tables(ctx.dest_tables):
+            if stem_filter and vpx.stem.casefold() not in stem_filter:
+                continue
+            plan = core.plan_media_only(table_dir, vpx, cabinet, popper_games, update_media=bool(update_media))
+            if plan.transfers:
+                plans.append(plan)
+
+        res = core.execute_109_plans(plans, dry_run=dry_run)
+        payload: dict[str, Any] = {"dry_run": dry_run, "result": res}
+        if not dry_run:
+            fresh = core.scan_109_tables(ctx.dest_tables, ctx)
+            with self.lock:
+                self.manage109_tables = fresh
+            payload["scan"] = self._manage109_summary(ctx.dest_tables, fresh, ctx, self.last_vpx109_ini_check)
+        return payload
