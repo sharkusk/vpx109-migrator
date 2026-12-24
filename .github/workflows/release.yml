@@ -81,6 +81,13 @@ jobs:
             Copy-Item $f -Destination $scriptsDir
           }
 
+          # Copy the vpx109_migrator package (including UI static assets, excluding __pycache__ / *.pyc)
+          foreach ($destRoot in @($portableDir, $scriptsDir)) {
+            Copy-Item -Path "vpx109_migrator" -Destination "$destRoot\vpx109_migrator" -Recurse -Force
+            Get-ChildItem -Path "$destRoot\vpx109_migrator" -Recurse -Directory -Filter "__pycache__" | Remove-Item -Recurse -Force
+            Get-ChildItem -Path "$destRoot\vpx109_migrator" -Recurse -File -Filter "*.pyc" | Remove-Item -Force
+          }
+
           Expand-Archive -Path "build\python-embed.zip" -DestinationPath "$portableDir\python" -Force
 
           # Allow the embedded Python runtime to import sibling modules in the parent folder

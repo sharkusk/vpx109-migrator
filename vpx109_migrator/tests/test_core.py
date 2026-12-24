@@ -1,0 +1,2429 @@
+"""Comprehensive built-in self-test suite for vpx109_migrator core modules."""
+
+from __future__ import annotations
+
+import argparse
+import base64
+import json
+import sqlite3
+import struct
+import sys
+import tempfile
+import zipfile
+from pathlib import Path
+
+from ..cfb import (
+    CompoundFileReader,
+    build_compound_file,
+    empty_compound_file,
+    olefile,
+    read_vpreg_storages,
+)
+from ..cli import _explicit_cli_dests, build_parser, run
+from ..diagnostics import (
+    DofCheckResult,
+    VpmRegistryOverride,
+    apply_vpx109_ini_fixes,
+    format_dof_checklist_cli,
+    format_dof_checklist_html,
+    format_vpx109_ini_checklist_cli,
+    format_vpx109_ini_checklist_html,
+    inspect_dof_config,
+    inspect_vpx109_ini,
+    read_ini_values,
+)
+from ..discovery import (
+    apply_config_to_args,
+    discover_cabinet,
+    load_aliases,
+    load_config_ini,
+    render_config_ini,
+    suggest_dest_tables,
+)
+from ..displays import (
+    B2S_OVERLAY_SIDECAR_SUFFIX,
+    DisplayMonitor,
+    INI_DELETE_KEY,
+    build_scoreview_override,
+    directb2s_dmd_info,
+    find_ffmpeg,
+    ini_section_matches,
+    keep_displays_media_folders,
+    load_dmddevice_global_geometry,
+    load_dmddevice_overrides,
+    load_dmddevice_settings,
+    load_pinup_monitors,
+    load_pinup_topper_on_scoreview,
+    load_screenres_summary,
+    manage_b2s_overlays,
+    merge_ini_section,
+    parse_b2s_table_settings_xml,
+    parse_dmd_origin,
+    render_nix_layout,
+    resolve_cabinet_monitors,
+    resolve_default_dmd_cutout,
+)
+from ..executor import (
+    compute_size_estimates,
+    detect_existing_migrations,
+    execute_transfer,
+    hardlink_execution_issue,
+)
+from ..models import (
+    DEFAULT_CONFIG_NAME,
+    DEFAULT_DEST_TABLES,
+    DEFAULT_POPPER_DB,
+    DEFAULT_POPPER_MEDIA,
+    DEFAULT_PUPVIDEOS,
+    DEFAULT_SOURCE_ROMS,
+    DEFAULT_SOURCE_TABLES,
+    DEFAULT_SOURCE_VPINMAME,
+    DEFAULT_SOURCE_VPMALIAS,
+    DEFAULT_SOURCE_VPX,
+    DirCache,
+    ScriptInfo,
+    SizeEstimate,
+    TablePlan,
+    Transfer,
+    classify_warning,
+    ignore_keys,
+    ignored_table,
+    parse_parked_b2s,
+    read_text,
+    split_warnings,
+    zip_index,
+)
+from ..planner import (
+    Cabinet,
+    _add,
+    _attach_rom,
+    _dir_is_music_only,
+    _find_parked_backglasses,
+    _plan_cleanup_empty_pup,
+    _plan_color_and_sound,
+    _plan_dmd,
+    _plan_dynamic_music,
+    _plan_media,
+    _plan_music,
+    _plan_pup,
+    _plan_rom,
+    _plan_vpreg,
+    _table_file_transfers,
+    analyze_table,
+    apply_share_policy,
+    find_orphan_sidecar_dirs,
+    find_sibling_sidecars,
+    format_orphan_sidecars_html,
+    index_media,
+    load_gamelist_families,
+    plan_media_only,
+    resolve_layout,
+    resolve_rom,
+    split_set_parents,
+)
+from ..popper import (
+    PopperRecord,
+    build_table_info,
+    default_retire_staging_root,
+    execute_popper_add_109,
+    execute_retire_tables,
+    list_retired_batches,
+    load_last_scan_options,
+    load_migration_state,
+    load_popper_games,
+    merge_table_info,
+    restore_retired_table,
+    save_last_scan_options,
+    set_table_verification_state,
+)
+from ..pup import (
+    FULLDMD_PUP_MARKER,
+    _dir_has_real_files,
+    inspect_pup_screens,
+    normalize_fulldmd_mode,
+    render_pup_displays_json,
+)
+from ..reporting import archive_existing_report, write_html_report
+from ..script_parser import eval_vbs_expr, parse_script
+
+def run_self_test() -> int:
+    """Check the script parser, alias resolution, and the empty VPReg document."""
+
+    medieval = """
+    'Const cGameName = "mm_10"
+    Const cGameName="mm_109c" 'Unofficial
+    .GameName = cGameName
+    ExecuteGlobal GetTextFile("core.vbs")
+    ExecuteGlobal GetTextFile("controller.vbs")
+    """
+    info = parse_script(medieval)
+    assert info.roms == ["mm_109c"], info.roms
+    assert info.alternate_roms == ["mm_10"], info.alternate_roms
+    switched = """
+    'Const cGameName = "mm_10"
+    'Const cGameName = "mm_109"
+    '  If cGameName = "jd_l1" Then
+    '  cGameName = "rom_name"
+    Const cGameName = "mm_109c"
+    """
+    switched_info = parse_script(switched)
+    assert switched_info.roms == ["mm_109c"]
+    assert switched_info.alternate_roms == ["mm_10", "mm_109"], switched_info.alternate_roms
+
+    sample = PopperRecord(
+        rom="afm_113",
+        display="Attack from Mars (Bally 1995)",
+        year=1995,
+        manufacturer="Bally",
+        authors=["G5k", "DJRobX"],
+        ipdb="3781",
+        tags=["FastFlips", "PuP-Pack"],
+        designer="Brian Eddy",
+        players=4,
+        game_type="SS",
+        theme="Aliens - Martians - Fantasy",
+        version="1.1",
+        last_run="2025-10-26T20:14:05",
+        start_count=53,
+        run_time=6881,
+    )
+    document = json.loads(build_table_info(sample, sample.display, "afm_113b"))
+    assert document["Info"]["Title"] == sample.display
+    assert document["Info"]["ROM"] == "afm_113b"
+    assert document["Info"]["Year"] == 1995
+    assert document["Info"]["Designer"] == "Brian Eddy"
+    assert document["User"]["StartCount"] == 53
+    assert document["User"]["Tags"] == ["FastFlips", "PuP-Pack"]
+    assert "VPX" not in document
+    assert "Description" not in document["Info"]
+    bare = json.loads(build_table_info(None, "No Database", None))
+    assert bare == {"Info": {"Title": "No Database"}}
+    assert [name.casefold() for name in info.includes] == ["core.vbs", "controller.vbs"]
+
+    wizard = r"""
+    Const cGameName = "woz_original"
+    Const tempcGameName = "WoZ"
+    DirName = curDir & "\" & tempcGameName & ".UltraDMD"
+    UltraDMD.SetProjectFolder DirName
+    """
+    info = parse_script(wizard)
+    assert info.roms == ["woz_original"], info.roms
+    assert info.project_folders == ["WoZ.UltraDMD"], info.project_folders
+
+    jaws = r"""
+    Const cGameName = "Jaws"
+    Sub myPlayMusicForMode(Mode)
+    Case 1: song = "Jaws\Music_Theme.mp3": endmusic: playmusic song
+    End Sub
+    UltraDMD.SetProjectFolder curDir & "\Jaws.UltraDMD"
+    """
+    info = parse_script(jaws)
+    assert info.roms == ["Jaws"]
+    assert info.music == [r"Jaws\Music_Theme.mp3"], info.music
+    assert info.dynamic_music == 1, info.dynamic_music
+    assert info.project_folders == ["Jaws.UltraDMD"], info.project_folders
+
+    kiss = """
+    ExecuteGlobal GetTextFile("core.vbs")
+    ExecuteGlobal GetTextFile("KISSMusic.vbs")
+    Const cGameName = "kiss_original_2016"
+    """
+    info = parse_script(kiss)
+    assert "KISSMusic.vbs" in info.includes
+    assert "core.vbs" in info.includes
+
+    # Scared Stiff: `If cGameName = "SS_01" then` is a comparison, not an active override,
+    # while SS_01 is still collected into alternate_roms so all potential ROMs are copied.
+    scared = """
+    'Const cGameName = "SS_01"
+    Const cGameName = "SS_15"
+    If cGameName = "SS_01" then
+        x = 1
+    End If
+    """
+    scared_info = parse_script(scared)
+    assert scared_info.roms == ["SS_15"], scared_info.roms
+    assert "SS_01" in scared_info.alternate_roms, scared_info.alternate_roms
+
+    # Twilight Zone: Select Case Romset evaluates Romset = 0 -> tz_94ch active, tz_94h alternate.
+    tz = """
+    Romset = 0
+    Select Case Romset
+    Case 0: cGameName = "tz_94ch"
+    Case 1: cGameName = "tz_94h"
+    End Select
+    """
+    tz_info = parse_script(tz)
+    assert tz_info.roms == ["tz_94ch"], tz_info.roms
+    assert tz_info.alternate_roms == ["tz_94h"], tz_info.alternate_roms
+
+    # Black Hole: single-line If RomSet = N then cGameName=...
+    bh = """
+    RomSet = 5
+    If RomSet = 1 then cGameName="blckhole":DisplayTimer6.Enabled = true End If
+    If RomSet = 5 then cGameName="blkhole7":DisplayTimer7.Enabled = true End If
+    If RomSet = 6 then cGameName="blkhol7s":DisplayTimer7.Enabled = true End If
+    """
+    bh_info = parse_script(bh)
+    assert bh_info.roms == ["blkhole7"], bh_info.roms
+    assert set(bh_info.alternate_roms) == {"blckhole", "blkhol7s"}, bh_info.alternate_roms
+
+    # Haunted House: multi-line If/Else/End If
+    hh = """
+    Dim RomSet: RomSet = 1
+    If RomSet = 1 then
+        cGameName = "hh"
+    Else
+        cGameName = "hh7"
+    End If
+    """
+    hh_info = parse_script(hh)
+    assert hh_info.roms == ["hh"], hh_info.roms
+    assert hh_info.alternate_roms == ["hh7"], hh_info.alternate_roms
+
+    # Comma-separated Const, `&` inside quotes, comment ending with ` _`, FlexDMD, PuP, VPinSPA
+    misc = r"""
+    ' A comment ending in underscore _
+    Const cGameName="poto",UseSolenoids=2
+    Const myGameName = "gameofthrones"
+    Const pGameName = "IM_LOTB"
+    cPuPPack = "pup-pack_name"
+    PuPlayer.B2SInit "", pGameName
+    .ProjectFolder = ".\" & myGameName & ".FlexDMD\"
+    Dim MusicSubDirectory : MusicSubDirectory = "TNA\"
+    playmedia "player1.wav", "Music", pAudio
+    PlayMusic "gotham" & INT(RND*4)+1 & ".mp3"
+    SaveValue cGameName, "HighScore1", 100
+    Set Controller = CreateObject("VPinSPA.Controller")
+    """
+    misc_info = parse_script(misc)
+    assert misc_info.roms == ["poto"], misc_info.roms
+    assert misc_info.pup_packs == ["IM_LOTB"], misc_info.pup_packs
+    assert "gameofthrones.FlexDMD" in misc_info.project_folders, misc_info.project_folders
+    assert "TNA" in misc_info.music_folders, misc_info.music_folders
+    assert "gotham" in misc_info.music_prefixes, misc_info.music_prefixes
+    assert "player1.wav" not in misc_info.music, misc_info.music
+    assert "poto" in misc_info.vpreg_keys, misc_info.vpreg_keys
+    assert misc_info.uses_vpinspa is True
+    assert eval_vbs_expr('"Cheech & Chong" & " - Trip"', {}, False) == "Cheech & Chong - Trip"
+
+    with tempfile.TemporaryDirectory() as temp:
+        root = Path(temp)
+        roms = root / "roms"
+        roms.mkdir()
+        parent = roms / "afm_113.zip"
+        child = roms / "afm_113b.zip"
+        parent.write_bytes(b"p" * 1000)
+        child.write_bytes(b"c" * 100)
+        (roms / "mm_10.zip").write_bytes(b"p" * 5000)
+        (roms / "mm_109.zip").write_bytes(b"s" * 100)
+        (roms / "mm_109c.zip").write_bytes(b"c" * 100)
+        (roms / "acd_170.zip").write_bytes(b"p" * 1000)
+        (roms / "acd_170hc.zip").write_bytes(b"f" * 900)
+        zips = zip_index(roms, DirCache())
+        aliases = {"afm_113bw": "afm_113", "taf_l7_bw": "taf_l7"}
+        owned, chain = resolve_rom("afm_113b", aliases, zips)
+        assert owned == child and chain == [], (owned, chain)
+        parents = split_set_parents(child, zips)
+        assert [path.name for path, _reason in parents] == ["afm_113.zip"], parents
+        medieval = zips["mm_109c"]
+        assert [path.name for path, _reason in split_set_parents(medieval, zips)] == ["mm_10.zip"]
+        full, _chain = resolve_rom("acd_170hc", aliases, zips)
+        assert full is not None and split_set_parents(full, zips) == []
+        aliased, chain = resolve_rom("afm_113bw", aliases, zips)
+        assert aliased == parent and chain == ["afm_113"], (aliased, chain)
+        missing, chain = resolve_rom("taf_l7_bw", aliases, zips)
+        assert missing is None and chain == ["taf_l7"]
+
+        # gamelist.txt family split-set parent resolution (non-prefix tz_94h -> tz_92, ignoring tz_p4)
+        for zname, members in [
+            ("tz_92.zip", {"tzone9_2.rom": b"a" * 300, "tzu14_l2.rom": b"b" * 1000}),
+            ("tz_94h.zip", {"tz_94h.rom": b"c" * 300}),
+            ("tz_p4.zip", {"tz_p4.rom": b"d" * 300, "u14.rom": b"e" * 1500, "u15.rom": b"f" * 500}),
+        ]:
+            with zipfile.ZipFile(roms / zname, "w") as zf:
+                for mname, mdata in members.items():
+                    zf.writestr(mname, mdata)
+        gamelist_path = root / "gamelist.txt"
+        gamelist_path.write_text(
+            "| Twilight Zone (9.2)              |  Yes  |  Yes  | Yes(2)|  Yes  | tz_92    |\n"
+            "| Twilight Zone (9.4H)             |  Yes  |  Yes  | Yes(2)|  Yes  | tz_94h   |\n"
+            "| Twilight Zone (P-4 Prototype)    |  Yes  |  Yes  | Yes(2)|  Yes  | tz_p4    |\n",
+            encoding="utf-8",
+        )
+        zips_tz = zip_index(roms, DirCache())
+        families = load_gamelist_families(root)
+        tz_parents = split_set_parents(zips_tz["tz_94h"], zips_tz, gamelist_families=families)
+        assert [p.name for p, _r in tz_parents] == ["tz_92.zip"], tz_parents
+
+        def make_cabinet(**overrides: object) -> Cabinet:
+            values: dict[str, object] = dict(
+                vpx_root=root,
+                vpinmame=root,
+                tables=root,
+                music=root,
+                pov_dir=root,
+                scripts_dir=root,
+                user_dir=root,
+                media_root=root,
+                pup_root=root,
+                dest=root / "out",
+                vpxtool=None,
+                cache=DirCache(),
+                aliases={},
+                zips=zips,
+                nvram={},
+                cfg={},
+                altsound={},
+                altcolor={},
+                pupvideos={},
+                povs={},
+                scripts={},
+                user_files={},
+                dmd_dirs={},
+                media={},
+                media_labels={},
+                music_by_name={},
+                empty_vpreg=False,
+                parked_b2s=("auto", ()),
+                split_parents=True,
+            )
+            values.update(overrides)
+            return Cabinet(**values)  # type: ignore[arg-type]
+
+        active = TablePlan(stem="Medieval Madness", vpx=root / "MM.vpx", dest_dir=root / "out" / "MM")
+        active.rom = "mm_109c"
+        _attach_rom(active, make_cabinet(), "mm_109c", "")
+        assert active.parent_roms == ["mm_10"], active.parent_roms
+        parent_notes = [item.note for item in active.transfers if item.kind == "rom-parent"]
+        assert parent_notes == [
+            "split-set parent (zip under 2 MB and parent more than twice as large)"
+        ], parent_notes
+        disabled = TablePlan(
+            stem="Medieval Madness", vpx=root / "MM.vpx", dest_dir=root / "out" / "MM2"
+        )
+        disabled.rom = "mm_109c"
+        _attach_rom(disabled, make_cabinet(split_parents=False), "mm_109c", "")
+        assert disabled.parent_roms == []
+        assert any(item.kind == "rom" for item in disabled.transfers)
+
+        # Aliased ROM NVRAM seeding & aliased colorization file renaming & .pac warning
+        nv_file = root / "afm_113.nv"
+        nv_file.write_bytes(b"nv")
+        ac_dir = root / "altcolor" / "afm_113"
+        ac_dir.mkdir(parents=True)
+        (ac_dir / "afm_113.cRZ").write_bytes(b"serum")
+        pac_dir = root / "altcolor" / "gw_l5"
+        pac_dir.mkdir(parents=True)
+        (pac_dir / "pin2dmd.pac").write_bytes(b"pac")
+        alias_plan = TablePlan(stem="AFM BW", vpx=root / "AFM.vpx", dest_dir=root / "out" / "AFM")
+        alias_plan.rom = "afm_113bw"
+        cab_alias = make_cabinet(
+            aliases={"afm_113bw": "afm_113"},
+            nvram={"afm_113": nv_file},
+            altcolor={"afm_113": ac_dir, "gw_l5": pac_dir},
+        )
+        _attach_rom(alias_plan, cab_alias, "afm_113bw", "")
+        _plan_color_and_sound(alias_plan, cab_alias)
+        alias_dests = [t.dest.relative_to(alias_plan.dest_dir).as_posix() for t in alias_plan.transfers]
+        assert "pinmame/nvram/afm_113bw.nv" in alias_dests, alias_dests
+        assert "serum/afm_113bw/afm_113bw.cRZ" in alias_dests, alias_dests
+        pac_plan = TablePlan(stem="GW", vpx=root / "GW.vpx", dest_dir=root / "out" / "GW")
+        pac_plan.rom = "gw_l5"
+        _plan_color_and_sound(pac_plan, cab_alias)
+        assert any(".pac" in w for w in pac_plan.warnings), pac_plan.warnings
+
+        # Pure-Python OLE compound file round-trip (mini-stream + regular-sector stream) & VPReg split
+        vpreg_data = build_compound_file(
+            {
+                "MyTable": {"HighScore1": b"123456", "BigBlob": b"X" * 5000},
+                "OtherTable": {"Credits": b"\x01\x00"},
+            }
+        )
+        shared = root / "User" / "VPReg.stg"
+        shared.parent.mkdir()
+        shared.write_bytes(vpreg_data)
+        parsed_storages = read_vpreg_storages(shared)
+        assert "mytable" in parsed_storages and "othertable" in parsed_storages
+        assert parsed_storages["mytable"][1]["HighScore1"] == b"123456"
+        assert parsed_storages["mytable"][1]["BigBlob"] == b"X" * 5000
+        if olefile is not None:
+            ole_check = olefile.OleFileIO(str(shared))
+            try:
+                assert ole_check.openstream(["MyTable", "HighScore1"]).read() == b"123456"
+                assert ole_check.openstream(["MyTable", "BigBlob"]).read() == b"X" * 5000
+            finally:
+                ole_check.close()
+
+        split_plan = TablePlan(stem="T", vpx=root / "T.vpx", dest_dir=root / "out" / "TSplit")
+        _plan_vpreg(
+            split_plan,
+            make_cabinet(user_files={"vpreg.stg": shared}, vpreg_storages=parsed_storages),
+            ScriptInfo(uses_vpreg=True, vpreg_keys=["MyTable"]),
+        )
+        assert split_plan.transfers[0].action == "CREATE"
+        assert split_plan.transfers[0].payload is not None
+        assert split_plan.warnings == []
+        split_out = root / "split_out.stg"
+        split_out.write_bytes(split_plan.transfers[0].payload)
+        split_back = read_vpreg_storages(split_out)
+        assert set(split_back.keys()) == {"mytable"}, split_back.keys()
+        assert split_back["mytable"][1]["HighScore1"] == b"123456"
+        assert split_back["mytable"][1]["BigBlob"] == b"X" * 5000
+
+        saving = ScriptInfo(uses_vpreg=True)
+        copied = TablePlan(stem="T", vpx=root / "T.vpx", dest_dir=root / "out" / "T")
+        _plan_vpreg(copied, make_cabinet(user_files={"vpreg.stg": shared}), saving)
+        assert copied.transfers[0].source == shared and copied.transfers[0].action == "COPY"
+        assert "every table" in copied.warnings[0]
+        emptied = TablePlan(stem="T", vpx=root / "T.vpx", dest_dir=root / "out" / "T2")
+        _plan_vpreg(
+            emptied, make_cabinet(user_files={"vpreg.stg": shared}, empty_vpreg=True), saving
+        )
+        assert emptied.transfers[0].action == "CREATE" and emptied.transfers[0].source is None
+        assert "created empty" in emptied.warnings[0]
+        quiet = TablePlan(stem="T", vpx=root / "T.vpx", dest_dir=root / "out" / "T3")
+        _plan_vpreg(quiet, make_cabinet(user_files={"vpreg.stg": shared}), ScriptInfo())
+        assert quiet.transfers[0].action == "CREATE" and quiet.warnings == []
+        only = TablePlan(stem="Only", vpx=root / "Only.vpx", dest_dir=root / "out" / "Only")
+        only_vpx = root / "Only.vpx"
+        only_vpx.write_bytes(b"vpx")
+        _add(only, "COPY", only_vpx, only.dest_dir / only_vpx.name, "vpx")
+        _add(only, "COPY", shared, only.dest_dir / "user" / "VPReg.stg", "vpreg", "shared registry")
+        apply_share_policy([only], move=True)
+        kept = {item.kind: item.action for item in only.transfers}
+        assert kept["vpx"] == "MOVE" and kept["vpreg"] == "COPY", kept
+
+        # Hardlink mode links immutable assets and copies mutable state; scan error downgrades --move.
+        apply_share_policy([only], move=False, hardlink=True)
+        linked = {item.kind: item.action for item in only.transfers}
+        assert linked["vpx"] == "LINK" and linked["vpreg"] == "COPY", linked
+        est_link = compute_size_estimates([only], hardlink=True)
+        assert est_link.link_bytes == 3 and est_link.copy_bytes == shared.stat().st_size
+        assert est_link.estimated_new_same_drive == shared.stat().st_size
+        assert est_link.estimated_new_cross_drive == 3 + shared.stat().st_size
+        assert only.size_bytes == 3 + shared.stat().st_size
+        assert only.new_disk_bytes == shared.stat().st_size
+
+        apply_share_policy([only], move=True, hardlink=False)
+        est_move = compute_size_estimates([only], move=True)
+        assert est_move.move_bytes == 3 and est_move.estimated_new_same_drive == shared.stat().st_size
+
+        failed_plan = TablePlan(stem="Bad", vpx=root / "Bad.vpx", dest_dir=root / "out" / "Bad", error="boom")
+        downgraded = apply_share_policy([only, failed_plan], move=True)
+        assert downgraded is True
+        assert all(t.action == "COPY" for t in only.transfers)
+
+        media_root = root / "POPMedia" / "Visual Pinball X"
+        (media_root / "Menu").mkdir(parents=True)
+        (media_root / "Menu" / "Attack.mp4").write_bytes(b"m")
+        (media_root / "System").mkdir()
+        (media_root / "Topper").mkdir()
+        (media_root / "Topper" / "Attack.mp4").write_bytes(b"t")
+        (media_root / "Backglass").mkdir()
+        (media_root / "Backglass" / "Attack.mp4").write_bytes(b"b")
+        (media_root / "Backglass" / "Attack(1).mp4").write_bytes(b"b2")
+        indexed, labels = index_media(media_root, DirCache(), skip_menu=False)
+        assert "system" not in indexed and "menu" in indexed
+        assert labels["topper"] == "Topper" and labels["backglass"] == "Backglass" and labels["menu"] == "Menu"
+        indexed_skip, _ = index_media(media_root, DirCache(), skip_menu=True)
+        assert "menu" not in indexed_skip
+        media_plan = TablePlan(stem="Attack v2", vpx=root / "Attack v2.vpx", dest_dir=root / "out" / "Attack v2")
+        _plan_media(
+            media_plan,
+            make_cabinet(media=indexed, media_labels=labels),
+            PopperRecord(game_name="Attack"),
+        )
+        copied_names = [item.dest.name for item in media_plan.transfers]
+        assert "(Topper) Attack v2.mp4" in copied_names, copied_names
+        assert "(Backglass) Attack v2.mp4" in copied_names, copied_names
+        assert "(Backglass) Attack v2(1).mp4" in copied_names, copied_names
+        # Menu promotes to (ScoreView) when FullDMD is absent
+        assert "(ScoreView) Attack v2.mp4" in copied_names, copied_names
+        assert "Popper Playfield" in media_plan.missing and "Popper Wheel" in media_plan.missing
+        # When both Menu and DMD are present, Menu (full-screen ScoreView bg) promotes to (ScoreView) and DMD stays (DMD)
+        (media_root / "DMD").mkdir()
+        (media_root / "DMD" / "Attack.mp4").write_bytes(b"dmd")
+        indexed2, labels2 = index_media(media_root, DirCache(), skip_menu=False)
+        media_plan2 = TablePlan(stem="Attack v2", vpx=root / "Attack v2.vpx", dest_dir=root / "out" / "Attack v2")
+        _plan_media(
+            media_plan2,
+            make_cabinet(media=indexed2, media_labels=labels2),
+            PopperRecord(game_name="Attack"),
+        )
+        sv_tr = next(tr for tr in media_plan2.transfers if tr.dest.name == "(ScoreView) Attack v2.mp4")
+        assert sv_tr.source is not None and sv_tr.source.parent.name == "Menu"
+        assert any(tr.dest.name == "(DMD) Attack v2.mp4" for tr in media_plan2.transfers)
+        # When Menu is skipped/absent, DMD falls back to (ScoreView)
+        indexed3, labels3 = index_media(media_root, DirCache(), skip_menu=True)
+        media_plan3 = TablePlan(stem="Attack v2", vpx=root / "Attack v2.vpx", dest_dir=root / "out" / "Attack v2")
+        _plan_media(
+            media_plan3,
+            make_cabinet(media=indexed3, media_labels=labels3),
+            PopperRecord(game_name="Attack"),
+        )
+        sv_tr3 = next(tr for tr in media_plan3.transfers if tr.dest.name == "(ScoreView) Attack v2.mp4")
+        assert sv_tr3.source is not None and sv_tr3.source.parent.name == "DMD"
+
+        # Music subfolder preservation & dynamic music folder/prefix discovery
+        music_root = root / "Music"
+        (music_root / "Blood Machines OST").mkdir(parents=True)
+        (music_root / "Blood Machines OST" / "01 Intro.mp3").write_bytes(b"mp3")
+        (music_root / "TNA").mkdir()
+        (music_root / "TNA" / "TNA1.mp3").write_bytes(b"tna1")
+        (music_root / "gotham1.mp3").write_bytes(b"g1")
+        bm_plan = TablePlan(stem="BM", vpx=root / "BM.vpx", dest_dir=root / "out" / "BM")
+        bm_cab = make_cabinet(
+            music=music_root,
+            music_by_name={"01 intro.mp3": [music_root / "Blood Machines OST" / "01 Intro.mp3"]},
+        )
+        _plan_music(bm_plan, bm_cab, "01 Intro.mp3")
+        assert bm_plan.transfers[0].dest == bm_plan.dest_dir / "music" / "Blood Machines OST" / "01 Intro.mp3"
+        dyn_info = ScriptInfo(music_folders=["TNA"], music_prefixes=["gotham"])
+        dyn_plan = TablePlan(stem="Dyn", vpx=root / "Dyn.vpx", dest_dir=root / "out" / "Dyn")
+        assert _plan_dynamic_music(dyn_plan, bm_cab, dyn_info) == 2
+        dyn_dests = {t.dest.relative_to(dyn_plan.dest_dir).as_posix() for t in dyn_plan.transfers}
+        assert dyn_dests == {"music/TNA/TNA1.mp3", "music/gotham1.mp3"}, dyn_dests
+
+        # Generic parked backglass detection (auto XML sniff, explicit list, none) & VPMAlias.*.txt
+        park_dir = root / "park_tables"
+        park_dir.mkdir()
+        b2s_xml = b'<?xml version="1.0" encoding="utf-8"?><DirectB2SData Version="1.0"></DirectB2SData>'
+        (park_dir / "TableA.vpx").write_bytes(b"vpx")
+        (park_dir / "TableA.BG").write_bytes(b2s_xml)
+        (park_dir / "TableA.bak").write_bytes(b"not a backglass")
+        (park_dir / "TableB.vpx").write_bytes(b"vpx")
+        (park_dir / "TableB.directb2s.disabled").write_bytes(b2s_xml)
+        park_cab = make_cabinet(tables=park_dir, parked_b2s=("auto", ()))
+        plan_a = TablePlan(stem="TableA", vpx=park_dir / "TableA.vpx", dest_dir=root / "out" / "TableA")
+        hits_a = _find_parked_backglasses(plan_a, park_cab)
+        assert [p.name for p, _ in hits_a] == ["TableA.BG"], hits_a
+        plan_b = TablePlan(stem="TableB", vpx=park_dir / "TableB.vpx", dest_dir=root / "out" / "TableB")
+        hits_b = _find_parked_backglasses(plan_b, park_cab)
+        assert [p.name for p, _ in hits_b] == ["TableB.directb2s.disabled"], hits_b
+        assert _find_parked_backglasses(plan_a, make_cabinet(tables=park_dir, parked_b2s=("none", ()))) == []
+        explicit_hits = _find_parked_backglasses(
+            plan_b, make_cabinet(tables=park_dir, parked_b2s=parse_parked_b2s(".BG,.directb2s.disabled"))
+        )
+        assert [p.name for p, _ in explicit_hits] == ["TableB.directb2s.disabled"], explicit_hits
+
+        alias_dir = root / "alias_test"
+        alias_dir.mkdir()
+        (alias_dir / "VPMAlias.txt").write_text("foo_mod,foo_base\nbar_mod,bar_old\n", encoding="utf-8")
+        (alias_dir / "VPMAlias.custom.txt").write_text("bar_mod,bar_new\nbaz_mod,baz_base\n", encoding="utf-8")
+        merged_aliases = load_aliases(alias_dir / "VPMAlias.txt")
+        assert merged_aliases["foo_mod"] == "foo_base"
+        assert merged_aliases["bar_mod"] == "bar_new"
+        assert merged_aliases["baz_mod"] == "baz_base"
+
+        # Original/EM tables with cGameName but no LoadVPM or hardware VBS should not flag missing ROM.
+        orig_script = """
+        Const cGameName = "woz_original"
+        ExecuteGlobal GetTextFile("core.vbs")
+        ExecuteGlobal GetTextFile("controller.vbs")
+        Sub LoadVPM(a, b, c)
+            Set Controller = CreateObject("VPinMAME.Controller")
+        End Sub
+        """
+        orig_info = parse_script(orig_script)
+        assert orig_info.uses_vpinmame is False
+        orig_plan = TablePlan(stem="WoZ", vpx=root / "WoZ.vpx", dest_dir=root / "out" / "WoZ")
+        orig_plan.rom = "woz_original"
+        _plan_rom(orig_plan, make_cabinet(zips={}), [], uses_vpinmame=orig_info.uses_vpinmame)
+        assert orig_plan.missing == [], orig_plan.missing
+        assert orig_plan.rom_source == "non-ROM (Original/EM)"
+
+        vpm_script = """
+        Const cGameName = "poto"
+        LoadVPM "01120100", "de.vbs", 3.12
+        """
+        vpm_info = parse_script(vpm_script)
+        assert vpm_info.uses_vpinmame is True
+        vpm_plan = TablePlan(stem="POTO", vpx=root / "POTO.vpx", dest_dir=root / "out" / "POTO")
+        vpm_plan.rom = "poto"
+        _plan_rom(vpm_plan, make_cabinet(zips={}), [], uses_vpinmame=vpm_info.uses_vpinmame)
+        assert vpm_plan.missing == ["ROM zip poto"], vpm_plan.missing
+
+        # PinMAME underscore-prefix resolution (e.g. `poto` -> `poto_a32`, `simp` -> `simp_a27`).
+        (roms / "poto_a29.zip").write_bytes(b"a" * 300)
+        (roms / "poto_a32.zip").write_bytes(b"b" * 1500)
+        zips_poto = zip_index(roms, DirCache())
+        poto_zip, poto_chain = resolve_rom("poto", {}, zips_poto)
+        assert poto_zip is not None and poto_zip.name == "poto_a32.zip" and poto_chain == []
+
+        # DmdDevice.ini per-ROM parsing (ignoring global sections)
+        dmd_ini = root / "DmdDevice.ini"
+        dmd_ini.write_text(
+            "[global]\nresize = fit\n[virtualdmd]\nenabled = true\n"
+            "[taxi_l4]\nvirtualdmd enabled = false\n"
+            "[pizzatime]\nvirtualdmd left = 6472\nvirtualdmd top = 318\n"
+            "virtualdmd width = 1776\nvirtualdmd height = 444\n",
+            encoding="utf-8",
+        )
+        dmd_overrides = load_dmddevice_settings(root)
+        assert "global" not in dmd_overrides and "virtualdmd" not in dmd_overrides
+        assert dmd_overrides["taxi_l4"] == "virtualdmd disabled", dmd_overrides
+        assert "pos=6472,318" in dmd_overrides["pizzatime"] and "1776x444" in dmd_overrides["pizzatime"]
+
+        document = root / "VPReg.stg"
+        document.write_bytes(empty_compound_file())
+        with CompoundFileReader(document) as compound:
+            assert compound.listdir() == []
+        if olefile is not None:
+            compound_ole = olefile.OleFileIO(str(document))
+            try:
+                assert compound_ole.listdir() == []
+            finally:
+                compound_ole.close()
+    defaults = argparse.Namespace(
+        source_vpx=DEFAULT_SOURCE_VPX,
+        source_tables=None,
+        source_music=None,
+        source_user=None,
+        source_scripts=None,
+        source_pov=None,
+        source_vpinmame=DEFAULT_SOURCE_VPINMAME,
+        source_roms=None,
+        source_nvram=None,
+        source_cfg=None,
+        source_altsound=None,
+        source_altcolor=None,
+        source_vpmalias=None,
+        source_popper_media=DEFAULT_POPPER_MEDIA,
+        source_pupvideos=DEFAULT_PUPVIDEOS,
+        source_popper_db=DEFAULT_POPPER_DB,
+        dest_tables=DEFAULT_DEST_TABLES,
+        report=None,
+    )
+    cabinet_defaults = resolve_layout(defaults)
+    assert cabinet_defaults.tables == Path(DEFAULT_SOURCE_TABLES)
+    assert cabinet_defaults.roms == Path(DEFAULT_SOURCE_ROMS)
+    assert cabinet_defaults.alias_file == Path(DEFAULT_SOURCE_VPMALIAS)
+    assert cabinet_defaults.report == Path(DEFAULT_DEST_TABLES).parent / "migration_report.csv"
+    moved = Path(temp) / "Visual Pinball"
+    defaults.source_vpx = str(moved)
+    defaults.source_vpinmame = str(moved / "VPinMAME")
+    defaults._layout = None
+    followed = resolve_layout(defaults)
+    assert followed.tables == moved / "Tables"
+    assert followed.music == moved / "Music"
+    assert followed.pov_dir == moved / "POV"
+    assert followed.roms == moved / "VPinMAME" / "roms"
+    assert followed.alias_file == moved / "VPinMAME" / "VPMAlias.txt"
+    defaults.source_tables = str(moved / "CustomTables")
+    defaults.source_roms = str(moved / "CustomRoms")
+    explicit = resolve_layout(defaults)
+    assert explicit.tables == moved / "CustomTables"
+    assert explicit.music == moved / "Music"
+    assert explicit.roms == moved / "CustomRoms"
+
+    assert parse_parked_b2s(None) == ("auto", ())
+    assert parse_parked_b2s("auto") == ("auto", ())
+    assert parse_parked_b2s("none") == ("none", ())
+    assert parse_parked_b2s(" BG , .directb2s.bak ") == ("explicit", (".bg", ".directb2s.bak"))
+    skipped_names = ignore_keys(
+        "Nudge Test and Calibration.vpx\r\nJP's VPX7 Elasticity_Test.vpx\r\n"
+    )
+    assert ignored_table(Path("Nudge Test and Calibration.vpx"), skipped_names)
+    assert ignored_table(Path("JP's VPX7 Elasticity_Test.vpx"), skipped_names)
+    assert not ignored_table(Path("JP's VPX7 Rev2 Elasticity_Test.vpx"), skipped_names)
+    assert not ignored_table(Path("Screen Size Calibration.vpx"), skipped_names)
+
+    def blank_args(**overrides: object) -> argparse.Namespace:
+        values: dict[str, object] = {
+            name: None
+            for name in (
+                "source_vpx",
+                "source_tables",
+                "source_music",
+                "source_user",
+                "source_scripts",
+                "source_pov",
+                "source_vpinmame",
+                "source_roms",
+                "source_nvram",
+                "source_cfg",
+                "source_altsound",
+                "source_altcolor",
+                "source_vpmalias",
+                "source_popper_media",
+                "source_pupvideos",
+                "source_popper_db",
+            )
+        }
+        values["dest_tables"] = DEFAULT_DEST_TABLES
+        values["report"] = None
+        values.update(overrides)
+        return argparse.Namespace(**values)
+
+    bare = resolve_layout(blank_args())
+    assert bare.vpx_root == Path(DEFAULT_SOURCE_VPX)
+    assert bare.tables == Path(DEFAULT_SOURCE_TABLES)
+    assert bare.vpinmame == Path(DEFAULT_SOURCE_VPINMAME)
+    assert bare.roms == Path(DEFAULT_SOURCE_ROMS)
+    assert bare.media_root == Path(DEFAULT_POPPER_MEDIA)
+    assert bare.pup_root == Path(DEFAULT_PUPVIDEOS)
+    assert bare.skip_stems == set()
+    if Path(DEFAULT_POPPER_DB).is_file():
+        assert bare.popper_db == Path(DEFAULT_POPPER_DB)
+    else:
+        assert bare.popper_db is None
+
+    with tempfile.TemporaryDirectory() as cabinet_root:
+        cabinet_path = Path(cabinet_root)
+        launch = cabinet_path / "Visual Pinball"
+        games = launch / "Tables"
+        rom_dir = launch / "VPinMAME" / "zipfiles"
+        media = cabinet_path / "PinUPSystem" / "POPMedia" / "Visual Pinball X"
+        pup = cabinet_path / "PinUPSystem" / "PUPVideos"
+        for path in (games, rom_dir, media, pup, launch / "Music"):
+            path.mkdir(parents=True)
+        other = cabinet_path / "other" / "Visual Pinball"
+        (other / "Tables").mkdir(parents=True)
+        database = cabinet_path / "PUPDatabase.db"
+        connection = sqlite3.connect(str(database))
+        connection.execute(
+            """
+            CREATE TABLE Emulators (
+                EMUID INTEGER PRIMARY KEY,
+                EmuName TEXT,
+                EmuLaunchDir TEXT,
+                DirGames TEXT,
+                DirRoms TEXT,
+                DirMedia TEXT,
+                IgnoreFileScan TEXT
+            )
+            """
+        )
+        connection.execute(
+            "INSERT INTO Emulators VALUES (1, ?, ?, ?, ?, ?, ?)",
+            (
+                "Visual Pinball X",
+                str(launch),
+                str(games),
+                str(rom_dir),
+                str(media),
+                "Nudge Test and Calibration.vpx\r\nJP's VPX7 Elasticity_Test.vpx\r\n",
+            ),
+        )
+        connection.execute(
+            "INSERT INTO Emulators VALUES (9, ?, ?, ?, ?, ?, ?)",
+            (
+                "Visual Pinball X 10.9",
+                str(other),
+                str(other / "Tables"),
+                "",
+                str(media),
+                "Screen Size Calibration.vpx",
+            ),
+        )
+        connection.commit()
+        connection.close()
+        found = resolve_layout(blank_args(source_popper_db=str(database)))
+        assert found.vpx_root == launch
+        assert found.tables == games
+        assert found.music == launch / "Music"
+        assert found.user_dir == launch / "User"
+        assert found.vpinmame == rom_dir.parent
+        assert found.roms == rom_dir
+        assert found.nvram == rom_dir.parent / "nvram"
+        assert found.media_root == media
+        assert found.pup_root == pup
+        assert ignored_table(Path("Nudge Test and Calibration.vpx"), found.skip_stems)
+        assert not ignored_table(Path("Screen Size Calibration.vpx"), found.skip_stems)
+        backup = cabinet_path / "backup" / "Visual Pinball"
+        (backup / "Tables").mkdir(parents=True)
+        forced = resolve_layout(
+            blank_args(source_popper_db=str(database), source_vpx=str(backup))
+        )
+        assert forced.tables == backup / "Tables"
+        assert forced.music == backup / "Music"
+        assert forced.vpinmame == backup / "VPinMAME"
+        assert forced.roms == backup / "VPinMAME" / "roms"
+        assert forced.media_root == media
+        assert forced.pup_root == pup
+
+        # Auto-discovery scan, INI config round-trip, CLI precedence, and HTML report
+        (games / "Sample & Test.vpx").write_bytes(b"vpx")
+        discovered = discover_cabinet(scan_root=cabinet_path)
+        assert discovered["source_vpx"].path == launch, discovered["source_vpx"]
+        assert discovered["source_tables"].path == games
+        assert discovered["source_popper_media"].path == media
+        assert discovered["source_pupvideos"].path == pup
+        ini_text = render_config_ini(
+            discovered,
+            dest_tables=str(cabinet_path / "109" / "Tables"),
+            mode="hardlink",
+            copy_media=False,
+        )
+        ini_text = (
+            ini_text.replace("# Example Test Table = true", "Skip Me 100% = true")
+            .replace("# My Modded Table = afm_113b", "Sample & Test = afm_113b")
+            .replace("# My Modded Table = my_pup_folder", "Sample & Test = custom_pup")
+        )
+        ini_path = cabinet_path / DEFAULT_CONFIG_NAME
+        ini_path.write_text(ini_text, encoding="utf-8")
+        loaded_cfg = load_config_ini(ini_path)
+        assert loaded_cfg.options["mode"] == "hardlink"
+        assert loaded_cfg.options["copy_media"] is False
+        assert "skip me 100%" in loaded_cfg.exclude
+        assert loaded_cfg.rom_overrides["sample & test"] == "afm_113b"
+        assert loaded_cfg.pup_overrides["sample & test"] == "custom_pup"
+        parser = build_parser()
+        cli_args = parser.parse_args(["--dest-tables", str(cabinet_path / "cli_out")])
+        apply_config_to_args(cli_args, loaded_cfg, _explicit_cli_dests(parser, ["--dest-tables", "x"]))
+        assert cli_args.dest_tables == str(cabinet_path / "cli_out")
+        assert cli_args.hardlink is True
+        assert cli_args.no_media is True
+        assert cli_args.source_tables == str(games)
+
+        html_out = cabinet_path / "report.html"
+        # --media-only syncs Popper media into existing destination table folders even when source Tables is empty.
+        mo_dest = cabinet_path / "migrated_109" / "Tables"
+        (mo_dest / "Attack").mkdir(parents=True)
+        (mo_dest / "Attack" / "Attack.vpx").write_bytes(b"vpx")
+        (media / "BackGlass").mkdir(parents=True, exist_ok=True)
+        (media / "BackGlass" / "Attack.mp4").write_bytes(b"bg-video")
+        (media / "PlayField").mkdir(parents=True, exist_ok=True)
+        (media / "PlayField" / "Attack.mp4").write_bytes(b"pf-video")
+        (media / "Wheel").mkdir(parents=True, exist_ok=True)
+        (media / "Wheel" / "Attack.png").write_bytes(b"wheel-img")
+        mo_args = build_parser().parse_args(
+            [
+                "--media-only",
+                "--execute",
+                "--no-config",
+                "--no-html",
+                "--source-tables",
+                str(cabinet_path / "nonexistent_source_tables"),
+                "--source-popper-media",
+                str(media),
+                "--dest-tables",
+                str(mo_dest),
+            ]
+        )
+        assert run(mo_args) == 0
+        assert (mo_dest / "Attack" / "medias" / "(Backglass) Attack.mp4").read_bytes() == b"bg-video"
+        assert (mo_dest / "Attack" / "medias" / "(Playfield) Attack.mp4").read_bytes() == b"pf-video"
+        assert (mo_dest / "Attack" / "medias" / "(Wheel) Attack.png").read_bytes() == b"wheel-img"
+
+        sample_plan = TablePlan(
+            stem="Cheech & Chong <Test>",
+            vpx=games / "Sample & Test.vpx",
+            dest_dir=cabinet_path / "109" / "Tables" / "Cheech & Chong <Test>",
+            rom="che_cho",
+            base_rom="che_cho",
+            warnings=["altcolor folder che_cho only has encrypted .pac colorization"],
+            missing=["directb2s"],
+        )
+        sample_plan.transfers.append(
+            Transfer("CREATE", None, sample_plan.dest_dir / "user" / "VPReg.stg", "vpreg", "split from VPReg.stg (che_cho)")
+        )
+        sample_plan.size_bytes = 4096
+        sample_plan.new_disk_bytes = 1024
+        write_html_report(
+            [sample_plan],
+            html_out,
+            dry_run=True,
+            size_estimate=SizeEstimate(
+                total_bytes=4096, link_bytes=3072, create_bytes=1024, mode_label="hardlink"
+            ),
+        )
+        rendered_html = html_out.read_text(encoding="utf-8")
+        assert "Cheech &amp; Chong &lt;Test&gt;" in rendered_html
+        assert 'data-tags=\'pending action-needed missing-b2s pac split-vpreg\'' in rendered_html
+        assert 'data-size=\'4096\'' in rendered_html
+        assert "4.0 KB" in rendered_html and "1.0 KB" in rendered_html
+        assert "Post-Migration Checklist" in rendered_html
+        assert classify_warning("DmdDevice.ini has per-ROM override (virtualdmd disabled)") == "action"
+        assert classify_warning("parked backglass A.BG was restored as A.directb2s") == "info"
+        suggested = suggest_dest_tables(discovered, scan_root=cabinet_path)
+        assert Path(suggested) == cabinet_path.resolve().parent / "VisualPinball109" / "Tables", suggested
+        if sys.platform != "win32":
+            assert hardlink_execution_issue(games, mo_dest) is not None
+        archived_prev = archive_existing_report(html_out)
+        assert archived_prev is not None and archived_prev.is_file() and not html_out.exists()
+        (rom_dir.parent / "DmdDevice.ini").write_text("[virtualdmd]\nleft = 1920\ntop = 1080\nwidth = 1280\nheight = 320\n", encoding="utf-8")
+        assert load_dmddevice_global_geometry(rom_dir.parent) == "X=1920, Y=1080, Size=1280x320"
+        (games / "ScreenRes.txt").write_text("3840\n2160\n1920\n1080\n2\n0\n0\n", encoding="utf-8")
+        assert load_screenres_summary(games) == "Playfield 3840x2160, Backglass 1920x1080 at X=0, Y=0"
+
+        # DirectOutput (DOF) pre-flight check tests
+        assert "-PrefPath" in rendered_html and "%APPDATA%\\VPinballX\\10.9\\VPinballX.ini" in rendered_html
+        dof_root = cabinet_path / "DirectOutput"
+        dof_cfg = dof_root / "Config"
+        dof_cfg.mkdir(parents=True)
+        (dof_cfg / "Cabinet.xml").write_text("<Cabinet />", encoding="utf-8")
+        (dof_cfg / "directoutputconfig30.ini").write_text("[Config DOF]\n", encoding="utf-8")
+        (dof_cfg / "GlobalConfig_b2SServer.xml").write_text(
+            "<GlobalConfig><IniFilesPath />"
+            "<CabinetConfigFilePattern>C:\\DirectOutput\\Config\\Cabinet.xml</CabinetConfigFilePattern>"
+            "</GlobalConfig>",
+            encoding="utf-8",
+        )
+        (dof_root / "DOFLinx.ini").write_text(
+            "DIRECTOUTPUTCONFIG=c:\\DirectOutput\\config\\directoutputconfig30.ini\n"
+            "DIRECTOUTPUTGLOBAL=C:\\DirectOutput\\config\\GlobalConfig_b2SServer.xml\n",
+            encoding="utf-8",
+        )
+        dof_res = inspect_dof_config(games.parent, scan_root=cabinet_path)
+        assert dof_res is not None
+        assert not dof_res.has_directoutputconfig
+        assert len(dof_res.issues) == 2, dof_res.issues
+        assert any("named 'Config' instead of 'directoutputconfig'" in i for i in dof_res.issues)
+        assert any("empty/unset <IniFilesPath />" in i for i in dof_res.issues)
+        assert dof_res.junction_cmd and "mklink /J" in dof_res.junction_cmd
+        assert any("GlobalConfig_b2SServer.xml" in f for f in dof_res.files_to_update)
+        assert any("DOFLinx.ini" in f and "DIRECTOUTPUTCONFIG" in f for f in dof_res.files_to_update)
+        dof_html = format_dof_checklist_html(dof_res)
+        assert "DOF action needed" in dof_html and "mklink /J" in dof_html and "DOFLinx.ini" in dof_html
+        dof_cli = format_dof_checklist_cli(dof_res)
+        assert "[DOF ACTION NEEDED]" in dof_cli and "DOFLinx.ini" in dof_cli
+
+        # Rename Config -> directoutputconfig without updating CabinetConfigFilePattern
+        dof_direct = dof_root / "directoutputconfig"
+        dof_cfg.rename(dof_direct)
+        (dof_direct / "GlobalConfig_b2SServer.xml").write_text(
+            "<GlobalConfig>"
+            "<IniFilesPath>C:\\DirectOutput\\directoutputconfig</IniFilesPath>"
+            "<CabinetConfigFilePattern>C:\\DirectOutput\\Config\\Cabinet.xml</CabinetConfigFilePattern>"
+            "</GlobalConfig>",
+            encoding="utf-8",
+        )
+        dof_broken = inspect_dof_config(games.parent, scan_root=cabinet_path)
+        assert dof_broken is not None and dof_broken.has_directoutputconfig
+        assert len(dof_broken.issues) == 1 and "CabinetConfigFilePattern" in dof_broken.issues[0]
+
+        # Fully valid directoutputconfig setup -> zero issues
+        (dof_direct / "GlobalConfig_b2SServer.xml").write_text(
+            "<GlobalConfig>"
+            "<IniFilesPath>C:\\DirectOutput\\directoutputconfig</IniFilesPath>"
+            "<CabinetConfigFilePattern>C:\\DirectOutput\\directoutputconfig\\Cabinet.xml</CabinetConfigFilePattern>"
+            "</GlobalConfig>",
+            encoding="utf-8",
+        )
+        dof_clean = inspect_dof_config(games.parent, scan_root=cabinet_path)
+        assert dof_clean is not None and dof_clean.has_directoutputconfig and not dof_clean.issues
+        assert "looks ready" in format_dof_checklist_html(dof_clean)
+
+        # DmdDevice.ini -> VPX 10.9 [ScoreView] migration tests
+        assert parse_dmd_origin("6400, 0") == (6400, 0)
+        assert parse_dmd_origin("3840x1080") == (3840, 1080)
+        sv_dmd_ini = rom_dir.parent / "DmdDevice.ini"
+        sv_dmd_ini.write_text(
+            "[virtualdmd]\n"
+            "enabled = true\n"
+            "left = 6472\n"
+            "top = 588\n"
+            "width = 1776\n"
+            "height = 444\n\n"
+            "[taxi_l4]\n"
+            "virtualdmd enabled = false\n\n"
+            "[Hook_500]\n"
+            "virtualdmd width = 1776\n"
+            "virtualdmd height = 222\n\n"
+            "[bbb109]\n"
+            "virtualdmd left = 6491\n"
+            "virtualdmd top = 613\n"
+            "virtualdmd width = 1735\n"
+            "virtualdmd height = 433.75\n\n"
+            "[diner_l4]\n"
+            "virtualdmd enabled = true\n"
+            "virtualdmd left = 4745\n"
+            "virtualdmd top = 1240\n"
+            "virtualdmd width = 764\n"
+            "virtualdmd height = 191\n\n"
+            "[same_global]\n"
+            "virtualdmd left = 6472\n"
+            "virtualdmd top = 588\n"
+            "virtualdmd width = 1776\n"
+            "virtualdmd height = 444\n",
+            encoding="utf-8",
+        )
+        g_ov, ovs = load_dmddevice_overrides(rom_dir.parent)
+        assert g_ov is not None and g_ov.left == 6472 and g_ov.height == 444
+        assert ovs["bbb109"].height == 434
+        # Disabled -> ScoreViewOutput = 0 (works with zero monitor info)
+        sv_off = build_scoreview_override(ovs["taxi_l4"], global_override=g_ov)
+        assert sv_off.status == "migrated" and sv_off.settings == {"ScoreViewOutput": "0"}
+        # Size-only -> inherits global position, works without origin
+        sv_hook = build_scoreview_override(ovs["hook_500"], global_override=g_ov)
+        assert sv_hook.status == "migrated" and sv_hook.settings["ScoreViewHeight"] == "222"
+        assert "ScoreViewWndX" not in sv_hook.settings
+        # Matches global -> skip redundant .ini
+        sv_same = build_scoreview_override(ovs["same_global"], global_override=g_ov)
+        assert sv_same.status == "matches_global"
+        # Position with Windows monitor rects (playfield + backglass + DMD)
+        fake_mons = [
+            DisplayMonitor("DISPLAY1", 0, 0, 3840, 2160, True),
+            DisplayMonitor("DISPLAY2", 3840, 0, 2560, 1440, False),
+            DisplayMonitor("DISPLAY3", 6400, 0, 1920, 1080, False),
+        ]
+        sv_bbb = build_scoreview_override(ovs["bbb109"], global_override=g_ov, monitors=fake_mons)
+        assert sv_bbb.status == "migrated"
+        assert sv_bbb.settings["ScoreViewWndX"] == "91" and sv_bbb.settings["ScoreViewWndY"] == "613"
+        assert sv_bbb.settings["ScoreViewWidth"] == "1735" and sv_bbb.settings["ScoreViewHeight"] == "434"
+        # Different monitor without VPinballX.ini display ID -> migrated_diff_display
+        sv_diner = build_scoreview_override(ovs["diner_l4"], global_override=g_ov, monitors=fake_mons)
+        assert sv_diner.status == "migrated_diff_display"
+        assert sv_diner.settings["ScoreViewWndX"] == "905" and sv_diner.settings["ScoreViewWndY"] == "1240"
+        # Different monitor WITH VPinballX.ini display ID -> sets ScoreViewDisplay cleanly
+        sv_diner2 = build_scoreview_override(
+            ovs["diner_l4"],
+            global_override=g_ov,
+            monitors=fake_mons,
+            display_ids_by_origin={(3840, 0): "Backglass Mon [3840, 0]"},
+        )
+        assert sv_diner2.status == "migrated"
+        assert sv_diner2.settings["ScoreViewDisplay"] == "Backglass Mon [3840, 0]"
+        # Offline --dmd-origin works for DMD monitor and refuses negative coords for other monitor
+        sv_bbb_off = build_scoreview_override(ovs["bbb109"], global_override=g_ov, dmd_origin=(6400, 0))
+        assert sv_bbb_off.status == "migrated" and sv_bbb_off.settings["ScoreViewWndX"] == "91"
+        sv_diner_off = build_scoreview_override(ovs["diner_l4"], global_override=g_ov, dmd_origin=(6400, 0))
+        assert sv_diner_off.status == "diff_display_unknown"
+        # INI merge preserves existing sections, comments, and casing
+        merged = merge_ini_section(
+            "; keep comment\n[Player]\nDayNight = 50\n[ScoreView]\nScoreViewAlpha = 255\nScoreViewOutput = 1\n",
+            "ScoreView",
+            {"ScoreViewOutput": "0", "ScoreViewFullScreen": "0"},
+        )
+        assert "; keep comment" in merged and "DayNight = 50" in merged and "ScoreViewAlpha = 255" in merged
+        assert "ScoreViewOutput = 0" in merged and "ScoreViewFullScreen = 0" in merged
+        assert merged.count("ScoreViewOutput") == 1
+        # End-to-end plan + execute merging legacy table .ini + creating new .ini
+        legacy_ini = games / "Attack.ini"
+        legacy_ini.write_text("[TableOption]\nLUT = 3\n", encoding="utf-8")
+        sv_dest = cabinet_path / "sv_out" / "Tables"
+        sv_cab = make_cabinet(
+            tables=games,
+            dest=sv_dest,
+            dmddevice_settings={k: v.summary for k, v in ovs.items()},
+            dmddevice_overrides=ovs,
+            dmddevice_global_override=g_ov,
+            migrate_dmd_positions=True,
+            dmd_origin=(6400, 0),
+        )
+        taxi_vpx = games / "Taxi.vpx"
+        taxi_vpx.write_bytes(b"fake")
+        sv_cab.rom_overrides["attack"] = "bbb109"
+        sv_cab.rom_overrides["taxi"] = "taxi_l4"
+        attack_vpx = games / "Attack.vpx"
+        attack_vpx.write_bytes(b"fake")
+        p_atk = analyze_table(attack_vpx, sv_cab, {})
+        p_taxi = analyze_table(taxi_vpx, sv_cab, {})
+        atk_ini_tr = next(tr for tr in p_atk.transfers if tr.kind == "ini")
+        taxi_ini_tr = next(tr for tr in p_taxi.transfers if tr.kind == "ini")
+        assert atk_ini_tr.action == "CREATE" and atk_ini_tr.payload is not None
+        assert execute_transfer(atk_ini_tr, dry_run=False) == "created"
+        assert execute_transfer(taxi_ini_tr, dry_run=False) == "created"
+        atk_written = (sv_dest / "Attack" / "Attack.ini").read_text(encoding="utf-8")
+        assert "LUT = 3" in atk_written and "ScoreViewWndX = 91" in atk_written and "ScoreViewHeight = 434" in atk_written
+        assert "[ScoreView]" not in legacy_ini.read_text(encoding="utf-8")  # legacy untouched!
+        taxi_written = (sv_dest / "Taxi" / "Taxi.ini").read_text(encoding="utf-8")
+        assert "ScoreViewOutput = 0" in taxi_written
+        assert classify_warning("migrated DmdDevice.ini [bbb109] override to Attack.ini [ScoreView] (X=91)") == "info"
+        assert classify_warning("DmdDevice.ini override needs display check: wrote Diner.ini") == "action"
+
+        # --force-dmd-ini updates existing 10.9 .ini in-place without clobbering 10.9 table settings
+        (sv_dest / "Attack" / "Attack.vpx").write_bytes(b"fake")
+        (sv_dest / "Attack" / "Attack.ini").write_text("[TableOption]\nDayNight = 42\n", encoding="utf-8")
+        sv_cab_force = make_cabinet(
+            tables=games,
+            dest=sv_dest,
+            dmddevice_settings={k: v.summary for k, v in ovs.items()},
+            dmddevice_overrides=ovs,
+            dmddevice_global_override=g_ov,
+            migrate_dmd_positions=True,
+            force_dmd_ini=True,
+            dmd_origin=(6400, 0),
+        )
+        sv_cab_force.rom_overrides["attack"] = "bbb109"
+        p_atk_force = analyze_table(attack_vpx, sv_cab_force, {})
+        upd_tr = next(tr for tr in p_atk_force.transfers if tr.kind == "ini")
+        assert upd_tr.action == "UPDATE"
+        # Populate other dest files so only the UPDATE transfer is pending
+        for tr in p_atk_force.transfers:
+            if tr.kind != "ini":
+                tr.dest.parent.mkdir(parents=True, exist_ok=True)
+                tr.dest.write_bytes(b"x")
+        mig_before, part_before = detect_existing_migrations([p_atk_force])
+        assert "Attack" not in mig_before and part_before.get("Attack") == 1
+        assert execute_transfer(upd_tr, dry_run=False) == "updated"
+        updated_text = (sv_dest / "Attack" / "Attack.ini").read_text(encoding="utf-8")
+        assert "DayNight = 42" in updated_text and "ScoreViewWndX = 91" in updated_text
+        # Subsequent scan sees matching [ScoreView] and marks table cleanly migrated
+        p_atk_after = analyze_table(attack_vpx, sv_cab_force, {})
+        after_tr = next(tr for tr in p_atk_after.transfers if tr.kind == "ini")
+        assert after_tr.action == "CREATE"
+        mig_after, part_after = detect_existing_migrations([p_atk_after])
+        assert "Attack" in mig_after and "Attack" not in part_after
+
+        # PinUpPlayer.ini monitor extraction + Windows cross-check tests
+        pup_ini = cabinet_path / "PinUPSystem" / "PinUpPlayer.ini"
+        pup_ini.parent.mkdir(parents=True, exist_ok=True)
+        pup_ini.write_text(
+            "[INFO]\nScreenXPos=6636\nScreenYPos=50\nScreenWidth=1460\nScreenHeight=365\n"
+            "[INFO1]\nScreenXPos=6468\nScreenYPos=588\nScreenWidth=1776\nScreenHeight=445\n"
+            "[INFO2]\nScreenXPos=3840\nScreenYPos=0\nScreenWidth=2560\nScreenHeight=1440\n"
+            "[INFO3]\nScreenXPos=0\nScreenYPos=0\nScreenWidth=3840\nScreenHeight=2160\n"
+            "[INFO5]\nScreenXPos=6400\nScreenYPos=0\nScreenWidth=1920\nScreenHeight=1080\n",
+            encoding="utf-8",
+        )
+        pmons, pdmd = load_pinup_monitors(ini_path=pup_ini)
+        assert len(pmons) == 3 and pdmd == (6468, 588, 1776, 445)
+        assert [m.role for m in pmons] == ["Playfield", "Backglass", "FullDMD"]
+        # Cross-checking live Windows monitors attaches roles and identifies FullDMD as default DMD
+        merged_mons, def_dmd = resolve_cabinet_monitors(fake_mons, pmons, pdmd, None)
+        assert [m.role for m in merged_mons] == ["Playfield", "Backglass", "FullDMD"]
+        assert def_dmd is not None and def_dmd.role == "FullDMD" and (def_dmd.left, def_dmd.top) == (6400, 0)
+        sv_diner_labeled = build_scoreview_override(
+            ovs["diner_l4"], global_override=None, monitors=merged_mons, default_dmd_monitor=def_dmd
+        )
+        assert sv_diner_labeled.status == "migrated_diff_display"
+        assert "Backglass monitor" in sv_diner_labeled.note and "FullDMD display" in sv_diner_labeled.note
+
+        # 3-screen B2S DMD detection: Type A (with B2S scores) vs Type B (frame-only expecting PinMAME DMD)
+        b2s_3scr = games / "Taxi3.directb2s"
+        b2s_3scr.write_text(
+            '<DirectB2SData><Scores><Score Parent="DMD" ID="1" /></Scores>'
+            '<Images><DMDImage Value="AAAA" /></Images></DirectB2SData>',
+            encoding="utf-8",
+        )
+        b2s_type_b = games / "FishFrame.directb2s"
+        b2s_type_b.write_text(
+            '<DirectB2SData><Images><DMDImage Value="CCCC" /></Images></DirectB2SData>',
+            encoding="utf-8",
+        )
+        b2s_2scr = games / "Drac2.directb2s"
+        b2s_2scr.write_text(
+            '<DirectB2SData><Images><BackglassImage Value="BBBB" /></Images></DirectB2SData>',
+            encoding="utf-8",
+        )
+        assert directb2s_dmd_info(b2s_3scr) == (True, True)
+        assert directb2s_dmd_info(b2s_type_b) == (True, False)
+        assert directb2s_dmd_info(b2s_2scr) == (False, False)
+        sv_taxi_3scr = build_scoreview_override(ovs["taxi_l4"], global_override=g_ov, b2s_has_dmd=True)
+        assert sv_taxi_3scr.status == "migrated" and sv_taxi_3scr.settings == {"Priority.B2S": "40"}
+        taxi3_vpx = games / "Taxi3.vpx"
+        taxi3_vpx.write_bytes(b"fake")
+        fish_vpx = games / "FishFrame.vpx"
+        fish_vpx.write_bytes(b"fake")
+        sv_cab_force.cache = DirCache()
+        sv_cab_force.rom_overrides["taxi3"] = "taxi_l4"
+        p_taxi3 = analyze_table(taxi3_vpx, sv_cab_force, {})
+        t3_ini = next(tr for tr in p_taxi3.transfers if tr.kind == "ini")
+        assert t3_ini.payload is not None and b"Priority.B2S = 40" in t3_ini.payload
+        assert b"ScoreViewOutput = 0" not in t3_ini.payload
+        # Type B frame-only 3-screen B2S (no B2S scores, virtualdmd not disabled) stays on Nixie!
+        p_fish = analyze_table(fish_vpx, sv_cab_force, {})
+        assert not any(tr.kind == "ini" and tr.payload and b"Priority.B2S" in tr.payload for tr in p_fish.transfers)
+
+        # KeepDisplays mapping tests (Popper screen 5 = Menu, GKeepDisplays=NONE skips .nix)
+        assert keep_displays_media_folders("", "5") == ["menu"]
+        assert keep_displays_media_folders("NONE", "5") == []
+        assert keep_displays_media_folders("2,5", "") == ["menu"]
+        assert keep_displays_media_folders("", "") is None
+
+        # Dual-mode Nixie .nix FullDMD layout + Popper _Popper.ini profile tests
+        cut = resolve_default_dmd_cutout(def_dmd, g_ov, pdmd)
+        assert cut == (1920, 1080, 72, 588, 1776, 444), cut
+        nix_sample = render_nix_layout(1920, 1080, "./medias/(DMD) Attack.png", (91, 613, 1735, 434), table_stem="Attack")
+        assert "\tWidth: 1920\n\tHeight: 1080" in nix_sample
+        assert "\t\t\tImage: ./medias/(DMD) Attack.png" in nix_sample
+        assert "\t\t\tRect: [91, 613, 1735, 434]" in nix_sample
+        assert "\tWidth: 128\n\tHeight: 32" in nix_sample and "\tWidth: 128\n\tHeight: 16" in nix_sample
+        nix_media_dir = cabinet_path / "PinUPSystem" / "POPMedia" / "Visual Pinball X" / "DMD"
+        nix_media_dir.mkdir(parents=True, exist_ok=True)
+        atk_dmd_png = nix_media_dir / "Attack.png"
+        atk_dmd_png.write_bytes(b"\x89PNG\r\n\x1a\n")
+        vid_vpx = games / "VideoTable.vpx"
+        vid_vpx.write_bytes(b"fake")
+        vid_mp4 = nix_media_dir / "VideoTable.mp4"
+        vid_mp4.write_bytes(b"mp4bytes")
+        nix_dest = cabinet_path / "nix_out" / "Tables"
+        nix_cab = make_cabinet(
+            tables=games,
+            dest=nix_dest,
+            dmddevice_settings={k: v.summary for k, v in ovs.items()},
+            dmddevice_overrides=ovs,
+            dmddevice_global_override=g_ov,
+            migrate_dmd_positions=True,
+            generate_nix=True,
+            ffmpeg_path="/usr/bin/ffmpeg",
+            default_dmd_cutout=cut,
+            display_monitors=merged_mons,
+            default_dmd_monitor=def_dmd,
+            dmd_origin=(6400, 0),
+            media={"dmd": {"attack": [atk_dmd_png], "videotable": [vid_mp4]}},
+            media_labels={"dmd": "DMD"},
+            copy_media=False,
+        )
+        nix_cab.rom_overrides["attack"] = "bbb109"
+        nix_cab.rom_overrides["taxi3"] = "taxi_l4"
+        p_nix_atk = analyze_table(attack_vpx, nix_cab, {})
+        p_nix_vid = analyze_table(vid_vpx, nix_cab, {})
+        p_nix_taxi = analyze_table(taxi3_vpx, nix_cab, {})
+        # Attack gets Attack.nix + Attack_Popper.ini (NOT windowed ScoreView in Attack.ini!)
+        atk_nix_tr = next(tr for tr in p_nix_atk.transfers if tr.kind == "nix")
+        assert atk_nix_tr.dest.name == "Attack.nix" and atk_nix_tr.payload is not None
+        assert b"Rect: [91, 613, 1735, 434]" in atk_nix_tr.payload
+        assert b"Image: ./medias/(Nixie) Attack.png" in atk_nix_tr.payload
+        atk_pop_ini = next(tr for tr in p_nix_atk.transfers if tr.dest.name == "Attack_Popper.ini")
+        assert atk_pop_ini.payload is not None and b"ScoreViewFullScreen = 0" in atk_pop_ini.payload and b"LUT = 3" in atk_pop_ini.payload
+        # VideoTable gets EXTRACT transfer + VideoTable.nix; apply_share_policy preserves EXTRACT
+        vid_ext_tr = next(tr for tr in p_nix_vid.transfers if tr.action == "EXTRACT")
+        assert vid_ext_tr.dest.name == "(Nixie) VideoTable.png"
+        apply_share_policy([p_nix_atk, p_nix_vid], move=True, hardlink=False)
+        assert vid_ext_tr.action == "EXTRACT"
+        # 3-screen B2S Taxi3 skips .nix and sets Priority.B2S=20
+        assert not any(tr.kind == "nix" for tr in p_nix_taxi.transfers)
+        # Execute Attack.nix + Attack_Popper.ini
+        assert execute_transfer(atk_nix_tr, dry_run=False) == "created"
+        assert execute_transfer(atk_pop_ini, dry_run=False) == "created"
+        assert (nix_dest / "Attack" / "Attack.nix").is_file()
+        assert (nix_dest / "Attack" / "Attack_Popper.ini").is_file()
+        # Size estimates exclude already-existing destination files from new_disk_bytes
+        est_after_nix = compute_size_estimates([p_nix_atk])
+        assert atk_nix_tr.already_exists and atk_pop_ini.already_exists
+        assert p_nix_atk.new_disk_bytes < p_nix_atk.size_bytes
+        assert est_after_nix.estimated_new_same_drive == p_nix_atk.new_disk_bytes
+        # Verify Popper KeepDisplays=5 reads Menu (ignoring browsing DMD videos) and GKeepDisplays=NONE skips .nix
+        nix_menu_dir = cabinet_path / "PinUPSystem" / "POPMedia" / "Visual Pinball X" / "Menu"
+        nix_menu_dir.mkdir(parents=True, exist_ok=True)
+        menu_vid = nix_menu_dir / "VideoTable.mp4"
+        menu_vid.write_bytes(b"menump4")
+        nix_cab.keep_displays = "5"
+        nix_cab.nix_media = {"menu": {"videotable": [menu_vid]}, "dmd": {"videotable": [vid_mp4]}}
+        p_menu_vid = analyze_table(vid_vpx, nix_cab, {})
+        menu_ext = next(tr for tr in p_menu_vid.transfers if tr.action == "EXTRACT")
+        assert menu_ext.source == menu_vid
+        p_keep_none = analyze_table(vid_vpx, nix_cab, {"videotable.vpx": PopperRecord(keep_displays="NONE")})
+        assert not any(tr.kind == "nix" for tr in p_keep_none.transfers)
+        # Bundled tools/ffmpeg(.exe) discovery
+        fake_bundle = cabinet_path / "portable_bundle"
+        (fake_bundle / "tools").mkdir(parents=True, exist_ok=True)
+        fake_ff = fake_bundle / "tools" / ("ffmpeg.exe" if sys.platform == "win32" else "ffmpeg")
+        fake_ff.write_bytes(b"bin")
+        assert find_ffmpeg(script_dir=fake_bundle) == str(fake_ff)
+
+        # B2STableSettings.xml parsing: boilerplate defaults ignored, real overrides mapped to [Plugin.B2S]
+        b2s_xml = """<B2STableSettings>
+          <ArePluginsOn>1</ArePluginsOn>
+          <acd_168hc>
+            <HideGrill>2</HideGrill>
+            <UsedLEDType>0</UsedLEDType>
+            <DualMode>0</DualMode>
+            <Animations />
+          </acd_168hc>
+          <taxi_l4>
+            <HideGrill>0</HideGrill>
+            <DualMode>2</DualMode>
+            <UsedLEDType>2</UsedLEDType>
+            <Animations>
+              <AllAnimations SlowDown="3" />
+              <Animation Name="Spinner" SlowDown="2" />
+            </Animations>
+          </taxi_l4>
+        </B2STableSettings>"""
+        parsed_b2s = parse_b2s_table_settings_xml(b2s_xml)
+        assert "acd_168hc" not in parsed_b2s, parsed_b2s
+        assert parsed_b2s["taxi_l4"] == {
+            "ShowGrill": "1",
+            "DualMode": "2",
+            "UsedLEDType": "2",
+            "AllAnimationSlowDown": "3",
+            "AnimationSlowDowns": "Spinner=2",
+        }, parsed_b2s
+
+        # Multi-section .ini merge: [ScoreView] + [Plugin.B2S] + [Plugin.PinMAME] Cheat=1
+        multi_cab = make_cabinet(
+            dest=cabinet_path / "multi_out",
+            b2s_settings=parsed_b2s,
+            vpm_rom_registry={"taxi_l4": VpmRegistryOverride(rom="taxi_l4", cheat=True, pinsound_mode=2)},
+            migrate_dmd_positions=True,
+        )
+        multi_cab.rom_overrides["taxi3"] = "taxi_l4"
+        p_multi = analyze_table(taxi3_vpx, multi_cab, {})
+        m_ini = next(tr for tr in p_multi.transfers if tr.dest.name == "Taxi3.ini")
+        assert m_ini.payload is not None
+        m_txt = m_ini.payload.decode("utf-8")
+        assert "Priority.B2S = 40" in m_txt and "[Plugin.B2S]" in m_txt and "ShowGrill = 1" in m_txt
+        assert "[Plugin.PinMAME]" in m_txt and "Cheat = 1" in m_txt
+        m_actions, m_infos = split_warnings(p_multi.warnings)
+        assert any("PinSound" in w for w in m_actions), m_actions
+        assert not any("cheat=1" in w for w in m_actions), m_actions
+        assert any("B2STableSettings.xml" in w for w in m_infos), m_infos
+        assert any("cheat=1" in w for w in m_infos), m_infos
+
+        # VPX 10.9 global VPinballX.ini Health Check & Fixer (with timestamped backup)
+        fake_vpx_ini = cabinet_path / "VPinballX_109_test.ini"
+        fake_vpx_ini.write_text(
+            "[Player]\nSyncMode = 3\n\n[ScoreView]\nScoreViewOutput = 1\nScoreViewFullScreen = 1\n"
+            "ScoreViewDisplay = K3A8F HDMI [6400, 0]\nPriority.B2S = 30\nPriority.Nixie = 20\n",
+            encoding="utf-8",
+        )
+        fake_dof = DofCheckResult(
+            dof_root=cabinet_path / "DirectOutput",
+            display_root=r"C:\DirectOutput",
+            config_dir=cabinet_path / "DirectOutput" / "directoutputconfig",
+            has_directoutputconfig=True,
+            global_config_path=None,
+            ini_files_path="",
+            cabinet_config_pattern=None,
+            ini_file_count=2,
+        )
+        ini_chk = inspect_vpx109_ini(
+            fake_vpx_ini,
+            dest_tables=Path(r"C:\VisualPinball109\Tables"),
+            dof_check=fake_dof,
+        )
+        assert ini_chk.exists and ini_chk.pending_tier1_count == 7, ini_chk.fixes
+        tier1_fixes = [fx for fx in ini_chk.fixes if fx.tier == 1 and fx.needs_fix]
+        bak_path, n_upd = apply_vpx109_ini_fixes(fake_vpx_ini, tier1_fixes)
+        assert bak_path.is_file() and ".bak-" in bak_path.name and n_upd >= 9
+        updated_txt = read_text(fake_vpx_ini)
+        assert "SyncMode = 3" in updated_txt
+        assert "Priority.Nixie = 30" in updated_txt and "Priority.B2S = 20" in updated_txt
+        assert "Priority.PUP = 10" in updated_txt and "Priority.VPX.Frontend = 0" in updated_txt
+        assert "[Backglass]" in updated_txt and "Priority.PUP = 30" in updated_txt
+        assert "[Topper]" in updated_txt and "Priority.PUP = 20" in updated_txt
+        assert "ScoreViewFullScreen = 0" in updated_txt
+        assert "[Plugin.AlphaDMD]" in updated_txt and "Enable = 1" in updated_txt
+        assert "DOFPath = C:\\DirectOutput" in updated_txt
+        assert "TableFolders = C:\\VisualPinball109\\Tables" in updated_txt
+        ini_chk_after = inspect_vpx109_ini(
+            fake_vpx_ini,
+            dest_tables=Path(r"C:\VisualPinball109\Tables"),
+            dof_check=fake_dof,
+        )
+        assert ini_chk_after.pending_tier1_count == 0, ini_chk_after.fixes
+        # Off-cabinet / missing VPinballX.ini warning formatting
+        backup_ini_chk = inspect_vpx109_ini(None, off_cabinet=True)
+        assert not backup_ini_chk.exists and backup_ini_chk.off_cabinet
+        backup_html = format_vpx109_ini_checklist_html(backup_ini_chk)
+        backup_cli = format_vpx109_ini_checklist_cli(backup_ini_chk)
+        assert backup_html and "Not verified" in backup_html and "backup" in backup_html.lower()
+        assert backup_cli and "NOT VERIFIED" in backup_cli
+        fresh_cab_chk = inspect_vpx109_ini(None, off_cabinet=False)
+        fresh_html = format_vpx109_ini_checklist_html(fresh_cab_chk)
+        assert fresh_html and "launch VPX 10.9 once" in fresh_html
+
+        # Serum legacy .cRZ/.cROM vs .cROMc warning test
+        ac_root = cabinet_path / "altcolor_test"
+        (ac_root / "diner_l4").mkdir(parents=True)
+        (ac_root / "diner_l4" / "diner_l4.cRZ").write_bytes(b"PKlegacy")
+        (ac_root / "afm_113b").mkdir(parents=True)
+        (ac_root / "afm_113b" / "afm_113b.cROMc").write_bytes(b"SERUMV2")
+        ac_cab = Cabinet(
+            vpx_root=cabinet_path,
+            vpinmame=cabinet_path,
+            tables=cabinet_path,
+            music=cabinet_path,
+            pov_dir=cabinet_path,
+            scripts_dir=cabinet_path,
+            user_dir=cabinet_path,
+            media_root=cabinet_path,
+            pup_root=cabinet_path,
+            dest=cabinet_path / "ac_dest",
+            vpxtool=None,
+            cache=DirCache(),
+            aliases={},
+            zips={},
+            nvram={},
+            cfg={},
+            altsound={},
+            altcolor={"diner_l4": ac_root / "diner_l4", "afm_113b": ac_root / "afm_113b"},
+            pupvideos={},
+            povs={},
+            scripts={},
+            user_files={},
+            dmd_dirs={},
+            media={},
+            media_labels={},
+            music_by_name={},
+            empty_vpreg=False,
+            parked_b2s=("off", ()),
+            split_parents=False,
+        )
+        p_crz = TablePlan(stem="Diner", vpx=cabinet_path / "Diner.vpx", dest_dir=cabinet_path / "ac_dest" / "Diner", rom="diner_l4")
+        _plan_color_and_sound(p_crz, ac_cab)
+        crz_actions, _ = split_warnings(p_crz.warnings)
+        assert any("requires a .cROMc" in w for w in crz_actions), p_crz.warnings
+        p_cromc = TablePlan(stem="AFM", vpx=cabinet_path / "AFM.vpx", dest_dir=cabinet_path / "ac_dest" / "AFM", rom="afm_113b")
+        _plan_color_and_sound(p_cromc, ac_cab)
+        assert not any("requires a .cROMc" in w for w in p_cromc.warnings), p_cromc.warnings
+
+        # merge_ini_section INI_DELETE_KEY & Diner-style 3-screen B2S off-DMD-screen auto-fix
+        stale_diner_ini = cabinet_path / "stale_diner.ini"
+        stale_diner_ini.write_text(
+            "[TableOverride]\nLUT = 1\n\n[ScoreView]\nScoreViewOutput = 1\nScoreViewFullScreen = 0\n"
+            "ScoreViewWndX = 905\nScoreViewWndY = 1240\nScoreViewWidth = 764\nScoreViewHeight = 191\n"
+            "ScoreViewDisplay = LEN C32q-20 [3840, 0]\n",
+            encoding="utf-8",
+        )
+        clean_sv = {
+            "Priority.B2S": "40",
+            "ScoreViewDisplay": INI_DELETE_KEY,
+            "ScoreViewWndX": INI_DELETE_KEY,
+            "ScoreViewWndY": INI_DELETE_KEY,
+            "ScoreViewWidth": INI_DELETE_KEY,
+            "ScoreViewHeight": INI_DELETE_KEY,
+            "ScoreViewFullScreen": INI_DELETE_KEY,
+            "ScoreViewOutput": INI_DELETE_KEY,
+        }
+        assert not ini_section_matches(stale_diner_ini, "ScoreView", clean_sv)
+        fixed_diner_txt = merge_ini_section(read_text(stale_diner_ini), "ScoreView", clean_sv)
+        assert "LUT = 1" in fixed_diner_txt
+        assert "Priority.B2S = 40" in fixed_diner_txt
+        assert "ScoreViewDisplay" not in fixed_diner_txt
+        assert "ScoreViewWndX" not in fixed_diner_txt
+        stale_diner_ini.write_text(fixed_diner_txt, encoding="utf-8")
+        assert ini_section_matches(stale_diner_ini, "ScoreView", clean_sv)
+        fresh_diner_txt = merge_ini_section(None, "ScoreView", clean_sv)
+        assert "Priority.B2S = 40" in fresh_diner_txt and "ScoreViewDisplay" not in fresh_diner_txt
+
+        # PUP screens.pup inspection: cycle warning, Backglass-only overlay, and active FullDMD auto-fix
+        pup_sv_root = cabinet_path / "pup_screens_test"
+        # 1. Cycle (eatpm_l4_pup style)
+        cyc_dir = pup_sv_root / "eatpm_l4_pup"
+        cyc_dir.mkdir(parents=True)
+        (cyc_dir / "screens.pup").write_text(
+            "ScreenNum,ScreenDes,PlayList,PlayFile,Loopit,Active,Priority,CustomPos\n"
+            '5,Overlay,,,0,ForceBack,,"2,0,0,100,100"\n'
+            '7,FullDMD,FullDMD,bg.mp4,0,ForceBack,,"5,0,0,100,100"\n'
+            '2,Topper,,,0,ForceOn,,"5,12,50,75,35"\n',
+            encoding="utf-8",
+        )
+        cyc_info = inspect_pup_screens(cyc_dir)
+        assert cyc_info.custompos_issue and "cycle" in cyc_info.custompos_issue.lower()
+        assert not cyc_info.has_active_scoreview
+        assert classify_warning(cyc_info.custompos_issue) == "action"
+
+        # 2. Backglass-only overlay (bttf_a27 style: Screen 5 on 2, NO children on 5)
+        bg_only_dir = pup_sv_root / "bttf_a27"
+        bg_only_dir.mkdir(parents=True)
+        (bg_only_dir / "screens.pup").write_text(
+            "ScreenNum,ScreenDes,PlayList,PlayFile,Loopit,Active,Priority,CustomPos\n"
+            '2,Backglass,,,0,show,,"2,6,9,89,75"\n'
+            '5,Overlay,,,0,ForcePop,,"2,0,0,100,100"\n',
+            encoding="utf-8",
+        )
+        bg_info = inspect_pup_screens(bg_only_dir)
+        assert not bg_info.custompos_issue and not bg_info.has_active_scoreview
+
+        # 3. Standard FullDMD PUP pack (IM_LOTB / gotg style) -> Priority.PUP=40 + displays.pup
+        fdmd_dir = pup_sv_root / "im_lotb"
+        fdmd_dir.mkdir(parents=True)
+        (fdmd_dir / "screens.pup").write_text(
+            "ScreenNum,ScreenDes,PlayList,PlayFile,Loopit,Active,Priority,CustomPos\n"
+            "2,Backglass,,,0,ForceBack,,\n"
+            "5,FullDMD,,,0,ForceBack,,\n",
+            encoding="utf-8",
+        )
+        fdmd_info = inspect_pup_screens(fdmd_dir)
+        assert fdmd_info.has_active_scoreview and fdmd_info.scoreview_screen_num == 5
+        assert not fdmd_info.custompos_issue and not fdmd_info.has_displays_pup
+        disp_json = json.loads(render_pup_displays_json((72, 588, 1776, 444)))
+        assert disp_json["Displays"] == [{"Target": "ScoreView", "X": 72, "Y": 588, "W": 1776, "H": 444}]
+
+        pup_dest_dir = cabinet_path / "pup_sv_dest" / "Iron Maiden"
+        pup_sv_cab = Cabinet(
+            vpx_root=cabinet_path,
+            vpinmame=cabinet_path,
+            tables=cabinet_path,
+            music=cabinet_path,
+            pov_dir=cabinet_path,
+            scripts_dir=cabinet_path,
+            user_dir=cabinet_path,
+            media_root=cabinet_path,
+            pup_root=pup_sv_root,
+            dest=cabinet_path / "pup_sv_dest",
+            vpxtool=None,
+            cache=DirCache(),
+            aliases={},
+            zips={},
+            nvram={},
+            cfg={},
+            altsound={},
+            altcolor={},
+            pupvideos={"im_lotb": fdmd_dir},
+            povs={},
+            scripts={},
+            user_files={},
+            dmd_dirs={},
+            media={},
+            media_labels={},
+            music_by_name={},
+            empty_vpreg=False,
+            parked_b2s=("off", ()),
+            split_parents=False,
+            default_dmd_cutout=(1920, 1080, 72, 588, 1776, 444),
+        )
+        im_plan = TablePlan(
+            stem="Iron Maiden",
+            vpx=cabinet_path / "Iron Maiden.vpx",
+            dest_dir=pup_dest_dir,
+            rom="im_lotb",
+            pup_pack="im_lotb",
+            pup_explicit=True,
+        )
+        _table_file_transfers(im_plan, pup_sv_cab, ScriptInfo(pup_packs=["im_lotb"]), [], "", None)
+        im_ini_tr = next((tr for tr in im_plan.transfers if tr.kind == "ini"), None)
+        im_disp_tr = next((tr for tr in im_plan.transfers if tr.kind == "pup_displays"), None)
+        assert im_ini_tr is not None and im_ini_tr.payload is not None
+        assert "Priority.PUP = 40" in im_ini_tr.payload.decode("utf-8")
+        assert im_disp_tr is not None and im_disp_tr.dest == pup_dest_dir / "pupvideos" / "im_lotb" / "displays.pup"
+        assert execute_transfer(im_disp_tr, dry_run=False) == "created"
+        assert json.loads(im_disp_tr.dest.read_text(encoding="utf-8"))["Displays"][0]["W"] == 1776
+
+        # Sibling sidecar folders next to the .vpx (UltraDMD/Flex/named/quoted) move with their table
+        sc_tables = cabinet_path / "sidecar_tables"
+        for folder in ("Taxi (Williams 1988).UltraDMD", "Taxi (Williams 1988).Flex", "TheATeam", "Stray Folder", "Music"):
+            (sc_tables / folder).mkdir(parents=True)
+            (sc_tables / folder / "asset.png").write_bytes(b"png")
+        (sc_tables / "TheATeam" / "sfx.wav").write_bytes(b"wav")
+        (sc_tables / "Jaws").mkdir(parents=True)
+        (sc_tables / "Jaws" / "theme.mp3").write_bytes(b"mp3")
+        (sc_tables / "Jaws" / "Thumbs.db").write_bytes(b"junk")
+        (sc_tables / "StrayMusic").mkdir(parents=True)
+        (sc_tables / "StrayMusic" / "song.mp3").write_bytes(b"mp3")
+        assert _dir_is_music_only(sc_tables / "Jaws")
+        assert _dir_is_music_only(sc_tables / "StrayMusic")
+        assert not _dir_is_music_only(sc_tables / "TheATeam")
+        (sc_tables / "Taxi (Williams 1988).vpx").write_bytes(b"vpx")
+        sc_cab = Cabinet(
+            vpx_root=cabinet_path, vpinmame=cabinet_path, tables=sc_tables, music=cabinet_path,
+            pov_dir=cabinet_path, scripts_dir=cabinet_path, user_dir=cabinet_path,
+            media_root=cabinet_path, pup_root=cabinet_path, dest=cabinet_path / "sc_dest",
+            vpxtool=None, cache=DirCache(), aliases={}, zips={}, nvram={}, cfg={}, altsound={},
+            altcolor={}, pupvideos={}, povs={}, scripts={}, user_files={}, dmd_dirs={}, media={},
+            media_labels={}, music_by_name={}, empty_vpreg=False, parked_b2s=("off", ()),
+            split_parents=False,
+        )
+        sc_plan = TablePlan(
+            stem="Taxi (Williams 1988)", vpx=sc_tables / "Taxi (Williams 1988).vpx",
+            dest_dir=cabinet_path / "sc_dest" / "Taxi (Williams 1988)",
+        )
+        sc_info = ScriptInfo(quoted=[".\\\\TheATeam", "Jaws", "asset.png"])
+        assert {p.name for p in find_sibling_sidecars(sc_plan, sc_cab, sc_info).values()} == {
+            "Taxi (Williams 1988).UltraDMD",
+            "Taxi (Williams 1988).Flex",
+            "TheATeam",
+        }
+        _plan_dmd(sc_plan, sc_cab, sc_info, "")
+        sc_names = {tr.dest.name for tr in sc_plan.transfers if tr.kind in {"dmd", "sidecar"}}
+        assert sc_names == {"Taxi (Williams 1988).UltraDMD", "Taxi (Williams 1988).Flex", "TheATeam"}, sc_names
+        assert find_orphan_sidecar_dirs([sc_plan], sc_cab) == ["Jaws", "Stray Folder", "StrayMusic"]
+        assert _plan_music(sc_plan, sc_cab, "Jaws/theme.mp3")
+        sc_orphans = find_orphan_sidecar_dirs([sc_plan], sc_cab)
+        assert sc_orphans == ["Stray Folder", "StrayMusic"], sc_orphans
+        assert "Stray Folder" in (format_orphan_sidecars_html(sc_orphans) or "")
+        apply_share_policy([sc_plan], True)
+        assert all(
+            tr.action == "MOVE" for tr in sc_plan.transfers if tr.kind in {"dmd", "sidecar"}
+        ), [(tr.dest.name, tr.action) for tr in sc_plan.transfers]
+        cfg_ini = cabinet_path / "include_ignored.ini"
+        cfg_ini.write_text("[options]\ninclude_ignored = true\n", encoding="utf-8")
+        assert load_config_ini(cfg_ini).options.get("include_tests") is True
+        assert build_parser().parse_args(["--include-ignored"]).include_tests is True
+        assert build_parser().parse_args(["--include-tests"]).include_tests is True
+
+        # Empty and placeholder-only PUPVideos folders: skip on fresh runs, remove on subsequent runs
+        pup_src = cabinet_path / "pup_test_src"
+        pup_dest = cabinet_path / "pup_test_dest"
+        (pup_src / "bcats_l5" / "nested_empty").mkdir(parents=True)
+        (pup_src / "bcats_l5" / "Thumbs.db").write_bytes(b"junk")
+        (pup_src / "diner_l4").mkdir(parents=True)
+        (pup_src / "diner_l4" / "PUPHideNext.txt").write_text("", encoding="utf-8")
+        (pup_src / "real_pack").mkdir(parents=True)
+        (pup_src / "real_pack" / "screens.pup").write_text("1,2,3\n", encoding="utf-8")
+        (pup_src / "script_pack" / "audioattract").mkdir(parents=True)
+        (pup_src / "script_pack" / "audioattract" / "intro.mp3").write_bytes(b"mp3")
+        assert not _dir_has_real_files(pup_src / "bcats_l5")
+        assert not _dir_has_real_files(pup_src / "diner_l4")
+        assert _dir_has_real_files(pup_src / "real_pack")
+        assert _dir_has_real_files(pup_src / "script_pack")
+
+        pup_cab = Cabinet(
+            vpx_root=cabinet_path,
+            vpinmame=cabinet_path,
+            tables=cabinet_path,
+            music=cabinet_path,
+            pov_dir=cabinet_path,
+            scripts_dir=cabinet_path,
+            user_dir=cabinet_path,
+            media_root=cabinet_path,
+            pup_root=pup_src,
+            dest=pup_dest,
+            vpxtool=None,
+            cache=DirCache(),
+            aliases={},
+            zips={},
+            nvram={},
+            cfg={},
+            altsound={},
+            altcolor={},
+            pupvideos={
+                "bcats_l5": pup_src / "bcats_l5",
+                "diner_l4": pup_src / "diner_l4",
+                "real_pack": pup_src / "real_pack",
+                "script_pack": pup_src / "script_pack",
+            },
+            povs={},
+            scripts={},
+            user_files={},
+            dmd_dirs={},
+            media={},
+            media_labels={},
+            music_by_name={},
+            empty_vpreg=False,
+            parked_b2s=("off", ()),
+            split_parents=False,
+        )
+        # 1. Fresh run skips empty & PUPHideNext-only folders, keeps real & script-only packs
+        for stem_name, rom_name, expect_copy in [
+            ("Bad Cats", "bcats_l5", False),
+            ("Diner", "diner_l4", False),
+            ("RealPackTable", "real_pack", True),
+            ("ScriptPackTable", "script_pack", True),
+        ]:
+            t_plan = TablePlan(
+                stem=stem_name,
+                vpx=cabinet_path / f"{stem_name}.vpx",
+                dest_dir=pup_dest / stem_name,
+                rom=rom_name,
+                pup_pack=rom_name,
+            )
+            _plan_pup(t_plan, pup_cab)
+            _plan_cleanup_empty_pup(t_plan)
+            pup_trs = [tr for tr in t_plan.transfers if tr.kind == "pup"]
+            if expect_copy:
+                assert len(pup_trs) == 1 and pup_trs[0].action == "COPY", pup_trs
+                assert t_plan.pup_pack == rom_name
+            else:
+                assert not pup_trs, pup_trs
+                assert t_plan.pup_pack is None
+
+        # 2. Polluted destination from prior run: detects cleanup, executes REMOVE + prunes empty pupvideos/
+        polluted_dir = pup_dest / "Bad Cats"
+        polluted_vpx = polluted_dir / "Bad Cats.vpx"
+        polluted_dir.mkdir(parents=True, exist_ok=True)
+        polluted_vpx.write_bytes(b"vpx")
+        (polluted_dir / "pupvideos" / "bcats_l5").mkdir(parents=True)
+        (polluted_dir / "pupvideos" / "diner_l4").mkdir(parents=True)
+        (polluted_dir / "pupvideos" / "diner_l4" / "PUPHideNext.txt").write_text("", encoding="utf-8")
+        p_clean = TablePlan(
+            stem="Bad Cats",
+            vpx=cabinet_path / "Bad Cats.vpx",
+            dest_dir=polluted_dir,
+            rom="bcats_l5",
+            pup_pack="bcats_l5",
+        )
+        _add(p_clean, "COPY", polluted_vpx, polluted_vpx, "vpx")
+        _plan_pup(p_clean, pup_cab)
+        _plan_cleanup_empty_pup(p_clean)
+        rm_trs = [tr for tr in p_clean.transfers if tr.action == "REMOVE"]
+        assert len(rm_trs) == 2, rm_trs
+        mig_before, part_before = detect_existing_migrations([p_clean])
+        assert "Bad Cats" not in mig_before and part_before.get("Bad Cats") == 2, (mig_before, part_before)
+        # Dry-run leaves disk untouched
+        for tr in rm_trs:
+            assert execute_transfer(tr, dry_run=True) == "planned"
+        assert (polluted_dir / "pupvideos" / "bcats_l5").is_dir()
+        # Safety check: if user puts a real file inside before execute, refuse to delete
+        (polluted_dir / "pupvideos" / "bcats_l5" / "custom.mp4").write_bytes(b"video")
+        assert execute_transfer(rm_trs[0], dry_run=False) == "skipped-not-empty"
+        assert (polluted_dir / "pupvideos" / "bcats_l5" / "custom.mp4").is_file()
+        (polluted_dir / "pupvideos" / "bcats_l5" / "custom.mp4").unlink()
+        # Real execute removes both empty subfolders and prunes empty pupvideos/ parent
+        assert execute_transfer(rm_trs[0], dry_run=False) == "removed"
+        assert (polluted_dir / "pupvideos").is_dir()  # diner_l4 still there
+        assert execute_transfer(rm_trs[1], dry_run=False) == "removed"
+        assert not (polluted_dir / "pupvideos").exists()
+        # Subsequent scan sees table as already migrated
+        p_after = TablePlan(
+            stem="Bad Cats",
+            vpx=cabinet_path / "Bad Cats.vpx",
+            dest_dir=polluted_dir,
+            rom="bcats_l5",
+            pup_pack="bcats_l5",
+        )
+        _add(p_after, "COPY", polluted_vpx, polluted_vpx, "vpx")
+        _plan_pup(p_after, pup_cab)
+        _plan_cleanup_empty_pup(p_after)
+        mig_after, part_after = detect_existing_migrations([p_after])
+        assert "Bad Cats" in mig_after and not part_after, (mig_after, part_after)
+
+        # Transition workflow tests: .info merge, --update-media, Popper 10.9 importer,
+        # verification state, retire-to-staging with shared-ROM protection, and 1-click restore.
+        tr_root = cabinet_path / "transition_test"
+        tr_vpx = tr_root / "Visual Pinball"
+        tr_tables = tr_vpx / "Tables"
+        tr_roms = tr_vpx / "VPinMAME" / "roms"
+        tr_media = tr_root / "PinUPSystem" / "POPMedia" / "Visual Pinball X"
+        tr_dest = tr_root / "VisualPinball109" / "Tables"
+        tr_db = tr_root / "PinUPSystem" / "PUPDatabase.db"
+        for d in (tr_tables, tr_roms, tr_media / "Wheel", tr_dest, tr_db.parent):
+            d.mkdir(parents=True, exist_ok=True)
+
+        # Build a realistic synthetic PUPDatabase.db
+        tconn = sqlite3.connect(str(tr_db))
+        try:
+            tconn.executescript(
+                """
+                CREATE TABLE Emulators (
+                    EMUID INTEGER PRIMARY KEY AUTOINCREMENT,
+                    EmuName TEXT, Description TEXT, EmuDisplay TEXT,
+                    DirGames TEXT, DirMedia TEXT, DirMediaShare TEXT,
+                    DirGamesShare TEXT, DirRoms TEXT, DirRomsShare TEXT,
+                    EmuLaunchDir TEXT, GamesExt TEXT, ImageExt TEXT, VideoExt TEXT,
+                    Visible INTEGER, LaunchScript TEXT, PostScript TEXT,
+                    KeepDisplays TEXT, EscapeKeyCode INTEGER, EmuVolume INTEGER,
+                    CanPause INTEGER, AutoScanStartup INTEGER, SafeLaunch INTEGER,
+                    SafeReturn INTEGER, IgnoreFileScan TEXT
+                );
+                CREATE TABLE Games (
+                    GameID INTEGER PRIMARY KEY AUTOINCREMENT,
+                    EMUID INTEGER, GameName TEXT, GameFileName TEXT, GameDisplay TEXT,
+                    GameType TEXT, GameTheme TEXT, GameYear INTEGER, Manufact TEXT,
+                    NumPlayers INTEGER, Author TEXT, GAMEVER TEXT, IPDBNum TEXT,
+                    DesignedBy TEXT, CUSTOM2 TEXT,
+                    TAGS TEXT, ROM TEXT, VISIBLE INTEGER, ALTEXE TEXT,
+                    DateAdded TEXT, DateUpdated TEXT, GKeepDisplays TEXT
+                );
+                CREATE TABLE GamesStats (
+                    UniqueID INTEGER PRIMARY KEY AUTOINCREMENT,
+                    GameID INTEGER, LastPlayed TEXT, NumberPlays INTEGER,
+                    TimePlayedSecs INTEGER, HighScores TEXT
+                );
+                CREATE TABLE PlayLists (
+                    PlayListID INTEGER PRIMARY KEY AUTOINCREMENT,
+                    PlayName TEXT, PlayDisplay TEXT, Visible INTEGER,
+                    DisplayOrder INTEGER, PlayListParent INTEGER,
+                    PlayListType INTEGER, PlayListSQL TEXT, UseDefaults INTEGER,
+                    UglyList INTEGER, HideSysLists INTEGER
+                );
+                CREATE TABLE PlayListDetails (
+                    UniqueID INTEGER PRIMARY KEY AUTOINCREMENT,
+                    PlayListID INTEGER, GameID INTEGER, Visible INTEGER,
+                    DisplayOrder INTEGER, LastPlayed TEXT, NumPlayed INTEGER, isFav INTEGER
+                );
+                CREATE TABLE GamesExtra (
+                    GameID INTEGER PRIMARY KEY,
+                    gNotes TEXT
+                );
+                """
+            )
+            tconn.execute(
+                "INSERT INTO Emulators (EMUID, EmuName, DirGames, DirMedia, EmuLaunchDir, GamesExt, Visible, KeepDisplays, LaunchScript) "
+                "VALUES (1, 'Visual Pinball X', ?, ?, ?, 'vpx', 1, '5', 'CALL [STARTDIR]Scripts\\vpx_launch.bat \"[ALTMODE]\"')",
+                (str(tr_tables), str(tr_media), str(tr_vpx)),
+            )
+            tconn.execute(
+                "INSERT INTO Games (GameID, EMUID, GameName, GameFileName, GameDisplay, GameYear, Manufact, TAGS, ROM, VISIBLE, ALTEXE, GKeepDisplays) "
+                "VALUES (10, 1, 'Alpha', 'Alpha.vpx', 'Alpha Table', 1995, 'Bally', 'WPC', 'shared_rom', 1, 'VPinballX_GL.exe', '5')"
+            )
+            tconn.execute(
+                "INSERT INTO Games (GameID, EMUID, GameName, GameFileName, GameDisplay, GameYear, Manufact, TAGS, ROM, VISIBLE, ALTEXE) "
+                "VALUES (11, 1, 'Beta', 'Beta.vpx', 'Beta Table', 1996, 'Williams', 'WPC', 'shared_rom', 1, NULL)"
+            )
+            tconn.execute(
+                "INSERT INTO GamesStats (GameID, LastPlayed, NumberPlays, TimePlayedSecs, HighScores) "
+                "VALUES (10, '2026-01-10 12:00:00', 7, 1400, '1. GC 50,000,000')"
+            )
+            tconn.execute(
+                "INSERT INTO GamesExtra (GameID, gNotes) VALUES (10, 'Custom cabinet note for Alpha')"
+            )
+            tconn.execute(
+                "INSERT INTO PlayLists (PlayListID, PlayName, PlayDisplay, Visible, PlayListType) "
+                "VALUES (2, 'Favorites', 'Favorites', 1, 0)"
+            )
+            tconn.execute(
+                "INSERT INTO PlayListDetails (PlayListID, GameID, Visible, DisplayOrder, isFav) "
+                "VALUES (2, 10, 1, 1, 1)"
+            )
+            tconn.commit()
+        finally:
+            tconn.close()
+
+        # 1. merge_table_info preserves VPX-owned sections and merges Popper updates
+        orig_info = json.dumps(
+            {
+                "Info": {"Title": "Old Title", "Year": 1995},
+                "User": {"StartCount": 2, "Tags": ["CustomTag"]},
+                "VPX": {"TableHash": "abc123"},
+            },
+            indent=2,
+        )
+        pop_recs = load_popper_games(tr_db)
+        merged_txt, changed = merge_table_info(orig_info, pop_recs["alpha.vpx"], "Alpha", "shared_rom")
+        assert changed is True
+        merged_doc = json.loads(merged_txt)
+        assert merged_doc["VPX"] == {"TableHash": "abc123"}
+        assert merged_doc["Info"]["Title"] == "Alpha Table"
+        assert merged_doc["User"]["StartCount"] == 7
+        assert set(merged_doc["User"]["Tags"]) == {"CustomTag", "WPC"}
+        _again_txt, changed2 = merge_table_info(merged_txt, pop_recs["alpha.vpx"], "Alpha", "shared_rom")
+        assert changed2 is False
+
+        # Create 2 legacy 10.8 tables sharing one ROM + POPMedia wheel
+        vpx_a_bytes = build_compound_file({"GameStg": {"GameData": b'Const cGameName = "shared_rom"\n'}})
+        vpx_b_bytes = build_compound_file({"GameStg": {"GameData": b'Const cGameName = "shared_rom"\n'}})
+        (tr_tables / "Alpha.vpx").write_bytes(vpx_a_bytes)
+        (tr_tables / "Alpha.directb2s").write_text("<DirectB2SData/>", encoding="utf-8")
+        (tr_tables / "Beta.vpx").write_bytes(vpx_b_bytes)
+        (tr_tables / "Beta.directb2s").write_text("<DirectB2SData/>", encoding="utf-8")
+        (tr_roms / "shared_rom.zip").write_bytes(b"PK\x05\x06" + b"\x00" * 18)
+        (tr_media / "Wheel" / "Alpha.png").write_bytes(b"old-png")
+
+        tr_args = build_parser().parse_args(
+            [
+                "--no-config",
+                "--source-vpx", str(tr_vpx),
+                "--source-tables", str(tr_tables),
+                "--source-vpinmame", str(tr_vpx / "VPinMAME"),
+                "--source-roms", str(tr_roms),
+                "--source-popper-media", str(tr_media),
+                "--source-popper-db", str(tr_db),
+                "--dest-tables", str(tr_dest),
+            ]
+        )
+        tr_cab = Cabinet.open(tr_args)
+        p_alpha = analyze_table(tr_tables / "Alpha.vpx", tr_cab, pop_recs)
+        p_beta = analyze_table(tr_tables / "Beta.vpx", tr_cab, pop_recs)
+        apply_share_policy([p_alpha, p_beta], move=False, hardlink=False)
+        for tplan in (p_alpha, p_beta):
+            for tr in tplan.transfers:
+                execute_transfer(tr, dry_run=False)
+
+        # 2. --update-media detects updated Wheel PNG & refreshed .info
+        (tr_media / "Wheel" / "Alpha.png").write_bytes(b"new-larger-wheel-png-bytes")
+        (tr_dest / "Alpha" / "Alpha.info").write_text(orig_info, encoding="utf-8")
+        tr_args_upd = build_parser().parse_args(
+            [
+                "--no-config", "--media-only", "--update-media",
+                "--source-vpx", str(tr_vpx),
+                "--source-popper-media", str(tr_media),
+                "--source-popper-db", str(tr_db),
+                "--dest-tables", str(tr_dest),
+            ]
+        )
+        tr_cab_upd = Cabinet.open(tr_args_upd)
+        mplan = plan_media_only(tr_dest / "Alpha", tr_dest / "Alpha" / "Alpha.vpx", tr_cab_upd, pop_recs)
+        upd_actions = {(tr.kind, tr.action) for tr in mplan.transfers}
+        assert ("media", "UPDATE") in upd_actions and ("info", "UPDATE") in upd_actions, upd_actions
+        for tr in mplan.transfers:
+            assert execute_transfer(tr, dry_run=False) == "updated"
+        assert (tr_dest / "Alpha" / "medias" / "(Wheel) Alpha.png").read_bytes() == b"new-larger-wheel-png-bytes"
+        assert json.loads((tr_dest / "Alpha" / "Alpha.info").read_text(encoding="utf-8"))["VPX"] == {"TableHash": "abc123"}
+
+        # 3. Popper 10.9 importer creates emulator sharing POPMedia, clones Games (ALTEXE cleared) + playlists, idempotent
+        pop_dry = execute_popper_add_109(tr_db, [p_alpha, p_beta], tr_dest, dry_run=True)
+        assert pop_dry.will_create_emulator is True and pop_dry.backup_path is None
+        assert any("custom CALL" in w and "[ALTMODE]" in w for w in pop_dry.warnings), pop_dry.warnings
+        pop_run = execute_popper_add_109(tr_db, [p_alpha, p_beta], tr_dest, dry_run=False)
+        assert pop_run.added_count == 2 and pop_run.playlists_copied == 1
+        assert pop_run.emu109_id is not None and pop_run.backup_path is not None and pop_run.backup_path.is_file()
+        # Verify cloned row details in DB
+        vconn = sqlite3.connect(str(tr_db))
+        try:
+            row_a109 = vconn.execute(
+                "SELECT GameFileName, ALTEXE, GameName, GKeepDisplays FROM Games WHERE EMUID = ? AND GameName = 'Alpha'",
+                (pop_run.emu109_id,),
+            ).fetchone()
+            assert row_a109 == ("Alpha\\Alpha.vpx", None, "Alpha", None), row_a109
+            emu_media = vconn.execute(
+                "SELECT DirMedia, KeepDisplays FROM Emulators WHERE EMUID = ?", (pop_run.emu109_id,)
+            ).fetchone()
+            assert emu_media == (str(tr_media), ""), emu_media
+            # Record 10.9 play stat for Alpha so stats merge & prefer_109 can be tested
+            gid_a109 = vconn.execute(
+                "SELECT GameID FROM Games WHERE EMUID = ? AND GameName = 'Alpha'", (pop_run.emu109_id,)
+            ).fetchone()[0]
+            extra_a109 = vconn.execute(
+                "SELECT gNotes FROM GamesExtra WHERE GameID = ?", (gid_a109,)
+            ).fetchone()
+            assert extra_a109 == ("Custom cabinet note for Alpha",), extra_a109
+            # Simulate an older rc1..rc3 10.9 emulator with KeepDisplays='5' and verify re-run clears it
+            vconn.execute("UPDATE Emulators SET KeepDisplays = '5' WHERE EMUID = ?", (pop_run.emu109_id,))
+            vconn.execute(
+                "INSERT INTO GamesStats (GameID, LastPlayed, NumberPlays, TimePlayedSecs) "
+                "VALUES (?, '2026-02-01 18:00:00', 2, 300)",
+                (gid_a109,),
+            )
+            vconn.commit()
+        finally:
+            vconn.close()
+        # Idempotent re-run adds 0 and clears stale KeepDisplays on existing 10.9 emulator
+        pop_rerun = execute_popper_add_109(tr_db, [p_alpha, p_beta], tr_dest, dry_run=False)
+        assert pop_rerun.added_count == 0
+        vconn = sqlite3.connect(str(tr_db))
+        try:
+            kd_after = vconn.execute(
+                "SELECT KeepDisplays FROM Emulators WHERE EMUID = ?", (pop_run.emu109_id,)
+            ).fetchone()
+            assert kd_after == ("",), kd_after
+        finally:
+            vconn.close()
+        # prefer_109 picks up newer 10.9 last_run while keeping max start_count
+        pop_pref = load_popper_games(tr_db, prefer_109=True)
+        assert pop_pref["alpha.vpx"].start_count == 7
+        assert pop_pref["alpha.vpx"].last_run == "2026-02-01T18:00:00"
+
+        # 4. Verification state + last_options persistence (mutual preservation)
+        assert load_last_scan_options(tr_dest) == {}
+        save_last_scan_options(tr_dest, {"recursive": True, "skip_menu_media": True, "mode": "copy"})
+        assert load_last_scan_options(tr_dest) == {
+            "recursive": True,
+            "skip_menu_media": True,
+            "mode": "copy",
+        }
+        set_table_verification_state(tr_dest, "Alpha", "verified", "plays great")
+        loaded_st = load_migration_state(tr_dest)
+        assert loaded_st["alpha"]["status"] == "verified" and loaded_st["alpha"]["note"] == "plays great"
+        assert load_last_scan_options(tr_dest)["recursive"] is True
+        save_last_scan_options(tr_dest, {"recursive": True, "generate_nix": True, "mode": "copy"})
+        assert load_migration_state(tr_dest)["alpha"]["status"] == "verified"
+        assert load_last_scan_options(tr_dest)["generate_nix"] is True
+
+        # 5. Retire Alpha only -> stages Alpha.vpx + Alpha.directb2s, KEEPS shared_rom.zip & POPMedia, merges 10.8 stats into 10.9
+        ret_res = execute_retire_tables(
+            ["Alpha"], [p_alpha, p_beta], tr_cab, popper_db=tr_db, dry_run=False
+        )
+        assert ret_res.retired_count == 1 and ret_res.popper_removed_count == 1 and ret_res.stats_merged_count == 1
+        assert not (tr_tables / "Alpha.vpx").exists()
+        assert (tr_roms / "shared_rom.zip").is_file(), "Shared ROM must stay in 10.8 while Beta still needs it"
+        assert (tr_media / "Wheel" / "Alpha.png").is_file(), "POPMedia must never be deleted on retire"
+        vconn = sqlite3.connect(str(tr_db))
+        try:
+            assert vconn.execute("SELECT COUNT(*) FROM Games WHERE GameID = 10").fetchone()[0] == 0
+            st109 = vconn.execute(
+                "SELECT NumberPlays, TimePlayedSecs, HighScores FROM GamesStats WHERE GameID = ?", (gid_a109,)
+            ).fetchone()
+            assert st109 == (9, 1700, "1. GC 50,000,000"), st109
+        finally:
+            vconn.close()
+
+        # 6. List retired batches & 1-click Restore brings back files, 10.8 DB row, and rolls back merged stats
+        batches = list_retired_batches(default_retire_staging_root(tr_vpx))
+        assert len(batches) == 1 and batches[0]["tables"][0]["stem"] == "Alpha", batches
+        restored = restore_retired_table(
+            Path(batches[0]["batch_dir"]), "Alpha", popper_db=tr_db, dest_tables=tr_dest
+        )
+        assert restored["restored_files"] >= 2 and restored["restored_db_rows"] >= 3, restored
+        assert (tr_tables / "Alpha.vpx").is_file()
+        assert list_retired_batches(default_retire_staging_root(tr_vpx)) == []
+        vconn = sqlite3.connect(str(tr_db))
+        try:
+            assert vconn.execute("SELECT COUNT(*) FROM Games WHERE GameID = 10").fetchone()[0] == 1
+            st109_after = vconn.execute(
+                "SELECT NumberPlays, TimePlayedSecs FROM GamesStats WHERE GameID = ?", (gid_a109,)
+            ).fetchone()
+            assert st109_after == (2, 300), st109_after
+        finally:
+            vconn.close()
+
+        # 7. Retiring BOTH Alpha and Beta together retires shared_rom.zip too
+        ret_both = execute_retire_tables(
+            ["Alpha", "Beta"], [p_alpha, p_beta], tr_cab, popper_db=tr_db, dry_run=False
+        )
+        assert ret_both.retired_count == 2
+        assert not (tr_roms / "shared_rom.zip").exists(), "Shared ROM should retire once no 10.8 table remains"
+
+        # 8. FullDMD pup-video mode: ROM + Menu .mp4 -> PuP-Pack + displays.pup + Priority.PUP=40;
+        #    non-ROM / static PNG -> .nix fallback; never touches real PuP-Pack; marker-only cleanup
+        assert normalize_fulldmd_mode(None, generate_nix=False) == "none"
+        assert normalize_fulldmd_mode(None, generate_nix=True) == "nix"
+        assert normalize_fulldmd_mode("animated") == "pup-video"
+        fd_root = cabinet_path / "fulldmd_test"
+        fd_tables = fd_root / "Visual Pinball" / "Tables"
+        fd_vpm = fd_root / "Visual Pinball" / "VPinMAME"
+        fd_roms = fd_vpm / "roms"
+        fd_media = fd_root / "PinUPSystem" / "POPMedia" / "Visual Pinball X"
+        fd_pup = fd_root / "PinUPSystem" / "PUPVideos"
+        fd_dest = fd_root / "VPX109" / "Tables"
+        for p in (fd_tables, fd_roms, fd_media / "Menu", fd_pup):
+            p.mkdir(parents=True, exist_ok=True)
+        (fd_roms / "afm_113b.zip").write_bytes(b"PK\x05\x06" + b"\x00" * 18)
+        (fd_roms / "mm_109c.zip").write_bytes(b"PK\x05\x06" + b"\x00" * 18)
+        (fd_roms / "tz_94h.zip").write_bytes(b"PK\x05\x06" + b"\x00" * 18)
+        (fd_vpm / "DmdDevice.ini").write_text(
+            "[virtualdmd]\nleft = 6472\ntop = 588\nwidth = 1776\nheight = 444\n\n"
+            "[afm_113b]\nvirtualdmd left = 6510\nvirtualdmd top = 620\nvirtualdmd width = 1696\nvirtualdmd height = 424\n",
+            encoding="utf-8",
+        )
+        # ROM table with Menu .mp4
+        (fd_tables / "AFM.vpx").write_bytes(
+            build_compound_file({"GameStg": {"GameData": b'Const cGameName = "afm_113b"\n'}})
+        )
+        (fd_tables / "AFM.directb2s").write_text("<DirectB2SData/>", encoding="utf-8")
+        (fd_media / "Menu" / "AFM.mp4").write_bytes(b"fake-mp4-video")
+        # Non-ROM table with static Menu .png -> falls back to .nix
+        (fd_tables / "OrigTable.vpx").write_bytes(
+            build_compound_file({"GameStg": {"GameData": b"Sub Table1_Init\nEnd Sub\n"}})
+        )
+        (fd_tables / "OrigTable.directb2s").write_text("<DirectB2SData/>", encoding="utf-8")
+        (fd_media / "Menu" / "OrigTable.png").write_bytes(b"fake-png")
+        # ROM table with static Menu .png -> falls back to .nix
+        (fd_tables / "MMStatic.vpx").write_bytes(
+            build_compound_file({"GameStg": {"GameData": b'Const cGameName = "mm_109c"\n'}})
+        )
+        (fd_tables / "MMStatic.directb2s").write_text("<DirectB2SData/>", encoding="utf-8")
+        (fd_media / "Menu" / "MMStatic.png").write_bytes(b"fake-png-mm")
+        # ROM table with pre-existing real user PuP-Pack in destination (no marker) -> NEVER overwritten
+        (fd_tables / "TZRealPup.vpx").write_bytes(
+            build_compound_file({"GameStg": {"GameData": b'Const cGameName = "tz_94h"\n'}})
+        )
+        (fd_tables / "TZRealPup.directb2s").write_text("<DirectB2SData/>", encoding="utf-8")
+        (fd_media / "Menu" / "TZRealPup.mp4").write_bytes(b"tz-mp4")
+        real_pup_dest = fd_dest / "TZRealPup" / "pupvideos" / "tz_94h"
+        real_pup_dest.mkdir(parents=True, exist_ok=True)
+        (real_pup_dest / "screens.pup").write_text("user-real-screens\r\n", encoding="utf-8")
+
+        fd_args = build_parser().parse_args(
+            [
+                "--no-config",
+                "--fulldmd-mode", "pup-video",
+                "--migrate-dmd-positions",
+                "--dmd-origin", "6400,0",
+                "--source-vpx", str(fd_root / "Visual Pinball"),
+                "--source-tables", str(fd_tables),
+                "--source-vpinmame", str(fd_vpm),
+                "--source-roms", str(fd_roms),
+                "--source-popper-media", str(fd_media),
+                "--source-pupvideos", str(fd_pup),
+                "--dest-tables", str(fd_dest),
+            ]
+        )
+        fd_cab = Cabinet.open(fd_args)
+        assert fd_cab.fulldmd_mode == "pup-video" and fd_cab.generate_nix is True
+        fd_cab.ffmpeg_path = None  # keep self-test deterministic across hosts with/without ffmpeg
+        fd_cab.display_monitors = []  # keep --dmd-origin 6400,0 deterministic on single-monitor Windows CI runners
+        fd_cab.default_dmd_monitor = None
+        p_afm = analyze_table(fd_tables / "AFM.vpx", fd_cab, {})
+        p_orig = analyze_table(fd_tables / "OrigTable.vpx", fd_cab, {})
+        p_mm_png = analyze_table(fd_tables / "MMStatic.vpx", fd_cab, {})
+        p_tz_real = analyze_table(fd_tables / "TZRealPup.vpx", fd_cab, {})
+
+        # Verify --move never moves pup_fulldmd out of POPMedia, while --hardlink links it
+        apply_share_policy([p_afm], move=True, hardlink=False)
+        afm_vid_tr = next(t for t in p_afm.transfers if t.kind == "pup_fulldmd")
+        assert afm_vid_tr.action == "COPY", afm_vid_tr.action
+        apply_share_policy([p_afm], move=False, hardlink=True)
+        assert afm_vid_tr.action == "LINK", afm_vid_tr.action
+        apply_share_policy([p_afm, p_orig, p_mm_png, p_tz_real], move=False, hardlink=False)
+        for tplan in (p_afm, p_orig, p_mm_png, p_tz_real):
+            for tr in tplan.transfers:
+                execute_transfer(tr, dry_run=False)
+
+        afm_pup = fd_dest / "AFM" / "pupvideos" / "afm_113b"
+        assert (afm_pup / "FullDMD" / "bg.mp4").read_bytes() == b"fake-mp4-video"
+        assert (afm_pup / FULLDMD_PUP_MARKER).is_file()
+        assert "5,FullDMD,FullDMD,bg.mp4,1,ForceBack,," in (afm_pup / "screens.pup").read_text(encoding="utf-8")
+        assert "5,FullDMD,FullDMD,1,0,0,1,0" in (afm_pup / "playlists.pup").read_text(encoding="utf-8")
+        assert "1,1,FullDMD BG,D0,5,FullDMD,bg.mp4,0,1,,,,SetBG,0" in (afm_pup / "triggers.pup").read_text(encoding="utf-8")
+        disp_json = json.loads((afm_pup / "displays.pup").read_text(encoding="utf-8"))
+        assert disp_json == {
+            "Displays": [{"Target": "ScoreView", "X": 110, "Y": 620, "W": 1696, "H": 424}]
+        }, disp_json
+        afm_ini_vals = read_ini_values(fd_dest / "AFM" / "AFM.ini").get("scoreview", {})
+        assert afm_ini_vals.get("priority.pup") == "40", afm_ini_vals
+        assert "scoreviewwndx" not in afm_ini_vals
+        assert not (fd_dest / "AFM" / "AFM_Popper.ini").exists()
+        assert not (fd_dest / "AFM" / "AFM.nix").exists()
+
+        # Non-ROM and static PNG tables fell back to .nix
+        assert (fd_dest / "OrigTable" / "OrigTable.nix").is_file()
+        assert (fd_dest / "MMStatic" / "MMStatic.nix").is_file()
+        # Real user PuP-Pack without marker was NOT overwritten
+        assert (real_pup_dest / "screens.pup").read_text(encoding="utf-8").strip() == "user-real-screens"
+        assert not (real_pup_dest / FULLDMD_PUP_MARKER).exists()
+
+        # Switching back to fulldmd_mode="none" with force_dmd_ini=True cleans up ONLY marker folders
+        fd_off_args = build_parser().parse_args(
+            [
+                "--no-config",
+                "--fulldmd-mode", "none",
+                "--force-dmd-ini",
+                "--source-vpx", str(fd_root / "Visual Pinball"),
+                "--source-tables", str(fd_tables),
+                "--source-vpinmame", str(fd_vpm),
+                "--source-roms", str(fd_roms),
+                "--source-popper-media", str(fd_media),
+                "--source-pupvideos", str(fd_pup),
+                "--dest-tables", str(fd_dest),
+            ]
+        )
+        fd_off_cab = Cabinet.open(fd_off_args)
+        p_afm_off = analyze_table(fd_tables / "AFM.vpx", fd_off_cab, {})
+        p_tz_off = analyze_table(fd_tables / "TZRealPup.vpx", fd_off_cab, {})
+        assert not any(t.kind == "pup_fulldmd_cleanup" for t in p_tz_off.transfers)
+        cleanup_trs = [t for t in p_afm_off.transfers if t.kind == "pup_fulldmd_cleanup"]
+        assert len(cleanup_trs) == 1 and cleanup_trs[0].action == "REMOVE"
+        assert execute_transfer(cleanup_trs[0], dry_run=False) == "removed"
+        assert not afm_pup.exists()
+        assert (real_pup_dest / "screens.pup").is_file()
+
+        # Verify large >256KB <DMDImage> detection in directb2s_dmd_info()
+        tbase = fd_root.parent
+        big_b2s = tbase / "big_dmd.directb2s"
+        big_b2s.write_bytes(
+            b'<B2SBackglassData><Images><DMDImage Value="' + (b"A" * 320000) + b'" /></Images></B2SBackglassData>'
+        )
+        assert directb2s_dmd_info(big_b2s) == (True, False), directb2s_dmd_info(big_b2s)
+
+        # Verify inspect_pup_screens() detects active children on Screen 5 even when Screen 5 itself is 'off'
+        child_pup = tbase / "pup_child_s5"
+        child_pup.mkdir()
+        (child_pup / "screens.pup").write_text(
+            "ScreenNum,ScreenDes,PlayList,PlayFile,Loopit,Active,Priority,CustomPos\n"
+            "2,Backglass,BG,bg.png,,ForceBack,,\n"
+            "5,Menu,,,0,off,,\n"
+            "12,FullDMD,FullDMD,FullDMD_Default.mp4,,ForceBack,,\"5,0,0,100,100\"\n",
+            encoding="utf-8",
+        )
+        c_info = inspect_pup_screens(child_pup)
+        assert c_info.has_active_scoreview and c_info.scoreview_screen_num == 5, c_info
+
+        # Verify load_pinup_topper_on_scoreview(): 3-screen virtual topper vs 4-screen dedicated topper
+        ini_3scr = tbase / "PinUpPlayer_3scr.ini"
+        ini_3scr.write_text(
+            "[INFO]\nScreenXPos=6636\nScreenYPos=50\nScreenWidth=1460\nScreenHeight=365\n"
+            "[INFO5]\nScreenXPos=6400\nScreenYPos=0\nScreenWidth=1920\nScreenHeight=1080\n",
+            encoding="utf-8",
+        )
+        assert load_pinup_topper_on_scoreview(ini_path=ini_3scr) == "5,12.29,4.63,76.04,33.8"
+        ini_4scr = tbase / "PinUpPlayer_4scr.ini"
+        ini_4scr.write_text(
+            "[INFO]\nScreenXPos=8320\nScreenYPos=0\nScreenWidth=1920\nScreenHeight=540\n"
+            "[INFO5]\nScreenXPos=6400\nScreenYPos=0\nScreenWidth=1920\nScreenHeight=1080\n",
+            encoding="utf-8",
+        )
+        assert load_pinup_topper_on_scoreview(ini_path=ini_4scr) is None
+
+        # Verify virtual Topper remap (btmn_106 style) + Backglass-only PuP-Pack FullDMD video injection (TAF_L7 style)
+        p2_root = tbase / "pup_patch_cab"
+        p2_tables = p2_root / "Visual Pinball" / "Tables"
+        p2_vpm = p2_root / "Visual Pinball" / "VPinMAME"
+        p2_roms = p2_vpm / "roms"
+        p2_pup = p2_root / "PinUPSystem" / "PUPVideos"
+        p2_media = p2_root / "PinUPSystem" / "POPMedia" / "Visual Pinball X"
+        p2_dest = p2_root / "Dest"
+        for d in (p2_tables, p2_roms, p2_pup / "btmn_106", p2_pup / "taf_l7", p2_media / "Menu"):
+            d.mkdir(parents=True)
+        (p2_root / "PinUPSystem" / "PinUpPlayer.ini").write_text(ini_3scr.read_text(encoding="utf-8"), encoding="utf-8")
+        (p2_tables / "Batman.vpx").write_bytes(
+            build_compound_file({"GameStg": {"GameData": b'Const cGameName = "btmn_106"'}})
+        )
+        (p2_tables / "TAF.vpx").write_bytes(
+            build_compound_file({"GameStg": {"GameData": b'Const cGameName = "taf_l7"'}})
+        )
+        (p2_roms / "btmn_106.zip").write_bytes(b"zip")
+        (p2_roms / "taf_l7.zip").write_bytes(b"zip")
+        (p2_pup / "btmn_106" / "screens.pup").write_text(
+            "ScreenNum,ScreenDes,PlayList,PlayFile,Loopit,Active,Priority\n"
+            "0,Topper,topper,Idle.m4v,0,show,\n"
+            "2,Backglass,Idle,,0,show,\n",
+            encoding="utf-8",
+        )
+        (p2_pup / "taf_l7" / "screens.pup").write_text(
+            "ScreenNum,ScreenDes,PlayList,PlayFile,Loopit,Active,Priority,CustomPos\n"
+            "2,Backglass,Backglass,mansion.mp4,0,show,,\"2,19.5,0,62,77\"\n"
+            "5,backglass dmd,dmd,spider.mp4,0,ForceBack,,\"2,21,72.5,60,30\"\n"
+            "19,PuP 19,,,0,off,,\n",
+            encoding="utf-8",
+        )
+        (p2_pup / "taf_l7" / "playlists.pup").write_text(
+            "ScreenNum,Folder,Des,AlphaSort,RestSeconds,Volume,Priority\n0,Backglass,,0,30,100,0\n",
+            encoding="utf-8",
+        )
+        (p2_pup / "taf_l7" / "triggers.pup").write_text(
+            "ID,Active,Descript,Trigger,ScreenNum,PlayList,PlayFile,Volume,Priority,Length,Counter,RestSeconds,Loop,Defaults\n"
+            "1,1,Startup,D0,2,Backglass,mansion.mp4,,,,,,,0\n",
+            encoding="utf-8",
+        )
+        (p2_media / "Menu" / "TAF.mp4").write_bytes(b"taf-menu-video")
+        p2_args = build_parser().parse_args(
+            [
+                "--no-config",
+                "--fulldmd-mode", "pup-video",
+                "--migrate-dmd-positions",
+                "--dmd-origin", "6400,0",
+                "--source-vpx", str(p2_root / "Visual Pinball"),
+                "--source-tables", str(p2_tables),
+                "--source-vpinmame", str(p2_vpm),
+                "--source-roms", str(p2_roms),
+                "--source-popper-media", str(p2_media),
+                "--source-pupvideos", str(p2_pup),
+                "--dest-tables", str(p2_dest),
+            ]
+        )
+        p2_cab = Cabinet.open(p2_args)
+        assert p2_cab.pinup_topper_custompos == "5,12.29,4.63,76.04,33.8", p2_cab.pinup_topper_custompos
+        p_btmn = analyze_table(p2_tables / "Batman.vpx", p2_cab, {})
+        p_taf = analyze_table(p2_tables / "TAF.vpx", p2_cab, {})
+        apply_share_policy([p_btmn, p_taf], move=False, hardlink=False)
+        for tplan in (p_btmn, p_taf):
+            for tr in tplan.transfers:
+                execute_transfer(tr, dry_run=False)
+        btmn_scr = (p2_dest / "Batman" / "pupvideos" / "btmn_106" / "screens.pup").read_text(encoding="utf-8")
+        assert "5,12.29,4.63,76.04,33.8" in btmn_scr, btmn_scr
+        assert (p2_dest / "Batman" / "pupvideos" / "btmn_106" / "displays.pup").is_file()
+        assert read_ini_values(p2_dest / "Batman" / "Batman.ini").get("scoreview", {}).get("priority.pup") == "40"
+        # Source 10.8 screens.pup was never modified
+        assert "5,12.29" not in (p2_pup / "btmn_106" / "screens.pup").read_text(encoding="utf-8")
+
+        taf_scr = (p2_dest / "TAF" / "pupvideos" / "taf_l7" / "screens.pup").read_text(encoding="utf-8")
+        assert "19,FullDMD,FullDMD_VPX109,bg.mp4,1,ForceBack,," in taf_scr and "5,0,0,100,100" in taf_scr, taf_scr
+        assert "2,21,72.5,60,30" in taf_scr  # existing Screen 5 on Backglass preserved
+        assert (p2_dest / "TAF" / "pupvideos" / "taf_l7" / "FullDMD_VPX109" / "bg.mp4").read_bytes() == b"taf-menu-video"
+        assert (p2_dest / "TAF" / "pupvideos" / "taf_l7" / "displays.pup").is_file()
+        assert read_ini_values(p2_dest / "TAF" / "TAF.ini").get("scoreview", {}).get("priority.pup") == "40"
+        # Rescan after execution detects both tables as already migrated (idempotent!)
+        p_btmn_re = analyze_table(p2_tables / "Batman.vpx", p2_cab, {})
+        p_taf_re = analyze_table(p2_tables / "TAF.vpx", p2_cab, {})
+        already_m, partial_m = detect_existing_migrations([p_btmn_re, p_taf_re])
+        assert already_m == {"Batman", "TAF"} and not partial_m, (already_m, partial_m)
+
+        # Verify Type B 3-screen B2S auto-embeds <Displays><DMD Target="ScoreView"/></Displays> scaled to DMDImage
+        b2s_png_hdr = (
+            b"\x89PNG\r\n\x1a\n"
+            + struct.pack(">I", 13)
+            + b"IHDR"
+            + struct.pack(">IIBBBBB", 1929, 1028, 8, 2, 0, 0, 0)
+            + b"\x00\x00\x00\x00"
+        )
+        b2s_b64 = base64.b64encode(b2s_png_hdr).decode("ascii")
+        t24_vpx = p2_tables / "24Test.vpx"
+        t24_vpx.write_bytes(build_compound_file({"GameStg": {"GameData": b'Const cGameName = "twenty4_150"'}}))
+        (p2_roms / "twenty4_150.zip").write_bytes(b"zip")
+        t24_b2s_src = p2_tables / "24Test.directb2s"
+        t24_b2s_src.write_bytes(
+            f'<DirectB2SData>\r\n  <Images>\r\n    <DMDImage Value="{b2s_b64}" />\r\n  </Images>\r\n</DirectB2SData>'.encode("utf-8")
+        )
+        (p2_media / "Menu" / "24Test.mp4").write_bytes(b"popper-hiscore-video")
+        (p2_vpm / "DmdDevice.ini").write_text(
+            "[virtualdmd]\nleft = 6472\ntop = 588\nwidth = 1776\nheight = 444\n"
+            "[twenty4_150]\nvirtualdmd left = 6522\nvirtualdmd top = 339\nvirtualdmd width = 1692\nvirtualdmd height = 423\n",
+            encoding="utf-8",
+        )
+        p2_cab2 = Cabinet.open(p2_args)
+        p2_cab2.display_monitors = []
+        p2_cab2.default_dmd_monitor = None
+        p_t24 = analyze_table(t24_vpx, p2_cab2, {})
+        # Must NOT hardlink patched .directb2s, must NOT generate Popper Menu FullDMD PuP-Pack
+        apply_share_policy([p_t24], move=False, hardlink=True)
+        b2s_copy_tr = next(tr for tr in p_t24.transfers if tr.kind == "directb2s_mutable")
+        assert b2s_copy_tr.action == "COPY", b2s_copy_tr.action
+        assert not any(tr.kind == "pup_fulldmd" for tr in p_t24.transfers)
+        for tr in p_t24.transfers:
+            execute_transfer(tr, dry_run=False)
+        t24_dest_b2s = p2_dest / "24Test" / "24Test.directb2s"
+        t24_b2s_txt = t24_dest_b2s.read_text(encoding="utf-8")
+        assert '<DMD Target="ScoreView" X="123" Y="323" W="1700" H="403" Style="Neon Plasma" Dots="128,32"/>' in t24_b2s_txt, t24_b2s_txt
+        assert "<Displays>" not in t24_b2s_src.read_text(encoding="utf-8")  # 10.8 source untouched!
+        t24_ini_sv = read_ini_values(p2_dest / "24Test" / "24Test.ini").get("scoreview", {})
+        assert t24_ini_sv.get("priority.b2s") == "40" and "scoreviewwidth" not in t24_ini_sv, t24_ini_sv
+        # Rescan is idempotent -> Already Migrated!
+        p_t24_re = analyze_table(t24_vpx, p2_cab2, {})
+        already_24, partial_24 = detect_existing_migrations([p_t24_re])
+        assert already_24 == {"24Test"} and not partial_24, (already_24, partial_24)
+
+        # Verify *.b2s-overlay.json sidecar + reapply on new .directb2s + clean removal
+        t24_sidecar = p2_dest / "24Test" / f"24Test{B2S_OVERLAY_SIDECAR_SUFFIX}"
+        assert t24_sidecar.is_file(), t24_sidecar
+        new_png_hdr = (
+            b"\x89PNG\r\n\x1a\n"
+            + struct.pack(">I", 13)
+            + b"IHDR"
+            + struct.pack(">IIBBBBB", 1920, 1080, 8, 2, 0, 0, 0)
+            + b"\x00\x00\x00\x00"
+        )
+        new_b2s_orig = (
+            f'<DirectB2SData>\r\n  <Images>\r\n    <DMDImage Value="{base64.b64encode(new_png_hdr).decode("ascii")}" />\r\n  </Images>\r\n</DirectB2SData>'
+        ).encode("utf-8")
+        t24_dest_b2s.write_bytes(new_b2s_orig)
+        re_res = manage_b2s_overlays(p2_dest, "reapply", dry_run=False)
+        assert re_res["counts"]["applied"] == 1, re_res
+        re_txt = t24_dest_b2s.read_text(encoding="utf-8")
+        assert '<DMD Target="ScoreView" X="122" Y="339" W="1692" H="423" Style="Neon Plasma" Dots="128,32"/>' in re_txt, re_txt
+        # Re-applying again skips because overlay is already present
+        re_res2 = manage_b2s_overlays(p2_dest, "reapply", dry_run=False)
+        assert re_res2["counts"]["already_present"] == 1, re_res2
+        # Cleanly removes the exact migrator overlay and restores original bytes + removes sidecar
+        rm_res = manage_b2s_overlays(p2_dest, "remove", dry_run=False)
+        assert rm_res["counts"]["removed"] == 1, rm_res
+        assert t24_dest_b2s.read_bytes() == new_b2s_orig, repr(t24_dest_b2s.read_bytes())
+        assert not t24_sidecar.exists()
+
+        # Verify native PuPDMD original tables (e.g. Blood Machines) skip displays.pup and clean up stale ones
+        (p2_pup / "bloodmach").mkdir(parents=True, exist_ok=True)
+        (p2_pup / "bloodmach" / "screens.pup").write_text(
+            "ScreenNum,ScreenDes,PlayList,PlayFile,Loopit,Active,Priority,CustomPos\n"
+            "1,DMD,,,0,ForceOn,,\"5,0,0,100,100\"\n"
+            "5,overlay,PuPOverlays,Reset.png,0,show,,\n",
+            encoding="utf-8",
+        )
+        bm_vpx = p2_tables / "BloodTest.vpx"
+        bm_vpx.write_bytes(
+            build_compound_file(
+                {
+                    "GameStg": {
+                        "GameData": (
+                            b'Const cGameName = "bloodmach"\n'
+                            b'Const HasPuP = true\n'
+                            b'dim PuPDMDDriverType: PuPDMDDriverType = 2\n'
+                            b'PuPlayer.LabelNew 1, "Score"\n'
+                        )
+                    }
+                }
+            )
+        )
+        p2_cab3 = Cabinet.open(p2_args)
+        p_bm = analyze_table(bm_vpx, p2_cab3, {})
+        assert not any(tr.kind == "pup_displays" for tr in p_bm.transfers), p_bm.transfers
+        for tr in p_bm.transfers:
+            execute_transfer(tr, dry_run=False)
+        bm_disp = p2_dest / "BloodTest" / "pupvideos" / "bloodmach" / "displays.pup"
+        assert not bm_disp.exists()
+        assert read_ini_values(p2_dest / "BloodTest" / "BloodTest.ini").get("scoreview", {}).get("priority.pup") == "40"
+        # Simulate stale rc5 displays.pup from an earlier run -> rescan schedules REMOVE and cleans it up
+        bm_disp.write_text(render_pup_displays_json((72, 588, 1776, 444)), encoding="utf-8")
+        p_bm2 = analyze_table(bm_vpx, p2_cab3, {})
+        rm_disp_trs = [tr for tr in p_bm2.transfers if tr.kind == "pup_displays_cleanup" and tr.action == "REMOVE"]
+        assert len(rm_disp_trs) == 1, p_bm2.transfers
+        assert execute_transfer(rm_disp_trs[0], dry_run=False) == "removed"
+        assert not bm_disp.exists()
+
+        # Regression: secondary INI section (e.g. [Plugin.PinMAME] Cheat=1) must NOT downgrade
+        # a prior forced [ScoreView] UPDATE back to CREATE when force_dmd_ini=False (Godzilla bug)
+        t24_ini_path = p2_dest / "24Test" / "24Test.ini"
+        t24_ini_path.write_text(
+            "[ScoreView]\nScoreViewWidth = 1692\nScoreViewHeight = 423\n\n[Plugin.PinMAME]\nCheat = 1\n",
+            encoding="utf-8",
+        )
+        p2_cab2.force_dmd_ini = False
+        p2_cab2.vpm_rom_registry = {"twenty4_150": VpmRegistryOverride(rom="twenty4_150", cheat=True)}
+        p_t24_cheat = analyze_table(t24_vpx, p2_cab2, {})
+        t24_ini_tr = next(tr for tr in p_t24_cheat.transfers if tr.kind == "ini")
+        assert t24_ini_tr.action == "UPDATE", t24_ini_tr
+        assert execute_transfer(t24_ini_tr, dry_run=False) == "updated"
+        t24_ini_after = read_ini_values(t24_ini_path)
+        assert t24_ini_after.get("scoreview", {}).get("priority.b2s") == "40", t24_ini_after
+        assert "scoreviewwidth" not in t24_ini_after.get("scoreview", {}), t24_ini_after
+        assert t24_ini_after.get("plugin.pinmame", {}).get("cheat") == "1", t24_ini_after
+
+        # Regression: PuP-Pack ScoreView clears stale windowed ScoreView geometry from older rc runs (Scared Stiff)
+        bm_ini_path = p2_dest / "BloodTest" / "BloodTest.ini"
+        bm_ini_path.write_text(
+            "[ScoreView]\nScoreViewWndX = 269\nScoreViewWndY = 815\nScoreViewWidth = 1385\nScoreViewHeight = 269\nPriority.PUP = 40\n",
+            encoding="utf-8",
+        )
+        p_bm_stale = analyze_table(bm_vpx, p2_cab3, {})
+        bm_ini_tr = next(tr for tr in p_bm_stale.transfers if tr.kind == "ini")
+        assert bm_ini_tr.action == "UPDATE", bm_ini_tr
+        assert execute_transfer(bm_ini_tr, dry_run=False) == "updated"
+        bm_sv_after = read_ini_values(bm_ini_path).get("scoreview", {})
+        assert bm_sv_after.get("priority.pup") == "40" and "scoreviewwidth" not in bm_sv_after, bm_sv_after
+    print("self-test passed")
+    return 0

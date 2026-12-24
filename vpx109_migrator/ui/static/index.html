@@ -1,0 +1,423 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>VPX 10.9 Cabinet Migrator</title>
+<link rel="stylesheet" href="/static/app.css?v=__VERSION__">
+</head>
+<body>
+<div class="topbar">
+  <div>
+    <h1>VPX 10.9 Cabinet Migrator __MODE_BADGE__ <span class="badge b-empty">v__VERSION__</span></h1>
+    <div class="subtitle">Zero-dependency web interface &middot; Legacy VPX &lt;10.8 &rarr; VPX 10.9 per-table folders__LAN_HINT__</div>
+  </div>
+  <div class="top-actions">
+    <button id="btn-load-cfg" type="button">Load Config</button>
+    <button id="btn-save-cfg" type="button">Save Config</button>
+    <button id="btn-quit" type="button" class="btn-danger">Stop Server</button>
+  </div>
+</div>
+
+<div id="banner" class="banner"></div>
+<div id="resume-banner" class="banner banner-info" style="display:none;">
+  <span id="resume-banner-text"></span>
+  <button id="btn-resume-transition" type="button" class="btn-primary btn-sm">Scan &amp; Resume Verify / Retire</button>
+</div>
+
+<section class="panel" id="paths-panel">
+  <div class="panel-header">
+    <div class="row">
+      <h2 style="margin:0;">1. Cabinet Paths &amp; Auto-Discovery</h2>
+      <span id="paths-locked-badge" class="badge b-empty" style="display:none;">Locked to current scan</span>
+    </div>
+    <div class="row">
+      <div class="row lockable">
+        <input id="scan-root" type="text" placeholder="Optional backup drive / root folder (e.g. D:\Backup)" style="width:290px">
+        <button id="btn-browse-scan-root" type="button" class="btn-sm browse-btn">Browse&hellip;</button>
+        <button id="btn-discover" type="button" class="btn-primary btn-sm">Auto-Discover</button>
+      </div>
+      <button id="btn-unlock-paths" type="button" class="btn-sm" style="display:none;">Edit Paths / Rescan</button>
+    </div>
+  </div>
+
+  <div class="muted" style="font-size:12px; margin-bottom:10px;">
+    <strong>Tip:</strong> Install and launch <strong>VPX 10.9</strong> once on your cabinet before scanning so it creates <code>%APPDATA%\VPinballX.9\VPinballX.ini</code> with your cabinet displays &mdash; the migrator can then automatically review &amp; fix your rendering priorities, Windowed ScoreView, and DOF settings.
+  </div>
+
+  <div class="lockable">
+    <div class="grid-2" style="margin-bottom:12px;">
+      <div class="field">
+        <label><span>Destination VPX 10.9 Tables Folder</span><span class="status-dot">target directory</span></label>
+        <div class="input-row">
+          <input id="path-dest_tables" type="text" placeholder="C:\VisualPinball109\Tables">
+          <button type="button" class="btn-sm browse-btn" data-browse="dest_tables" data-kind="dir">Browse&hellip;</button>
+        </div>
+      </div>
+      <div class="field">
+        <label><span>Config File (migrate_vpx109.ini)</span><span class="status-dot">optional</span></label>
+        <div class="input-row">
+          <input id="config-path" type="text" placeholder="migrate_vpx109.ini">
+          <button type="button" class="btn-sm browse-btn" data-browse="config_path" data-kind="file">Browse&hellip;</button>
+        </div>
+      </div>
+    </div>
+
+    <div id="primary-paths" class="grid-2"></div>
+
+    <details class="adv">
+      <summary>Advanced Source Paths (Music, User, Scripts, POV, ROMs, NVRAM, AltSound, AltColor, VPMAlias&hellip;)</summary>
+      <div id="advanced-paths" class="grid-2" style="margin-top:10px;"></div>
+    </details>
+  </div>
+</section>
+
+<section class="panel" id="scan-panel">
+  <div class="panel-header">
+    <div class="row">
+      <h2 style="margin:0;">2. Scan Options</h2>
+      <span id="scan-locked-badge" class="badge b-empty" style="display:none;">Locked to current scan</span>
+    </div>
+    <button id="btn-unlock-scan" type="button" class="btn-sm" style="display:none;">Change Scan Options / Rescan</button>
+  </div>
+
+  <div class="lockable">
+    <div class="opt-group">
+      <div class="opt-group-title">Display &amp; FullDMD (3rd Screen)</div>
+      <div class="muted" style="font-size:12px; margin-bottom:6px;">FullDMD background mode (from Popper <code>KeepDisplays</code> media):</div>
+      <div class="mode-grid" id="fulldmd-mode-grid" style="margin-bottom:10px;">
+        <label class="mode-card active" data-fulldmd="pup-video">
+          <input type="radio" name="fulldmd_mode" value="pup-video" checked>
+          <div>
+            <div class="mode-title">Animated Video (FullDMD PuP-Pack)</div>
+            <div class="mode-desc">Loops Popper FullDMD .mp4 videos natively inside VPX 10.9 (falls back to static .nix for non-ROM, static PNG, or existing Backglass PuP-Packs).</div>
+          </div>
+        </label>
+        <label class="mode-card" data-fulldmd="nix">
+          <input type="radio" name="fulldmd_mode" value="nix">
+          <div>
+            <div class="mode-title">Static PNG (<code>.nix</code>)</div>
+            <div class="mode-desc">Lightweight static FullDMD image behind your DMD via Nixie (zero video decode cost; works on ROM &amp; non-ROM tables).</div>
+          </div>
+        </label>
+        <label class="mode-card" data-fulldmd="none">
+          <input type="radio" name="fulldmd_mode" value="none">
+          <div>
+            <div class="mode-title">Off (Plain DMD)</div>
+            <div class="mode-desc">No generated FullDMD background (lowest GPU/disk usage; Popper can still play behind a 4:1 cutout).</div>
+          </div>
+        </label>
+      </div>
+
+      <div class="toggle-grid" style="grid-template-columns:repeat(auto-fit,minmax(280px,1fr)); margin-bottom:8px;">
+        <label class="opt-card" id="lbl-migrate_dmd_positions">
+          <input id="opt-migrate_dmd_positions" type="checkbox" checked>
+          <div>
+            <div class="opt-title">Migrate <code>DmdDevice.ini</code> overrides &rarr; <code>[ScoreView]</code></div>
+            <div class="opt-desc">Converts legacy per-ROM DMD positions, disabled DMDs, and 3-screen B2S priorities into per-table <code>.ini</code> files.</div>
+          </div>
+        </label>
+        <label class="opt-card" id="lbl-force_dmd_ini">
+          <input id="opt-force_dmd_ini" type="checkbox">
+          <div>
+            <div class="opt-title">Update existing 10.9 <code>.ini</code> / FullDMD files</div>
+            <div class="opt-desc">Re-applies display changes to already-migrated tables and removes generated FullDMD PuP-Packs if switched to Static/Off.</div>
+          </div>
+        </label>
+      </div>
+
+      <div class="row" id="row-dmd_origin" style="gap:8px; margin-top:2px;">
+        <label for="opt-dmd_origin" class="muted" style="font-size:12px;">DMD monitor origin (<code>X,Y</code>):</label>
+        <input id="opt-dmd_origin" type="text" placeholder="Auto on Windows / VPinballX.ini (e.g. 6400,0)" style="width:290px; max-width:100%;">
+      </div>
+    </div>
+
+    <div class="opt-group">
+      <div class="opt-group-title">Popper Media &amp; .info</div>
+      <div class="toggle-grid" style="margin-bottom:0;">
+        <label class="opt-card" id="lbl-copy_media">
+          <input id="opt-copy_media" type="checkbox" checked>
+          <div>
+            <div class="opt-title">Include Popper media (<code>medias/</code>)</div>
+            <div class="opt-desc">Copies wheel, playfield, backglass, topper, and ScoreView artwork for VPX 10.9&#39;s built-in frontend.</div>
+          </div>
+        </label>
+        <label class="opt-card" id="lbl-update_media">
+          <input id="opt-update_media" type="checkbox">
+          <div>
+            <div class="opt-title">Replace updated <code>medias/</code> files</div>
+            <div class="opt-desc">Overwrites existing <code>medias/</code> files when Popper&#39;s copy is newer or differs in size.</div>
+          </div>
+        </label>
+        <label class="opt-card" id="lbl-skip_menu_media">
+          <input id="opt-skip_menu_media" type="checkbox">
+          <div>
+            <div class="opt-title">Skip Popper <code>Menu</code> media folder</div>
+            <div class="opt-desc">Skips copying Popper&#39;s Menu videos into <code>medias/</code> to save space.</div>
+          </div>
+        </label>
+      </div>
+    </div>
+
+    <details class="adv" id="adv-scan-opts" style="margin-top:4px; margin-bottom:10px;">
+      <summary>Advanced Table &amp; Asset Options</summary>
+      <div class="opt-group" style="margin-top:8px; margin-bottom:0;">
+        <div class="toggle-grid" style="margin-bottom:8px;">
+          <label class="opt-card" id="lbl-recursive">
+            <input id="opt-recursive" type="checkbox">
+            <div>
+              <div class="opt-title">Scan subfolders (<code>--recursive</code>)</div>
+              <div class="opt-desc">Also find <code>.vpx</code> files nested inside subdirectories of your 10.8 Tables folder.</div>
+            </div>
+          </label>
+          <label class="opt-card" id="lbl-include_tests">
+            <input id="opt-include_tests" type="checkbox">
+            <div>
+              <div class="opt-title">Include <code>IgnoreFileScan</code> tables</div>
+              <div class="opt-desc">Also include tables listed in Popper&#39;s IgnoreFileScan exclusion list (e.g. test tables).</div>
+            </div>
+          </label>
+          <label class="opt-card" id="lbl-split_parents">
+            <input id="opt-split_parents" type="checkbox" checked>
+            <div>
+              <div class="opt-title">Include split-set parent ROM zips</div>
+              <div class="opt-desc">Automatically copies required parent ROM zips alongside clone ROMs.</div>
+            </div>
+          </label>
+          <label class="opt-card" id="lbl-empty_vpreg">
+            <input id="opt-empty_vpreg" type="checkbox">
+            <div>
+              <div class="opt-title">Create empty <code>VPReg.stg</code> (skip split)</div>
+              <div class="opt-desc">Start tables with a blank registry instead of splitting high scores from 10.8&#39;s shared <code>VPReg.stg</code>.</div>
+            </div>
+          </label>
+        </div>
+        <div style="padding:8px 10px; border-radius:7px; background:var(--card2); border:1px solid #202938;">
+          <div class="row" style="gap:8px;">
+            <label for="opt-parked_b2s" class="opt-title">Parked backglasses:</label>
+            <select id="opt-parked_b2s" style="width:auto; min-width:190px;">
+              <option value="auto">Auto-detect XML (default)</option>
+              <option value="none">Disabled (none)</option>
+              <option value=".BG,.directb2s.bak">Custom suffixes...</option>
+            </select>
+            <input id="opt-parked_b2s_custom" type="text" placeholder=".BG,.directb2s.bak" style="width:170px; display:none;">
+          </div>
+          <div class="opt-desc">Restores renamed backglasses (e.g. <code>.BG</code>, <code>.directb2s.bak</code>) as <code>.directb2s</code> inside each 10.9 table folder.</div>
+        </div>
+      </div>
+    </details>
+
+    <div class="row" style="justify-content:flex-end; margin-top:4px;">
+      <span class="muted" style="font-size:12px;">Read-only &mdash; no files are modified until Step 3</span>
+      <button id="btn-scan" type="button" class="btn-primary">Scan Cabinet</button>
+      <button id="btn-scan-media" type="button" title="Refresh .info metadata/play stats from Popper and sync missing (or updated) media into already-migrated 10.9 folders.">Sync Media &amp; .info</button>
+    </div>
+  </div>
+</section>
+
+<section id="results-section" style="display:none;">
+  <div class="panel" id="migration-opts-panel">
+    <div class="panel-header" style="margin-bottom:8px;">
+      <h2 style="margin:0;">3. Migration Options &amp; Table Selection</h2>
+      <span class="muted" style="font-size:12px;">Switching transfer mode updates actions and disk space instantly without rescanning</span>
+    </div>
+    <div class="mode-grid" id="mode-grid" style="margin-bottom:0;">
+      <label class="mode-card" data-mode="copy">
+        <input type="radio" name="mode" value="copy" checked>
+        <div><div class="mode-title">Copy (Safest)</div><div class="mode-desc">Leaves your 10.8 install completely untouched.</div></div>
+      </label>
+      <label class="mode-card" data-mode="hardlink" id="card-mode-hardlink">
+        <input type="radio" name="mode" value="hardlink">
+        <div>
+          <div class="mode-title">Hardlink (Save Space) <span id="hl-preview-badge" class="badge b-shared" style="display:none; margin-left:4px;">Preview only</span></div>
+          <div class="mode-desc" id="hl-mode-desc">Near-zero extra space on same NTFS drive; mutable saves still copied.</div>
+        </div>
+      </label>
+      <label class="mode-card" data-mode="move">
+        <input type="radio" name="mode" value="move">
+        <div><div class="mode-title">Move Tables</div><div class="mode-desc">Moves files used by a single table out of 10.8. Files shared by 2+ tables (e.g., ROMs/PuP-Packs used by variants) are copied into each destination and left in 10.8 for safety.</div></div>
+      </label>
+    </div>
+  </div>
+
+  <div id="summary-cards" class="cards"></div>
+
+  <details id="vpx109-ini-box" class="checklist-box" style="display:none; margin-bottom:12px;">
+    <summary>VPX 10.9 <code>VPinballX.ini</code> Health Check <span id="vpx109-ini-badge" class="badge b-empty" style="margin-left:6px;"></span></summary>
+    <div style="padding:10px 14px 12px 14px;">
+      <div class="row" style="justify-content:space-between; flex-wrap:wrap; gap:8px; margin-bottom:10px;">
+        <div class="row" style="gap:6px; flex:1; min-width:260px;">
+          <span class="muted" style="font-size:12px;">File:</span>
+          <input id="vpx109-ini-path" type="text" placeholder="%APPDATA%\VPinballX.9\VPinballX.ini" style="flex:1; min-width:220px; font-size:12px;">
+          <button id="btn-recheck-vpx109-ini" type="button" class="btn-sm">Re-check</button>
+        </div>
+        <button id="btn-apply-vpx109-ini" type="button" class="btn-primary btn-sm">Apply Selected Fixes (creates backup)</button>
+      </div>
+      <div id="vpx109-ini-status" class="muted" style="font-size:12px; margin-bottom:8px;"></div>
+      <div id="vpx109-ini-fixes" class="chk-list" style="padding:0;"></div>
+    </div>
+  </details>
+
+  <details id="transition-box" class="checklist-box" style="display:none; margin-bottom:12px;">
+    <summary>Popper 10.9 &amp; Multi-Day Retirement <span id="transition-badge" class="badge b-popper" style="margin-left:6px;"></span></summary>
+    <div style="padding:10px 4px 4px 4px;">
+      <div class="row" style="justify-content:space-between; flex-wrap:wrap; gap:10px; margin-bottom:10px;">
+        <div id="transition-summary" class="muted" style="font-size:12px;"></div>
+        <div class="row">
+          <button id="btn-transition-refresh" type="button" class="btn-sm" title="Re-read Popper 10.9 play counts and verification state without rescanning">Refresh Status</button>
+          <button id="btn-popper-add" type="button" class="btn-primary btn-sm">Add Migrated to Popper 10.9&hellip;</button>
+          <button id="btn-verify-played" type="button" class="btn-sm" style="display:none;" title="Mark all migrated tables that have been played in VPX 10.9 as Verified">Mark Played as Verified</button>
+          <button id="btn-retire-verified" type="button" class="btn-sm">Retire Verified from 10.8 (0)&hellip;</button>
+        </div>
+      </div>
+      <div id="retire-hint" class="muted" style="font-size:12px; margin-bottom:8px;">
+        Test migrated tables in VPX 10.9 over as many sessions as you like. Click <strong>&#x2610; Mark Verified</strong> in the <strong>10.9 Review</strong> bar under any tested table below (saved to <code>migration_state.json</code> even while Popper is open), then close Popper and click <strong>Retire Verified from 10.8</strong> to safely stage 10.8 files into <code>_retired_to_109/</code> and remove old 10.8 Popper rows (<code>POPMedia</code> and shared 10.8 assets are never deleted).
+      </div>
+      <div id="retired-wrap" style="display:none; margin-top:10px;">
+        <div style="font-size:12px; font-weight:600; margin-bottom:6px;">Staged / Retired from 10.8 (<code id="retired-staging-path"></code>)</div>
+        <div id="retired-list" class="chk-list" style="margin-top:0;"></div>
+      </div>
+    </div>
+  </details>
+
+  <details id="checklist-box" class="checklist-box">
+    <summary>Post-Migration Checklist <span class="chk-progress" id="chk-progress">(0/0 completed)</span></summary>
+    <div id="chk-list" class="chk-list"></div>
+  </details>
+
+  <div class="toolbar" id="table-toolbar">
+    <input id="q" type="search" placeholder="Filter by table name, ROM, or PuP pack...">
+    <div id="filter-pills" class="row"></div>
+    <div style="flex:1;"></div>
+    <button id="btn-sel-visible" type="button" class="btn-sm">Select Visible</button>
+    <button id="btn-desel-visible" type="button" class="btn-sm">Deselect Visible</button>
+    <button id="btn-sel-clean" type="button" class="btn-sm">Select Clean Only</button>
+  </div>
+
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr>
+          <th class="chk-col"><input id="chk-master" type="checkbox" title="Toggle all visible"></th>
+          <th class="sortable" data-sort="name">Table &#x21D5;</th>
+          <th class="sortable" data-sort="size">Size &#x21D5;</th>
+          <th>ROMs</th>
+          <th>PuP-Pack</th>
+          <th>VPReg</th>
+          <th>Action Needed</th>
+          <th>Info Notes</th>
+          <th>Missing</th>
+        </tr>
+      </thead>
+      <tbody id="rows"></tbody>
+    </table>
+  </div>
+</section>
+
+<div id="footer-dock" class="footer-dock">
+  <div id="progress-wrap" class="progress-wrap">
+    <div class="progress-meta">
+      <span id="progress-msg">Ready</span>
+      <span class="row" style="gap:8px;">
+        <span id="progress-count"></span>
+        <button id="btn-cancel" type="button" class="btn-danger btn-sm" style="display:none;">Cancel</button>
+      </span>
+    </div>
+    <div class="progress-bar-bg"><div id="progress-fill" class="progress-bar-fill"></div></div>
+    <div id="progress-item" class="sub"></div>
+  </div>
+  <div id="exec-bar" class="exec-bar" style="display:none;">
+    <div id="exec-summary" style="font-size:13px;"></div>
+    <div class="row">
+      <button id="btn-export" type="button">Export HTML &amp; CSV Reports</button>
+      <button id="btn-open-html" type="button" style="display:none;">Open HTML Report</button>
+      <button id="btn-dl-csv" type="button" style="display:none;">Download CSV</button>
+      <button id="btn-execute" type="button" class="btn-ok">Migrate Selected Tables</button>
+    </div>
+  </div>
+</div>
+
+<div id="confirm-modal" class="modal-backdrop">
+  <div class="modal modal-wide">
+    <h3>Confirm VPX 10.9 Migration</h3>
+    <div class="muted" style="font-size:13px;">Review the plan below before writing files into your VPX 10.9 Tables folder.</div>
+    <div id="confirm-details" class="modal-meta"></div>
+    <div class="modal-actions">
+      <button id="btn-confirm-cancel" type="button">Cancel</button>
+      <button id="btn-confirm-go" type="button" class="btn-ok">Start Migration</button>
+    </div>
+  </div>
+</div>
+
+<div id="popper-modal" class="modal-backdrop">
+  <div class="modal modal-wide">
+    <h3>Add Migrated Tables to PinUP Popper (VPX 10.9)</h3>
+    <div class="muted" style="font-size:13px;">Creates/updates a VPX 10.9 emulator sharing your existing <code>POPMedia</code> folder, clones table metadata &amp; manual playlists, and backs up <code>PUPDatabase.db</code> first.</div>
+    <div class="field" style="margin-top:10px;">
+      <label><span>Popper 10.9 Emulator Name</span></label>
+      <input id="popper-emu-name" type="text" value="Visual Pinball X 10.9">
+    </div>
+    <div style="display:flex; flex-direction:column; gap:8px; margin-top:10px;">
+      <label class="opt-card">
+        <input id="popper-copy-playlists" type="checkbox" checked>
+        <div>
+          <div class="opt-title">Include in existing custom playlists (e.g. Favorites) &amp; create a &ldquo;VPX 10.9&rdquo; playlist</div>
+          <div class="opt-desc">Clones manual playlist memberships from 10.8 and creates an auto-updating &ldquo;Visual Pinball X 10.9&rdquo; playlist for testing.</div>
+        </div>
+      </label>
+      <label class="opt-card">
+        <input id="popper-clear-keep-displays" type="checkbox" checked>
+        <div>
+          <div class="opt-title">Let VPX 10.9 drive its own displays (clear Popper <code>KeepDisplays</code> on 10.9)</div>
+          <div class="opt-desc">Clears KeepDisplays on the 10.9 emulator only (leaves 10.8 untouched) so Popper stops decoding FullDMD videos underneath VPX 10.9.</div>
+        </div>
+      </label>
+    </div>
+    <div id="popper-preview-details" class="modal-meta">Loading preview&hellip;</div>
+    <div class="modal-actions">
+      <button id="btn-popper-refresh" type="button">Refresh Preview</button>
+      <button id="btn-popper-cancel" type="button">Cancel</button>
+      <button id="btn-popper-go" type="button" class="btn-ok">Update PUPDatabase.db</button>
+    </div>
+  </div>
+</div>
+
+<div id="retire-modal" class="modal-backdrop">
+  <div class="modal modal-wide">
+    <h3>Retire Verified Tables from VPX 10.8</h3>
+    <div class="muted" style="font-size:13px;">Moves verified 10.8 table files &amp; unshared resources to a reversible staging folder (<code>_retired_to_109/</code>). Existing <code>POPMedia</code> and assets shared by remaining 10.8 tables are never moved.</div>
+    <div class="row" style="margin-top:10px; gap:12px;">
+      <label class="toggle"><input id="retire-popper-db" type="checkbox" checked><span>Remove 10.8 entries from <code>PUPDatabase.db</code> (backs up DB first)</span></label>
+      <label class="toggle"><input id="retire-merge-stats" type="checkbox" checked><span>Merge 10.8 play count &amp; time into 10.9</span></label>
+    </div>
+    <div id="retire-preview-details" class="modal-meta">Loading preview&hellip;</div>
+    <div class="modal-actions">
+      <button id="btn-retire-refresh" type="button">Refresh Preview</button>
+      <button id="btn-retire-cancel" type="button">Cancel</button>
+      <button id="btn-retire-go" type="button" class="btn-danger">Move to Staging &amp; Retire</button>
+    </div>
+  </div>
+</div>
+
+<div id="fs-modal" class="modal-backdrop">
+  <div class="modal modal-wide">
+    <h3 id="fs-title">Browse Cabinet Folders</h3>
+    <div id="fs-roots" class="fs-roots"></div>
+    <div class="input-row">
+      <button id="btn-fs-up" type="button" class="btn-sm">&uarr; Up</button>
+      <input id="fs-path-input" type="text" placeholder="Type or select a path on the cabinet...">
+      <button id="btn-fs-go" type="button" class="btn-sm">Go</button>
+    </div>
+    <div id="fs-note" class="sub"></div>
+    <div id="fs-list" class="fs-list"></div>
+    <div class="modal-actions">
+      <button id="btn-fs-cancel" type="button">Cancel</button>
+      <button id="btn-fs-select" type="button" class="btn-primary">Select This Folder</button>
+    </div>
+  </div>
+</div>
+
+<script>window.__VPX109_CSRF__ = __CSRF_TOKEN_JSON__;</script>
+<script src="/static/app.js?v=__VERSION__"></script>
+</body>
+</html>

@@ -1,0 +1,437 @@
+"""End-to-end API and static asset self-tests for the vpx109_migrator Web UI."""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+import sys
+import tempfile
+import threading
+import time
+import urllib.error
+import urllib.request
+from http.server import ThreadingHTTPServer
+from pathlib import Path
+from typing import Any
+
+import vpx109_migrator as core
+from ..ui.helpers import _default_options
+from ..ui.server import make_handler
+from ..ui.state import MigratorAppState
+
+def run_ui_self_test() -> int:
+    """End-to-end API test for the Local Web UI using a temporary synthetic cabinet."""
+
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        vpx_dir = root / "Visual Pinball"
+        tables_dir = vpx_dir / "Tables"
+        roms_dir = vpx_dir / "VPinMAME" / "roms"
+        dest_dir = root / "VisualPinball109" / "Tables"
+        tables_dir.mkdir(parents=True)
+        roms_dir.mkdir(parents=True)
+
+        script = 'Const cGameName = "afm_113b"\nExecuteGlobal GetTextFile("wpc.vbs")\n'
+        vpx_bytes = core.build_compound_file({"GameStg": {"GameData": script.encode("cp1252")}})
+        (tables_dir / "Attack from Mars (Bally 1995).vpx").write_bytes(vpx_bytes)
+        (tables_dir / "Attack from Mars (Bally 1995).directb2s").write_text(
+            "<DirectB2SData></DirectB2SData>", encoding="utf-8"
+        )
+        (roms_dir / "afm_113b.zip").write_bytes(b"PK\x05\x06" + b"\x00" * 18)
+
+        script2 = 'Const cGameName = "mm_109c"\nExecuteGlobal GetTextFile("wpc.vbs")\n'
+        vpx2 = core.build_compound_file({"GameStg": {"GameData": script2.encode("cp1252")}})
+        (tables_dir / "Medieval Madness (Williams 1997).vpx").write_bytes(vpx2)
+        (tables_dir / "Medieval Madness (Williams 1997).directb2s").write_text(
+            "<DirectB2SData></DirectB2SData>", encoding="utf-8"
+        )
+        (roms_dir / "mm_109c.zip").write_bytes(b"PK\x05\x06" + b"\x00" * 18)
+
+        # Synthetic PinUP Popper DB for testing Popper 10.9 import + retire + restore endpoints
+        popper_dir = root / "PinUPSystem"
+        pop_media = popper_dir / "POPMedia" / "Visual Pinball X"
+        pop_media.mkdir(parents=True)
+        popper_db = popper_dir / "PUPDatabase.db"
+        pconn = sqlite3.connect(str(popper_db))
+        try:
+            pconn.executescript(
+                """
+                CREATE TABLE Emulators (
+                    EMUID INTEGER PRIMARY KEY AUTOINCREMENT,
+                    EmuName TEXT, Description TEXT, EmuDisplay TEXT,
+                    DirGames TEXT, DirMedia TEXT, DirMediaShare TEXT,
+                    DirGamesShare TEXT, DirRoms TEXT, DirRomsShare TEXT,
+                    EmuLaunchDir TEXT, GamesExt TEXT, ImageExt TEXT, VideoExt TEXT,
+                    Visible INTEGER, LaunchScript TEXT, PostScript TEXT,
+                    KeepDisplays TEXT, EscapeKeyCode INTEGER, EmuVolume INTEGER,
+                    CanPause INTEGER, AutoScanStartup INTEGER, SafeLaunch INTEGER,
+                    SafeReturn INTEGER, IgnoreFileScan TEXT
+                );
+                CREATE TABLE Games (
+                    GameID INTEGER PRIMARY KEY AUTOINCREMENT,
+                    EMUID INTEGER, GameName TEXT, GameFileName TEXT, GameDisplay TEXT,
+                    GameType TEXT, GameTheme TEXT, GameYear INTEGER, Manufact TEXT,
+                    NumPlayers INTEGER, Author TEXT, GAMEVER TEXT, IPDBNum TEXT,
+                    DesignedBy TEXT, CUSTOM2 TEXT, TAGS TEXT,
+                    ROM TEXT, VISIBLE INTEGER, ALTEXE TEXT, DateAdded TEXT, DateUpdated TEXT
+                );
+                CREATE TABLE GamesStats (
+                    UniqueID INTEGER PRIMARY KEY AUTOINCREMENT,
+                    GameID INTEGER, LastPlayed TEXT, NumberPlays INTEGER,
+                    TimePlayedSecs INTEGER, HighScores TEXT
+                );
+                CREATE TABLE PlayLists (
+                    PlayListID INTEGER PRIMARY KEY AUTOINCREMENT,
+                    PlayName TEXT, PlayDisplay TEXT, Visible INTEGER,
+                    DisplayOrder INTEGER, PlayListParent INTEGER,
+                    PlayListType INTEGER, PlayListSQL TEXT, UseDefaults INTEGER,
+                    UglyList INTEGER, HideSysLists INTEGER
+                );
+                CREATE TABLE PlayListDetails (
+                    UniqueID INTEGER PRIMARY KEY AUTOINCREMENT,
+                    PlayListID INTEGER, GameID INTEGER, Visible INTEGER,
+                    DisplayOrder INTEGER, LastPlayed TEXT, NumPlayed INTEGER, isFav INTEGER
+                );
+                """
+            )
+            pconn.execute(
+                "INSERT INTO Emulators (EMUID, EmuName, DirGames, DirMedia, EmuLaunchDir, GamesExt, Visible, KeepDisplays) "
+                "VALUES (1, 'Visual Pinball X', ?, ?, ?, 'vpx', 1, '0,1,5')",
+                (str(tables_dir), str(pop_media), str(vpx_dir)),
+            )
+            pconn.execute(
+                "INSERT INTO Games (GameID, EMUID, GameName, GameFileName, GameDisplay, ROM, VISIBLE) "
+                "VALUES (100, 1, 'AFM', 'Attack from Mars (Bally 1995).vpx', 'Attack from Mars', 'afm_113b', 1)"
+            )
+            pconn.execute(
+                "INSERT INTO Games (GameID, EMUID, GameName, GameFileName, GameDisplay, ROM, VISIBLE) "
+                "VALUES (101, 1, 'MM', 'Medieval Madness (Williams 1997).vpx', 'Medieval Madness', 'mm_109c', 1)"
+            )
+            pconn.execute(
+                "INSERT INTO GamesStats (GameID, LastPlayed, NumberPlays, TimePlayedSecs) "
+                "VALUES (100, '2026-01-12 20:00:00', 4, 900)"
+            )
+            pconn.commit()
+        finally:
+            pconn.close()
+
+        # Seed a pre-existing report from a prior session to verify timestamp archiving (never clobbered)
+        dest_dir.parent.mkdir(parents=True, exist_ok=True)
+        (dest_dir.parent / "migration_report.html").write_text("prior-session-html", encoding="utf-8")
+
+        state = MigratorAppState(scan_root=root, no_config=True)
+        server_holder: list[ThreadingHTTPServer] = []
+        httpd = ThreadingHTTPServer(
+            ("127.0.0.1", 0),
+            make_handler(state, lambda: server_holder[0].shutdown()),
+        )
+        server_holder.append(httpd)
+        base = f"http://127.0.0.1:{httpd.server_address[1]}"
+        t = threading.Thread(target=httpd.serve_forever, daemon=True)
+        t.start()
+        try:
+            # 1. HTML loads and embeds CSRF token
+            with urllib.request.urlopen(base + "/") as resp:
+                page = resp.read().decode("utf-8")
+                assert "VPX 10.9 Cabinet Migrator" in page
+                assert state.csrf_token in page
+                assert "/static/app.css" in page and "/static/app.js" in page
+            with urllib.request.urlopen(base + "/static/app.css") as resp:
+                assert resp.headers.get("Content-Type", "").startswith("text/css")
+                assert "--bg:" in resp.read().decode("utf-8")
+            with urllib.request.urlopen(base + "/static/app.js") as resp:
+                assert "javascript" in resp.headers.get("Content-Type", "")
+                assert "window.__VPX109_CSRF__" in resp.read().decode("utf-8")
+            try:
+                urllib.request.urlopen(base + "/static/../state.py")
+                raise AssertionError("Expected 404 for static path traversal")
+            except urllib.error.HTTPError as err:
+                assert err.code == 404, err.code
+
+            # 2. POST without CSRF must return 403
+            bad_req = urllib.request.Request(
+                base + "/api/discover", data=b"{}", method="POST",
+                headers={"Content-Type": "application/json"},
+            )
+            try:
+                urllib.request.urlopen(bad_req)
+                raise AssertionError("Expected 403 without CSRF token")
+            except urllib.error.HTTPError as err:
+                assert err.code == 403, err.code
+
+            def post_json(endpoint: str, payload: dict[str, Any]) -> dict[str, Any]:
+                req = urllib.request.Request(
+                    base + endpoint,
+                    data=json.dumps(payload).encode("utf-8"),
+                    method="POST",
+                    headers={
+                        "Content-Type": "application/json",
+                        "X-CSRF-Token": state.csrf_token,
+                    },
+                )
+                with urllib.request.urlopen(req) as r:
+                    return json.loads(r.read().decode("utf-8"))
+
+            # 3. Discover cabinet under temp root (and auto-suggest sibling destination)
+            disc = post_json("/api/discover", {"scan_root": str(root)})
+            assert Path(disc["paths"]["source_tables"]) == tables_dir
+            assert Path(disc["paths"]["source_roms"]) == roms_dir
+            assert Path(disc["paths"]["dest_tables"]) == root.resolve().parent / "VisualPinball109" / "Tables"
+
+            # 4. Save & reload config (including new fulldmd_mode & migrate_dmd_positions defaults + legacy generate_nix fallback)
+            cfg_file = root / "ui_test.ini"
+            paths = dict(disc["paths"])
+            paths["dest_tables"] = str(dest_dir)
+            opts = _default_options()
+            assert opts["fulldmd_mode"] == "pup-video", opts
+            assert opts["migrate_dmd_positions"] is True, opts
+            opts["mode"] = "copy"
+            saved = post_json(
+                "/api/save-config",
+                {"config_path": str(cfg_file), "paths": paths, "options": opts},
+            )
+            assert Path(saved["saved"]).is_file()
+            # Reload saved config via API and via fresh MigratorAppState startup (regression check for lock deadlock)
+            reloaded = post_json("/api/load-config", {"config_path": str(cfg_file)})
+            assert Path(reloaded["paths"]["dest_tables"]) == dest_dir
+            assert reloaded["options"]["fulldmd_mode"] == "pup-video"
+            assert reloaded["options"]["migrate_dmd_positions"] is True
+            fresh_state = MigratorAppState(config_path=cfg_file, no_config=False)
+            assert Path(fresh_state.paths["dest_tables"]) == dest_dir
+            assert fresh_state.options["fulldmd_mode"] == "pup-video"
+            legacy_cfg = root / "legacy_nix.ini"
+            legacy_cfg.write_text("[options]\nmode = copy\ngenerate_nix = true\n", encoding="utf-8")
+            legacy_state = MigratorAppState(config_path=legacy_cfg, no_config=False)
+            assert legacy_state.options["fulldmd_mode"] == "nix", legacy_state.options
+
+            # 5. Scan cabinet and poll until complete
+            post_json("/api/scan", {"paths": paths, "options": opts, "media_only": False})
+            job_data: dict[str, Any] = {}
+            for _ in range(50):
+                with urllib.request.urlopen(base + "/api/job") as r:
+                    job_data = json.loads(r.read().decode("utf-8"))
+                if job_data["job"]["status"] != "running":
+                    break
+                time.sleep(0.05)
+            assert job_data["job"]["status"] == "done", job_data
+            assert len(job_data["tables"]) == 2
+            assert job_data["tables"][0]["rom"] == "afm_113b"
+
+            # 5b. Instant post-scan mode switching (hardlink -> copy) without rescanning
+            hl = post_json("/api/set-mode", {"mode": "hardlink"})
+            assert hl["scan_summary"]["mode_label"] == "hardlink"
+            assert hl["tables"][0]["new_disk_bytes"] < hl["tables"][0]["size_bytes"]
+            if sys.platform != "win32":
+                assert hl["scan_summary"]["hardlink_issue"]
+                try:
+                    post_json("/api/execute", {"stems": ["Attack from Mars (Bally 1995)"]})
+                    raise AssertionError("Expected 400 executing hardlink on non-Windows")
+                except urllib.error.HTTPError as err:
+                    assert err.code == 400, err.code
+            cp = post_json("/api/set-mode", {"mode": "copy"})
+            assert cp["scan_summary"]["mode_label"] == "copy"
+            assert cp["tables"][0]["new_disk_bytes"] == cp["tables"][0]["size_bytes"]
+
+            # 6. Built-in Cabinet Folder Browser API
+            fs_res = post_json("/api/fs-list", {"path": str(tables_dir), "kind": "file"})
+            assert Path(fs_res["current"]) == tables_dir.resolve()
+            assert any(e["name"] == "Attack from Mars (Bally 1995).vpx" for e in fs_res["entries"])
+
+            # 7. Export reports & download over HTTP (remote-friendly)
+            exp = post_json("/api/export", {"stems": ["Attack from Mars (Bally 1995)"]})
+            assert Path(exp["csv_path"]).is_file()
+            assert Path(exp["html_path"]).is_file()
+            with urllib.request.urlopen(base + "/api/report/html") as r:
+                assert "VPX 10.9 Migration Report" in r.read().decode("utf-8")
+            with urllib.request.urlopen(base + "/api/report/csv") as r:
+                assert "Attack from Mars (Bally 1995)" in r.read().decode("utf-8")
+
+            # 8. Execute Batch 1 (Attack from Mars) -> marks migrated, blocks re-execution, archives prior HTML
+            post_json("/api/execute", {"stems": ["Attack from Mars (Bally 1995)"]})
+            for _ in range(50):
+                with urllib.request.urlopen(base + "/api/job") as r:
+                    job_data = json.loads(r.read().decode("utf-8"))
+                if job_data["job"]["status"] != "running":
+                    break
+                time.sleep(0.05)
+            assert job_data["job"]["status"] == "done", job_data
+            assert job_data["job"]["result"]["failed"] == 0
+            assert (dest_dir / "Attack from Mars (Bally 1995)" / "pinmame" / "roms" / "afm_113b.zip").is_file()
+            afm_row = next(t for t in job_data["tables"] if t["stem"] == "Attack from Mars (Bally 1995)")
+            assert afm_row["migrated"] is True and afm_row["selected"] is False
+            archived_htmls = list(dest_dir.parent.glob("migration_report_*.html"))
+            assert len(archived_htmls) >= 1, "Prior report should be archived with timestamp"
+
+            # Re-executing an already-migrated table must be rejected with 400
+            try:
+                post_json("/api/execute", {"stems": ["Attack from Mars (Bally 1995)"]})
+                raise AssertionError("Expected 400 when re-executing already-migrated table")
+            except urllib.error.HTTPError as err:
+                assert err.code == 400, err.code
+
+            # 8b. Execute Batch 2 (Medieval Madness) -> cumulative HTML report contains BOTH tables
+            post_json("/api/execute", {"stems": ["Medieval Madness (Williams 1997)"]})
+            for _ in range(50):
+                with urllib.request.urlopen(base + "/api/job") as r:
+                    job_data = json.loads(r.read().decode("utf-8"))
+                if job_data["job"]["status"] != "running":
+                    break
+                time.sleep(0.05)
+            assert job_data["job"]["status"] == "done", job_data
+            with urllib.request.urlopen(base + "/api/report/html") as r:
+                cum_html = r.read().decode("utf-8")
+                assert "Attack from Mars (Bally 1995)" in cum_html
+                assert "Medieval Madness (Williams 1997)" in cum_html
+
+            # 8c. Fresh rescan with custom Step 2 options detects BOTH tables as migrated & persists last_options
+            custom_opts = dict(opts, skip_menu_media=True, recursive=True)
+            assert core.load_last_scan_options(dest_dir).get("mode") == "copy"
+            post_json("/api/scan", {"paths": paths, "options": custom_opts, "media_only": False})
+            for _ in range(50):
+                with urllib.request.urlopen(base + "/api/job") as r:
+                    job_data = json.loads(r.read().decode("utf-8"))
+                if job_data["job"]["status"] != "running":
+                    break
+                time.sleep(0.05)
+            assert job_data["job"]["status"] == "done", job_data
+            assert all(t["migrated"] is True and t["selected"] is False for t in job_data["tables"]), job_data["tables"]
+            saved_last = core.load_last_scan_options(dest_dir)
+            assert saved_last.get("skip_menu_media") is True and saved_last.get("recursive") is True, saved_last
+            resumed_state = MigratorAppState(scan_root=vpx_dir, no_config=True)
+            assert Path(resumed_state.paths["dest_tables"]).resolve() == dest_dir.resolve()
+            assert resumed_state.options["skip_menu_media"] is True and resumed_state.options["recursive"] is True
+            resumed_hint = resumed_state._resume_hint()
+            assert resumed_hint is not None and resumed_hint["last_options"]["skip_menu_media"] is True, resumed_hint
+
+            # 8d. VPX 10.9 VPinballX.ini Health Check & Optional Fixer API
+            test_vpx_ini = root / "VPinballX_test_ui.ini"
+            test_vpx_ini.write_text(
+                "[ScoreView]\nScoreViewOutput = 1\nScoreViewFullScreen = 1\nPriority.B2S = 30\n",
+                encoding="utf-8",
+            )
+            chk_res = post_json("/api/check-vpx109-ini", {"ini_path": str(test_vpx_ini)})
+            assert chk_res["vpx109_ini_check"]["exists"] is True
+            assert chk_res["vpx109_ini_check"]["pending_tier1"] >= 2, chk_res
+            fix_res = post_json(
+                "/api/fix-vpx109-ini",
+                {
+                    "ini_path": str(test_vpx_ini),
+                    "fix_ids": ["scoreview_priorities", "scoreview_windowed"],
+                },
+            )
+            assert Path(fix_res["backup_path"]).is_file(), fix_res
+            fixed_txt = test_vpx_ini.read_text(encoding="utf-8")
+            assert "Priority.Nixie = 30" in fixed_txt and "ScoreViewFullScreen = 0" in fixed_txt
+
+            # 8e. Multi-day transition API: Popper 10.9 import -> Verified status -> Retire -> Restore
+            pop_prev = post_json(
+                "/api/popper-add-109",
+                {"dry_run": True, "copy_playlists": True, "clear_keep_displays": True},
+            )
+            assert pop_prev["will_create_emulator"] is True and pop_prev["to_add_count"] == 2, pop_prev
+            assert pop_prev["clear_keep_displays"] is True, pop_prev
+            pop_exec = post_json(
+                "/api/popper-add-109",
+                {"dry_run": False, "copy_playlists": True, "clear_keep_displays": True},
+            )
+            assert pop_exec["added_count"] == 2 and Path(pop_exec["backup_path"]).is_file(), pop_exec
+            assert pop_exec["clear_keep_displays"] is True, pop_exec
+            assert all(t["in_popper_109"] is True for t in pop_exec["tables"]), pop_exec["tables"]
+            vconn = sqlite3.connect(str(popper_db))
+            try:
+                kd_108 = vconn.execute("SELECT KeepDisplays FROM Emulators WHERE EMUID = 1").fetchone()
+                kd_109 = vconn.execute(
+                    "SELECT KeepDisplays FROM Emulators WHERE EMUID = ?",
+                    (pop_exec["emu109_id"],),
+                ).fetchone()
+                assert kd_108 is not None and kd_108[0] == "0,1,5", kd_108
+                assert kd_109 is not None and (kd_109[0] or "") == "", kd_109
+            finally:
+                vconn.close()
+
+            st_res = post_json(
+                "/api/table-status",
+                {
+                    "stem": "Attack from Mars (Bally 1995)",
+                    "status": "verified",
+                    "note": "Tested on cab",
+                },
+            )
+            assert st_res["scan_summary"]["transition"]["verified_count"] == 1, st_res
+
+            ret_prev = post_json("/api/retire-plan", {"retire_popper_db": True, "merge_stats": True})
+            assert len(ret_prev["eligible"]) == 1 and ret_prev["eligible"][0]["stem"] == "Attack from Mars (Bally 1995)", ret_prev
+            ret_items = ret_prev["eligible"][0].get("items") or []
+            assert len(ret_items) >= 2 and all(
+                {"name", "rel", "kind", "size", "size_bytes", "is_dir"} <= set(it.keys())
+                for it in ret_items
+            ), ret_items
+            assert any(it["rel"].endswith("Attack from Mars (Bally 1995).vpx") for it in ret_items), ret_items
+
+            ret_exec = post_json("/api/retire-execute", {"retire_popper_db": True, "merge_stats": True})
+            assert ret_exec["retired_count"] == 1 and ret_exec["popper_removed_count"] == 1, ret_exec
+            assert not (tables_dir / "Attack from Mars (Bally 1995).vpx").exists()
+            assert len(ret_exec["tables"]) == 1  # only Medieval Madness left in 10.8
+
+            with urllib.request.urlopen(base + "/api/retired") as r:
+                retired_list = json.loads(r.read().decode("utf-8"))
+            assert len(retired_list["batches"]) == 1, retired_list
+            batch_name = retired_list["batches"][0]["batch"]
+
+            rest_res = post_json(
+                "/api/retire-restore",
+                {"batch": batch_name, "stem": "Attack from Mars (Bally 1995)"},
+            )
+            assert rest_res["restored"]["restored_files"] >= 2, rest_res
+            assert (tables_dir / "Attack from Mars (Bally 1995).vpx").is_file()
+            assert rest_res["batches"] == []
+        finally:
+            httpd.shutdown()
+            httpd.server_close()
+            t.join(timeout=2)
+
+        # 9. Verify LAN PIN gate & cookie unlock
+        lan_state = MigratorAppState(
+            scan_root=root, no_config=True, lan_mode=True, access_pin="246810", require_pin_always=True
+        )
+        lan_holder: list[ThreadingHTTPServer] = []
+        lan_httpd = ThreadingHTTPServer(
+            ("127.0.0.1", 0),
+            make_handler(lan_state, lambda: lan_holder[0].shutdown()),
+        )
+        lan_holder.append(lan_httpd)
+        lan_base = f"http://127.0.0.1:{lan_httpd.server_address[1]}"
+        lt = threading.Thread(target=lan_httpd.serve_forever, daemon=True)
+        lt.start()
+        try:
+            with urllib.request.urlopen(lan_base + "/") as resp:
+                assert "Unlock Remote Session" in resp.read().decode("utf-8")
+            try:
+                urllib.request.urlopen(lan_base + "/api/state")
+                raise AssertionError("Expected 401 when unauthenticated in LAN mode")
+            except urllib.error.HTTPError as err:
+                assert err.code == 401, err.code
+
+            auth_req = urllib.request.Request(
+                lan_base + "/auth",
+                data=json.dumps({"pin": "246810"}).encode("utf-8"),
+                method="POST",
+                headers={"Content-Type": "application/json"},
+            )
+            with urllib.request.urlopen(auth_req) as resp:
+                set_cookie = resp.headers.get("Set-Cookie", "")
+                assert "vpx109_auth=" in set_cookie, set_cookie
+                cookie_pair = set_cookie.split(";", 1)[0]
+
+            authed_req = urllib.request.Request(
+                lan_base + "/api/state", headers={"Cookie": cookie_pair}
+            )
+            with urllib.request.urlopen(authed_req) as resp:
+                st = json.loads(resp.read().decode("utf-8"))
+                assert st["has_browse"] is True
+        finally:
+            lan_httpd.shutdown()
+            lan_httpd.server_close()
+            lt.join(timeout=2)
+    print("web-ui self-test passed")
+    return 0

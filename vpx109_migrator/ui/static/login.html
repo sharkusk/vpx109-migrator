@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>VPX 10.9 Migrator &mdash; Remote PIN</title>
+<style>
+  body { margin:0; min-height:100vh; display:flex; align-items:center; justify-content:center; padding:20px; background:#0f131a; color:#e6edf3; font:14px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif; }
+  .box { background:#171d27; border:1px solid #283244; border-radius:12px; padding:24px; max-width:380px; width:100%; }
+  h1 { margin:0 0 6px; font-size:19px; }
+  .sub { color:#8b97a8; font-size:13px; margin-bottom:16px; }
+  input { width:100%; box-sizing:border-box; background:#121720; color:#e6edf3; border:1px solid #283244; border-radius:8px; padding:11px 12px; font-size:20px; letter-spacing:.25em; text-align:center; margin-bottom:12px; }
+  input:focus { outline:none; border-color:#58a6ff; }
+  button { width:100%; background:#58a6ff; color:#0b1117; border:none; border-radius:8px; padding:10px 14px; font-size:14px; font-weight:600; cursor:pointer; }
+  button:hover { background:#79b8ff; }
+  .err { background:rgba(248,81,73,.14); border:1px solid rgba(248,81,73,.4); color:#ffa198; padding:8px 10px; border-radius:6px; font-size:13px; margin-bottom:12px; }
+</style>
+</head>
+<body>
+<form class="box" method="post" action="/auth">
+  <h1>VPX 10.9 Cabinet Migrator</h1>
+  <div class="sub">Enter the 6-digit session PIN shown in the cabinet terminal to connect remotely.</div>
+  __ERR_HTML__
+  <input name="pin" type="text" inputmode="numeric" autocomplete="one-time-code" placeholder="000000" maxlength="16" autofocus required>
+  <button type="submit">Unlock Remote Session</button>
+</form>
+</body>
+</html>

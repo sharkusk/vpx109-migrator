@@ -1,0 +1,1635 @@
+(() => {
+  const CSRF = window.__VPX109_CSRF__;
+  let appState = null;
+  let tables = [];
+  let selectedSet = new Set();
+  let activeFilter = 'all';
+  let sortKey = 'name';
+  let sortAsc = true;
+  let pollTimer = null;
+  let lastHtmlPath = '';
+
+  function esc(s) {
+    return String(s == null ? '' : s)
+      .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+  }
+
+  function fmtBytes(n) {
+    const units = ['B', 'KB', 'MB', 'GB', 'TB'];
+    let v = Number(n || 0);
+    for (const u of units) {
+      if (v < 1024 || u === 'TB') return u === 'B' ? `${Math.round(v)} B` : `${v.toFixed(1)} ${u}`;
+      v /= 1024;
+    }
+    return `${n} B`;
+  }
+
+  async function api(url, opts = {}) {
+    const headers = Object.assign({}, opts.headers || {});
+    if (opts.method && opts.method !== 'GET') {
+      headers['Content-Type'] = 'application/json';
+      headers['X-CSRF-Token'] = CSRF;
+    }
+    const res = await fetch(url, Object.assign({}, opts, { headers }));
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
+    return data;
+  }
+
+  function showBanner(text, kind = 'info', extraHtml = '') {
+    const el = document.getElementById('banner');
+    el.className = `banner visible banner-${kind}`;
+    el.innerHTML = `<span>${esc(text)}</span><span>${extraHtml}</span>`;
+  }
+
+  function hideBanner() {
+    document.getElementById('banner').className = 'banner';
+  }
+
+  function renderPathFields(meta, paths, hasBrowse) {
+    const primaryEl = document.getElementById('primary-paths');
+    const advEl = document.getElementById('advanced-paths');
+    primaryEl.innerHTML = '';
+    advEl.innerHTML = '';
+    for (const key of Object.keys(meta)) {
+      const m = meta[key];
+      const dotCls = m.exists ? 'dot-ok' : (paths[key] ? 'dot-miss' : '');
+      const statusText = m.exists ? (m.summary || 'found') : (paths[key] ? 'not found' : 'not set');
+      const browseBtn = hasBrowse
+        ? `<button type="button" class="btn-sm browse-btn" data-browse="${esc(key)}" data-kind="${esc(m.kind)}">Browse&hellip;</button>`
+        : '';
+      const htmlField = `
+        <div class="field">
+          <label>
+            <span>${esc(m.label)}</span>
+            <span class="status-dot" id="status-${esc(key)}"><span class="dot ${dotCls}"></span>${esc(statusText)}</span>
+          </label>
+          <div class="input-row">
+            <input id="path-${esc(key)}" type="text" value="${esc(paths[key] || '')}" data-path-key="${esc(key)}">
+            <button type="button" class="btn-sm browse-btn" data-browse="${esc(key)}" data-kind="${esc(m.kind)}">Browse&hellip;</button>
+          </div>
+        </div>`;
+      (m.primary ? primaryEl : advEl).insertAdjacentHTML('beforeend', htmlField);
+    }
+    document.querySelectorAll('.browse-btn').forEach(btn => {
+      btn.style.display = 'inline-block';
+      btn.onclick = () => openFsBrowser(btn.dataset.browse || 'scan_root', btn.dataset.kind || 'dir');
+    });
+    document.querySelectorAll('input[data-path-key]').forEach(inp => {
+      inp.onchange = () => refreshPathStatuses();
+    });
+  }
+
+  async function refreshPathStatuses() {
+    try {
+      const paths = collectPaths();
+      const checked = await api('/api/check-paths', {
+        method: 'POST',
+        body: JSON.stringify({ paths }),
+      });
+      for (const key of Object.keys(checked.path_meta || {})) {
+        const m = checked.path_meta[key];
+        const el = document.getElementById('status-' + key);
+        if (!el) continue;
+        const dotCls = m.exists ? 'dot-ok' : (paths[key] ? 'dot-miss' : '');
+        const statusText = m.exists ? (m.summary || 'found') : (paths[key] ? 'not found' : 'not set');
+        el.innerHTML = `<span class="dot ${dotCls}"></span>${esc(statusText)}`;
+      }
+    } catch (_e) {}
+  }
+
+  function collectPaths() {
+    const out = {
+      dest_tables: document.getElementById('path-dest_tables').value.trim(),
+      report: (appState && appState.paths && appState.paths.report) || '',
+    };
+    document.querySelectorAll('input[data-path-key]').forEach(inp => {
+      out[inp.dataset.pathKey] = inp.value.trim();
+    });
+    return out;
+  }
+
+  function normalizeFulldmdModeJS(raw, genNix) {
+    const v = String(raw == null ? '' : raw).trim().toLowerCase();
+    if (!v) return genNix ? 'nix' : 'pup-video';
+    if (v === 'none' || v === 'off' || v === 'false' || v === '0') return 'none';
+    if (v === 'nix' || v === 'static' || v === 'png') return 'nix';
+    if (v === 'pup-video' || v === 'pup_video' || v === 'pup' || v === 'video' || v === 'animated') return 'pup-video';
+    return genNix ? 'nix' : 'pup-video';
+  }
+
+  function collectOptions() {
+    const modeRadio = document.querySelector('input[name="mode"]:checked');
+    const fulldmdRadio = document.querySelector('input[name="fulldmd_mode"]:checked');
+    const fulldmdMode = fulldmdRadio ? fulldmdRadio.value : 'pup-video';
+    const selParked = document.getElementById('opt-parked_b2s').value;
+    const parked = (selParked === 'auto' || selParked === 'none')
+      ? selParked
+      : (document.getElementById('opt-parked_b2s_custom').value.trim() || '.BG,.directb2s.bak');
+    return {
+      mode: modeRadio ? modeRadio.value : 'copy',
+      fulldmd_mode: fulldmdMode,
+      copy_media: document.getElementById('opt-copy_media').checked,
+      update_media: document.getElementById('opt-update_media').checked,
+      skip_menu_media: document.getElementById('opt-skip_menu_media').checked,
+      recursive: document.getElementById('opt-recursive').checked,
+      include_tests: document.getElementById('opt-include_tests').checked,
+      split_parents: document.getElementById('opt-split_parents').checked,
+      empty_vpreg: document.getElementById('opt-empty_vpreg').checked,
+      migrate_dmd_positions: document.getElementById('opt-migrate_dmd_positions').checked,
+      force_dmd_ini: document.getElementById('opt-force_dmd_ini').checked,
+      generate_nix: fulldmdMode === 'nix',
+      dmd_origin: (document.getElementById('opt-dmd_origin').value || '').trim(),
+      parked_b2s: parked,
+      html_report: true,
+    };
+  }
+
+  function applyOptionsToUI(opts) {
+    const mode = opts.mode || 'copy';
+    document.querySelectorAll('input[name="mode"]').forEach(r => {
+      r.checked = r.value === mode;
+      r.closest('.mode-card').classList.toggle('active', r.checked);
+    });
+    const fulldmdMode = normalizeFulldmdModeJS(opts.fulldmd_mode, Boolean(opts.generate_nix));
+    document.querySelectorAll('input[name="fulldmd_mode"]').forEach(r => {
+      r.checked = r.value === fulldmdMode;
+      const card = r.closest('.mode-card');
+      if (card) card.classList.toggle('active', r.checked);
+    });
+    for (const k of ['copy_media', 'update_media', 'skip_menu_media', 'recursive', 'include_tests', 'split_parents', 'empty_vpreg', 'migrate_dmd_positions', 'force_dmd_ini']) {
+      const el = document.getElementById('opt-' + k);
+      if (el) el.checked = (k in opts) ? Boolean(opts[k]) : el.defaultChecked;
+    }
+    const dmdOrigEl = document.getElementById('opt-dmd_origin');
+    if (dmdOrigEl) dmdOrigEl.value = String(opts.dmd_origin || '');
+    const parked = String(opts.parked_b2s || 'auto');
+    const sel = document.getElementById('opt-parked_b2s');
+    const custom = document.getElementById('opt-parked_b2s_custom');
+    if (parked === 'auto' || parked === 'none') {
+      sel.value = parked;
+      custom.style.display = 'none';
+    } else {
+      sel.value = '.BG,.directb2s.bak';
+      custom.value = parked;
+      custom.style.display = 'inline-block';
+    }
+    const advEl = document.getElementById('adv-scan-opts');
+    if (advEl && (opts.recursive || opts.include_tests || opts.split_parents === false || opts.empty_vpreg || parked !== 'auto')) {
+      advEl.open = true;
+    }
+    syncDependentScanOptions();
+  }
+
+  let fsCtx = { targetKey: '', kind: 'dir', current: '', parent: '', selectedPath: '' };
+
+  function getTargetInput(targetKey) {
+    if (targetKey === 'scan_root') return document.getElementById('scan-root');
+    if (targetKey === 'config_path') return document.getElementById('config-path');
+    return document.getElementById('path-' + targetKey);
+  }
+
+  async function loadFsDir(pathStr) {
+    try {
+      const data = await api('/api/fs-list', {
+        method: 'POST',
+        body: JSON.stringify({ path: pathStr, kind: fsCtx.kind }),
+      });
+      fsCtx.current = data.current || '';
+      fsCtx.parent = data.parent || '';
+      if (fsCtx.kind === 'dir') fsCtx.selectedPath = fsCtx.current;
+      document.getElementById('fs-path-input').value = fsCtx.current;
+      document.getElementById('fs-note').textContent = data.note || '';
+      document.getElementById('btn-fs-up').disabled = !fsCtx.parent && !fsCtx.current;
+
+      const rootsEl = document.getElementById('fs-roots');
+      const extraRoots = [];
+      const addQuick = (lbl, val) => {
+        const v = (val || '').trim();
+        if (v && !extraRoots.some(x => x.path === v) && !(data.roots || []).some(x => x.path === v)) {
+          extraRoots.push({ label: lbl, path: v });
+        }
+      };
+      addQuick('Scan Root', (document.getElementById('scan-root') || {}).value);
+      addQuick('VPX Root', (document.getElementById('path-source_vpx') || {}).value);
+      addQuick('VPinMAME', (document.getElementById('path-source_vpinmame') || {}).value);
+      const allRoots = [...extraRoots, ...(data.roots || [])];
+      rootsEl.innerHTML = allRoots.map(r =>
+        `<button type="button" class="btn-sm" data-root="${esc(r.path)}">${esc(r.label)}</button>`
+      ).join('');
+      rootsEl.querySelectorAll('button').forEach(b => b.onclick = () => loadFsDir(b.dataset.root));
+
+      const listEl = document.getElementById('fs-list');
+      const entries = data.entries || [];
+      if (!entries.length) {
+        listEl.innerHTML = '<div class="fs-item muted">(empty folder)</div>';
+      } else {
+        listEl.innerHTML = entries.map(e => {
+          const icon = e.is_dir ? '&#x1F4C1;' : '&#x1F4C4;';
+          const sz = e.size ? `<span class="muted" style="font-size:11px;">${esc(e.size)}</span>` : '';
+          return `<div class="fs-item" data-path="${esc(e.path)}" data-dir="${e.is_dir ? '1' : '0'}"><span>${icon} ${esc(e.name)}</span>${sz}</div>`;
+        }).join('');
+        listEl.querySelectorAll('.fs-item').forEach(row => {
+          row.onclick = () => {
+            const isDir = row.dataset.dir === '1';
+            if (isDir) {
+              loadFsDir(row.dataset.path);
+            } else {
+              listEl.querySelectorAll('.fs-item').forEach(x => x.classList.remove('selected'));
+              row.classList.add('selected');
+              fsCtx.selectedPath = row.dataset.path;
+              document.getElementById('fs-path-input').value = row.dataset.path;
+            }
+          };
+          row.ondblclick = () => {
+            if (row.dataset.dir !== '1') {
+              fsCtx.selectedPath = row.dataset.path;
+              commitFsSelection();
+            }
+          };
+        });
+      }
+    } catch (err) {
+      document.getElementById('fs-note').textContent = err.message;
+    }
+  }
+
+  function resolveInitialBrowsePath(targetKey) {
+    const readVal = (k) => {
+      const el = getTargetInput(k);
+      return el ? el.value.trim() : '';
+    };
+    const direct = readVal(targetKey);
+    if (direct) return direct;
+    const vpmKeys = ['source_roms', 'source_nvram', 'source_cfg', 'source_altsound', 'source_altcolor', 'source_samples', 'source_vpmalias'];
+    const vpxKeys = ['source_tables', 'source_music', 'source_user', 'source_scripts', 'source_pov', 'source_vpinmame'];
+    const popperKeys = ['source_popper_db', 'source_popper_media', 'source_pupvideos'];
+    let fallbacks = ['scan_root', 'source_vpx'];
+    if (vpmKeys.includes(targetKey)) {
+      fallbacks = ['source_vpinmame', 'source_vpx', 'scan_root'];
+    } else if (vpxKeys.includes(targetKey)) {
+      fallbacks = ['source_vpx', 'scan_root'];
+    } else if (popperKeys.includes(targetKey)) {
+      fallbacks = ['source_popper_db', 'source_pupvideos', 'source_popper_media', 'scan_root', 'source_vpx'];
+    }
+    for (const k of fallbacks) {
+      const v = readVal(k);
+      if (v) return v;
+    }
+    return '';
+  }
+
+  function openFsBrowser(targetKey, kind) {
+    const initial = resolveInitialBrowsePath(targetKey);
+    fsCtx = { targetKey, kind, current: initial, parent: '', selectedPath: initial };
+    document.getElementById('fs-title').textContent =
+      kind === 'file' ? 'Select File on Cabinet' : 'Select Folder on Cabinet';
+    document.getElementById('btn-fs-select').textContent =
+      kind === 'file' ? 'Select File' : 'Select This Folder';
+    document.getElementById('fs-modal').classList.add('open');
+    loadFsDir(initial);
+  }
+
+  function commitFsSelection() {
+    const typed = document.getElementById('fs-path-input').value.trim();
+    const chosen = typed || fsCtx.selectedPath || fsCtx.current;
+    const inputEl = getTargetInput(fsCtx.targetKey);
+    if (chosen && inputEl) {
+      inputEl.value = chosen;
+      if (fsCtx.targetKey !== 'scan_root' && fsCtx.targetKey !== 'config_path' && fsCtx.targetKey !== 'dest_tables') {
+        refreshPathStatuses();
+      }
+    }
+    document.getElementById('fs-modal').classList.remove('open');
+  }
+
+  let scanLocked = false;
+
+  function syncDependentScanOptions() {
+    const copyMedia = document.getElementById('opt-copy_media').checked;
+    const skipMenu = document.getElementById('opt-skip_menu_media');
+    const lblSkip = document.getElementById('lbl-skip_menu_media');
+    skipMenu.disabled = scanLocked || !copyMedia;
+    if (lblSkip) lblSkip.classList.toggle('disabled', scanLocked || !copyMedia);
+    const updMedia = document.getElementById('opt-update_media');
+    const lblUpd = document.getElementById('lbl-update_media');
+    if (updMedia) updMedia.disabled = scanLocked;
+    if (lblUpd) lblUpd.classList.toggle('disabled', scanLocked);
+
+    const fulldmdRadio = document.querySelector('input[name="fulldmd_mode"]:checked');
+    const fulldmdMode = fulldmdRadio ? fulldmdRadio.value : 'pup-video';
+    document.querySelectorAll('input[name="fulldmd_mode"]').forEach(r => {
+      r.disabled = scanLocked;
+      const card = r.closest('.mode-card');
+      if (card) card.classList.toggle('active', r.checked);
+    });
+
+    const migDmd = document.getElementById('opt-migrate_dmd_positions').checked;
+    const anyDmd = migDmd || fulldmdMode !== 'none';
+    const rowOrigin = document.getElementById('row-dmd_origin');
+    const inpOrigin = document.getElementById('opt-dmd_origin');
+    const chkForce = document.getElementById('opt-force_dmd_ini');
+    const lblForce = document.getElementById('lbl-force_dmd_ini');
+    if (rowOrigin) rowOrigin.style.display = anyDmd ? 'flex' : 'none';
+    if (inpOrigin) inpOrigin.disabled = scanLocked || !anyDmd;
+    if (chkForce) chkForce.disabled = scanLocked;
+    if (lblForce) lblForce.classList.toggle('disabled', scanLocked);
+
+    document.querySelectorAll('#scan-panel .opt-card').forEach(card => {
+      const inp = card.querySelector('input');
+      if (inp) card.classList.toggle('disabled', inp.disabled);
+    });
+  }
+
+  function setScanLocked(locked) {
+    scanLocked = Boolean(locked);
+    const pathsPanel = document.getElementById('paths-panel');
+    const scanPanel = document.getElementById('scan-panel');
+    pathsPanel.classList.toggle('is-locked', scanLocked);
+    scanPanel.classList.toggle('is-locked', scanLocked);
+    document.getElementById('paths-locked-badge').style.display = scanLocked ? 'inline-block' : 'none';
+    document.getElementById('scan-locked-badge').style.display = scanLocked ? 'inline-block' : 'none';
+    document.getElementById('btn-unlock-paths').style.display = scanLocked ? 'inline-block' : 'none';
+    document.getElementById('btn-unlock-scan').style.display = scanLocked ? 'inline-block' : 'none';
+
+    for (const panel of [pathsPanel, scanPanel]) {
+      panel.querySelectorAll('.lockable input, .lockable select, .lockable button').forEach(el => {
+        el.disabled = scanLocked;
+      });
+    }
+    const loadBtn = document.getElementById('btn-load-cfg');
+    if (loadBtn) loadBtn.disabled = scanLocked;
+    syncDependentScanOptions();
+  }
+
+  function setBusy(busy) {
+    if (busy) {
+      document.querySelectorAll('#paths-panel input, #paths-panel select, #paths-panel button, #scan-panel input, #scan-panel select, #scan-panel button').forEach(el => {
+        if (el.id !== 'btn-cancel') el.disabled = true;
+      });
+      for (const id of ['btn-load-cfg', 'btn-execute', 'btn-export']) {
+        const el = document.getElementById(id);
+        if (el) el.disabled = true;
+      }
+      document.querySelectorAll('input[name="mode"], input[name="fulldmd_mode"]').forEach(r => r.disabled = true);
+    } else {
+      document.querySelectorAll('#paths-panel button, #scan-panel button').forEach(el => el.disabled = false);
+      setScanLocked(tables.length > 0);
+      const modeRaw = (appState && appState.scan_summary && appState.scan_summary.mode_label || 'copy').toLowerCase();
+      const hlBlocked = modeRaw === 'hardlink' && Boolean(appState && appState.scan_summary && appState.scan_summary.hardlink_issue);
+      for (const id of ['btn-execute', 'btn-export']) {
+        const el = document.getElementById(id);
+        if (el) el.disabled = (id === 'btn-execute' && (selectedSet.size === 0 || hlBlocked));
+      }
+      document.querySelectorAll('input[name="mode"]').forEach(r => r.disabled = false);
+    }
+    document.getElementById('btn-cancel').style.display = busy ? 'inline-block' : 'none';
+  }
+
+  function syncFooterDock() {
+    const dock = document.getElementById('footer-dock');
+    const prog = document.getElementById('progress-wrap');
+    const bar = document.getElementById('exec-bar');
+    if (!dock) return;
+    const show = prog.classList.contains('visible') || (bar && bar.style.display !== 'none');
+    dock.classList.toggle('visible', show);
+  }
+
+  function updateProgressUI(job) {
+    const wrap = document.getElementById('progress-wrap');
+    if (!job || job.status === 'idle') {
+      wrap.classList.remove('visible');
+      setBusy(false);
+      syncFooterDock();
+      return;
+    }
+    wrap.classList.add('visible');
+    const running = job.status === 'running';
+    setBusy(running);
+    const total = Number(job.total || 0);
+    const cur = Number(job.current || 0);
+    const pct = total > 0 ? Math.min(100, Math.round((cur / total) * 100)) : (running ? 15 : 100);
+    document.getElementById('progress-fill').style.width = pct + '%';
+    document.getElementById('progress-msg').textContent = job.message || '';
+    document.getElementById('progress-count').textContent = total > 0 ? `${cur} / ${total} (${pct}%)` : '';
+    document.getElementById('progress-item').textContent = job.current_item || '';
+    syncFooterDock();
+  }
+
+  function renderVpx109IniCheck(chk) {
+    const box = document.getElementById('vpx109-ini-box');
+    const badge = document.getElementById('vpx109-ini-badge');
+    const pathEl = document.getElementById('vpx109-ini-path');
+    const statusEl = document.getElementById('vpx109-ini-status');
+    const listEl = document.getElementById('vpx109-ini-fixes');
+    const btnApply = document.getElementById('btn-apply-vpx109-ini');
+    if (!box) return;
+    if (!chk) {
+      box.style.display = 'none';
+      return;
+    }
+    box.style.display = 'block';
+    pathEl.value = chk.ini_path || '';
+    if (!chk.exists) {
+      badge.className = 'badge b-shared';
+      badge.textContent = chk.off_cabinet ? 'Not verified (backup / off-cabinet)' : 'Not found';
+      box.open = true;
+      if (chk.off_cabinet) {
+        statusEl.innerHTML = '<strong>Warning:</strong> Scanning a backup drive or running off-cabinet &mdash; cannot verify your cabinet&#39;s <code>%APPDATA%\VPinballX\10.9\VPinballX.ini</code>. Install and launch VPX 10.9 once on your cabinet and run the migrator there (or enter a copied <code>VPinballX.ini</code> path above and click <strong>Re-check</strong>).';
+      } else {
+        statusEl.innerHTML = '<strong>Recommended:</strong> <code>%APPDATA%\VPinballX\10.9\VPinballX.ini</code> was not found. Install and launch VPX 10.9 once before migrating so it creates <code>VPinballX.ini</code> with your cabinet monitors, then click <strong>Re-check</strong> (or enter a custom <code>-PrefPath</code> path above).';
+      }
+      listEl.innerHTML = '';
+      btnApply.disabled = true;
+      return;
+    }
+    if (chk.error) {
+      badge.className = 'badge b-err';
+      badge.textContent = 'Read error';
+      statusEl.textContent = chk.error;
+      listEl.innerHTML = '';
+      btnApply.disabled = true;
+      return;
+    }
+    const pendingT1 = Number(chk.pending_tier1 || 0);
+    if (pendingT1 > 0) {
+      badge.className = 'badge b-shared';
+      badge.textContent = `${pendingT1} recommended fix(es)`;
+      box.open = true;
+    } else {
+      badge.className = 'badge b-split';
+      badge.textContent = 'Recommended settings OK';
+    }
+    const backupWarn = chk.off_cabinet
+      ? ' <span style="color:var(--warn);"><strong>Note:</strong> Scanning a backup drive &mdash; confirm this <code>VPinballX.ini</code> belongs to your cabinet before applying fixes.</span>'
+      : '';
+    statusEl.innerHTML = 'Applying fixes always saves a timestamped backup (<code>VPinballX.ini.bak-YYYYMMDD-HHMMSS</code>) next to the file first and leaves all other settings untouched.' + backupWarn;
+    const fixes = chk.fixes || [];
+    listEl.innerHTML = fixes.map(fx => {
+      const isOk = !fx.needs_fix;
+      const checked = fx.needs_fix && fx.tier === 1 ? 'checked' : '';
+      const disabled = isOk ? 'disabled' : '';
+      const tierBadge = isOk
+        ? `<span class="badge b-split" style="margin-left:6px;">OK</span>`
+        : (fx.tier === 1
+          ? `<span class="badge b-shared" style="margin-left:6px;">Recommended</span>`
+          : `<span class="badge b-empty" style="margin-left:6px;">Optional</span>`);
+      const diffs = Object.entries(fx.updates || {}).map(([k, v]) => {
+        const cur = (fx.current && fx.current[k]) || '(unset)';
+        if (cur.toLowerCase() === String(v).toLowerCase()) {
+          return `<code>${esc(k)} = ${esc(v)}</code>`;
+        }
+        return `<code>${esc(k)}: ${esc(cur)} &rarr; ${esc(v)}</code>`;
+      }).join(' &middot; ');
+      return `
+        <label class="chk-row ${isOk ? 'done' : ''}" style="align-items:flex-start;">
+          <input type="checkbox" class="vpx109-fix-chk" data-fix-id="${esc(fx.id)}" ${checked} ${disabled}>
+          <span>
+            <strong>${esc(fx.title)}</strong>${tierBadge}
+            <div class="muted" style="font-size:12px; margin-top:2px;">[${esc(fx.section)}] ${diffs}</div>
+            <div class="muted" style="font-size:11px; margin-top:2px;">${esc(fx.reason)}</div>
+          </span>
+        </label>
+      `;
+    }).join('');
+    function syncApplyBtn() {
+      const anyChecked = Array.from(listEl.querySelectorAll('.vpx109-fix-chk:checked:not(:disabled)')).length > 0;
+      btnApply.disabled = !anyChecked;
+    }
+    listEl.querySelectorAll('.vpx109-fix-chk').forEach(el => el.addEventListener('change', syncApplyBtn));
+    syncApplyBtn();
+  }
+
+  function renderChecklist(items) {
+    const box = document.getElementById('checklist-box');
+    const list = document.getElementById('chk-list');
+    if (!items || !items.length) { box.style.display = 'none'; return; }
+    box.style.display = 'block';
+    list.innerHTML = items.map(it => {
+      const jump = it.jump
+        ? ` <button type="button" class="jump-btn" data-jump="${esc(it.jump)}">Show tables &rarr;</button>`
+        : '';
+      return `<label class="chk-row"><input type="checkbox" data-chk="${esc(it.id)}"><span>${it.html}${jump}</span></label>`;
+    }).join('');
+    const storeKey = 'vpx109_ui_checklist';
+    let saved = {};
+    try { saved = JSON.parse(localStorage.getItem(storeKey) || '{}'); } catch (_e) {}
+    const boxes = Array.from(list.querySelectorAll('input[data-chk]'));
+    const prog = document.getElementById('chk-progress');
+    function syncChk() {
+      let done = 0;
+      for (const b of boxes) {
+        b.closest('.chk-row').classList.toggle('done', b.checked);
+        saved[b.dataset.chk] = b.checked;
+        if (b.checked) done++;
+      }
+      prog.textContent = `(${done}/${boxes.length} completed)`;
+      try { localStorage.setItem(storeKey, JSON.stringify(saved)); } catch (_e) {}
+    }
+    for (const b of boxes) {
+      if (saved[b.dataset.chk]) b.checked = true;
+      b.addEventListener('change', syncChk);
+    }
+    syncChk();
+    list.querySelectorAll('.jump-btn').forEach(btn => btn.addEventListener('click', ev => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      setFilter(btn.dataset.jump);
+      document.getElementById('table-toolbar').scrollIntoView({ behavior: 'smooth' });
+    }));
+  }
+
+  function renderResults(summary, tbls, checklist, preserveSelection = false) {
+    tables = tbls || [];
+    const sec = document.getElementById('results-section');
+    const bar = document.getElementById('exec-bar');
+    if (!tables.length && !summary) {
+      sec.style.display = 'none';
+      bar.style.display = 'none';
+      syncFooterDock();
+      setScanLocked(false);
+      return;
+    }
+    sec.style.display = 'block';
+    bar.style.display = 'flex';
+    syncFooterDock();
+    setScanLocked(true);
+
+    if (!preserveSelection) {
+      const anyMigrated = tables.some(t => t.migrated);
+      selectedSet = new Set(tables.filter(t => t.selected && !t.migrated).map(t => t.stem));
+      if (!anyMigrated && selectedSet.size === 0 && tables.length > 0) {
+        tables.filter(t => !t.migrated).forEach(t => selectedSet.add(t.stem));
+      }
+    } else {
+      for (const t of tables) {
+        if (t.migrated) selectedSet.delete(t.stem);
+      }
+    }
+
+    if (summary && summary.mode_label) {
+      document.querySelectorAll('input[name="mode"]').forEach(r => {
+        r.checked = r.value === summary.mode_label;
+        r.closest('.mode-card').classList.toggle('active', r.checked);
+      });
+    }
+    const hlIssue = summary && summary.hardlink_issue;
+    const hlBadge = document.getElementById('hl-preview-badge');
+    const hlDesc = document.getElementById('hl-mode-desc');
+    if (hlBadge) hlBadge.style.display = hlIssue ? 'inline-block' : 'none';
+    if (hlDesc) {
+      hlDesc.textContent = hlIssue
+        ? hlIssue
+        : 'Near-zero extra space on same NTFS drive; mutable saves still copied.';
+    }
+
+    if (summary && summary.report_paths && summary.report_paths.html_path) {
+      lastHtmlPath = summary.report_paths.html_path;
+      document.getElementById('btn-open-html').style.display = 'inline-block';
+    }
+    if (summary && summary.report_paths && summary.report_paths.csv_path) {
+      document.getElementById('btn-dl-csv').style.display = 'inline-block';
+    }
+
+    if (checklist !== null) renderChecklist(checklist || []);
+    renderVpx109IniCheck(summary && summary.vpx109_ini_check ? summary.vpx109_ini_check : null);
+    renderResumeBanner(null);
+    renderTransitionPanel(summary);
+    renderSummaryAndPills(summary);
+    renderTableRows();
+    updateSelectionSummary();
+  }
+
+  let transitionAutoOpened = false;
+  let lastResumeHint = null;
+
+  function renderResumeBanner(hint) {
+    lastResumeHint = hint || null;
+    const el = document.getElementById('resume-banner');
+    const txt = document.getElementById('resume-banner-text');
+    const btn = document.getElementById('btn-resume-transition');
+    if (!el || !txt) return;
+    if (!hint || tables.length > 0) {
+      el.style.display = 'none';
+      return;
+    }
+    const hasLastOpts = Boolean(hint.last_options && Object.keys(hint.last_options).length > 0);
+    const bits = [];
+    if (hint.in_popper_109_count > 0) bits.push(`${hint.in_popper_109_count} table(s) in ${esc(hint.emu109_name)}`);
+    if (hint.played_109_count > 0) bits.push(`${hint.played_109_count} played in 10.9`);
+    if (hint.verified_count > 0) bits.push(`${hint.verified_count} verified`);
+    if (hint.retired_count > 0) bits.push(`${hint.retired_count} staged in _retired_to_109`);
+    if (!bits.length && hasLastOpts) bits.push('previous VPX 10.9 scan/migration found');
+    const optsNote = hasLastOpts ? ' <span class="muted">(restores your last scan options)</span>' : '';
+    txt.innerHTML = `<strong>10.8 &rarr; 10.9 transition in progress:</strong> ${bits.join(' &middot; ')}${optsNote}`;
+    if (btn) {
+      btn.title = hasLastOpts ? 'Restores your last-used Step 2 scan options and scans the cabinet' : '';
+    }
+    el.style.display = 'flex';
+  }
+
+  function renderTransitionPanel(summary) {
+    const box = document.getElementById('transition-box');
+    const badge = document.getElementById('transition-badge');
+    const sumEl = document.getElementById('transition-summary');
+    const btnPop = document.getElementById('btn-popper-add');
+    const btnVerPlayed = document.getElementById('btn-verify-played');
+    const btnRet = document.getElementById('btn-retire-verified');
+    const retWrap = document.getElementById('retired-wrap');
+    const retPathEl = document.getElementById('retired-staging-path');
+    const retListEl = document.getElementById('retired-list');
+    if (!box) return;
+    const tr = summary && summary.transition ? summary.transition : null;
+    const anyMigrated = tables.some(t => t.migrated || t.partial_new > 0);
+    const notInPop109 = tables.filter(t => (t.migrated || t.partial_new > 0) && !t.in_popper_109).length;
+    const playedUnverified = tables.filter(t => t.plays_109 > 0 && t.verify_status !== 'verified');
+    const retiredCnt = tr ? Number(tr.retired_count || 0) : 0;
+    if (!tr || (!anyMigrated && !tr.has_popper_db && retiredCnt === 0)) {
+      box.style.display = 'none';
+      return;
+    }
+    box.style.display = 'block';
+    if (!transitionAutoOpened && (anyMigrated || retiredCnt > 0)) {
+      box.open = true;
+      transitionAutoOpened = true;
+    }
+    const parts = [];
+    if (tr.emu109_id != null) {
+      parts.push(`Popper 10.9: <strong>${esc(tr.emu109_name)}</strong> (ID ${tr.emu109_id}, ${tr.in_popper_109_count} table(s))`);
+    } else if (tr.has_popper_db) {
+      parts.push(`Popper 10.9 emulator not created yet`);
+    } else {
+      parts.push(`No Popper DB configured (file-only retirement available)`);
+    }
+    parts.push(`<strong>${tr.verified_count}</strong> verified`);
+    if (tr.needs_fix_count > 0) parts.push(`<strong>${tr.needs_fix_count}</strong> needs fix`);
+    if (tr.played_109_count > 0) parts.push(`<strong>${tr.played_109_count}</strong> played in 10.9`);
+    if (retiredCnt > 0) parts.push(`<strong>${retiredCnt}</strong> staged in <code>_retired_to_109</code>`);
+    sumEl.innerHTML = parts.join(' &middot; ');
+
+    if (tr.verified_count > 0) {
+      badge.className = 'badge b-split';
+      badge.textContent = `${tr.verified_count} verified ready to retire`;
+    } else if (tr.in_popper_109_count > 0) {
+      badge.className = 'badge b-popper';
+      badge.textContent = `${tr.in_popper_109_count} in Popper 10.9`;
+    } else if (retiredCnt > 0) {
+      badge.className = 'badge b-shared';
+      badge.textContent = `${retiredCnt} staged`;
+    } else {
+      badge.className = 'badge b-empty';
+      badge.textContent = anyMigrated ? 'Ready to add to Popper 10.9' : 'Optional workflow';
+    }
+
+    if (btnPop) {
+      btnPop.disabled = !tr.has_popper_db || !anyMigrated;
+      if (tr.has_popper_db && anyMigrated && notInPop109 === 0 && tr.emu109_id != null) {
+        btnPop.className = 'btn-sm';
+        btnPop.textContent = 'Popper 10.9 Up to Date ✓';
+      } else {
+        btnPop.className = 'btn-primary btn-sm';
+        btnPop.textContent = notInPop109 > 0
+          ? `Add Migrated to Popper 10.9 (${notInPop109})…`
+          : 'Add Migrated to Popper 10.9…';
+      }
+      btnPop.title = !tr.has_popper_db
+        ? 'Configure PUPDatabase.db in Step 1 first'
+        : (!anyMigrated ? 'Migrate at least one table first' : '');
+    }
+    if (btnVerPlayed) {
+      if (playedUnverified.length > 0) {
+        btnVerPlayed.style.display = 'inline-block';
+        btnVerPlayed.textContent = `Mark Played as Verified (${playedUnverified.length})`;
+      } else {
+        btnVerPlayed.style.display = 'none';
+      }
+    }
+    if (btnRet) {
+      const vCnt = Number(tr.verified_count || 0);
+      btnRet.disabled = Boolean(summary && summary.media_only) || vCnt === 0;
+      btnRet.textContent = `Retire Verified from 10.8 (${vCnt})…`;
+      btnRet.className = (!btnRet.disabled && vCnt > 0) ? 'btn-ok btn-sm' : 'btn-sm';
+      btnRet.title = (summary && summary.media_only)
+        ? 'Run a full cabinet scan (not Sync Media Only) to retire 10.8 tables'
+        : (vCnt === 0 ? 'Click Mark Verified on at least one migrated table below first' : '');
+    }
+    const emuInp = document.getElementById('popper-emu-name');
+    if (emuInp && tr.emu109_name && !emuInp.dataset.touched) {
+      emuInp.value = tr.emu109_name;
+    }
+
+    const batches = tr.retired_batches || [];
+    if (batches.length > 0) {
+      retWrap.style.display = 'block';
+      retPathEl.textContent = tr.staging_root || '_retired_to_109';
+      const rowsHtml = [];
+      for (const b of batches) {
+        for (const t of (b.tables || [])) {
+          const dbTag = t.has_popper_row ? ' &middot; includes 10.8 Popper row' : '';
+          rowsHtml.push(`
+            <div class="retired-row">
+              <span><strong>${esc(t.stem)}</strong> <span class="muted">(batch <code>${esc(b.batch)}</code> &middot; ${t.file_count} item(s), ${esc(t.size)}${dbTag})</span></span>
+              <button type="button" class="btn-sm btn-restore-retired" data-batch="${esc(b.batch)}" data-stem="${esc(t.stem)}">Restore to 10.8</button>
+            </div>
+          `);
+        }
+      }
+      retListEl.innerHTML = rowsHtml.join('');
+      retListEl.querySelectorAll('.btn-restore-retired').forEach(btn => {
+        btn.addEventListener('click', () => restoreRetiredTable(btn.dataset.batch, btn.dataset.stem));
+      });
+    } else {
+      retWrap.style.display = 'none';
+      retListEl.innerHTML = '';
+    }
+  }
+
+  function renderSummaryAndPills(summary) {
+    const countTag = (tag) => tables.filter(t => t.tags.includes(tag)).length;
+    const migratedCnt = countTag('migrated');
+    const pendingCnt = countTag('pending');
+    const notPop109Cnt = countTag('not-in-popper-109');
+    const played109Cnt = countTag('played-109');
+    const verifiedCnt = countTag('verified');
+    const needsFixCnt = countTag('needs-fix');
+    const actionCnt = countTag('action-needed');
+    const infoCnt = countTag('info-notes');
+    const cfgCnt = countTag('config-override');
+    const missRomCnt = countTag('missing-rom');
+    const missB2sCnt = countTag('missing-b2s');
+    const pacCnt = countTag('pac');
+    const spaCnt = countTag('vpinspa');
+    const dynCnt = countTag('dyn-music');
+    const splitCnt = countTag('split-vpreg');
+    const errCnt = countTag('errors');
+    const modeLbl = (summary && summary.mode_label || 'copy').toUpperCase();
+
+    const migratedCard = migratedCnt > 0
+      ? `<div class="card card-ok" title="Already up to date in VPX 10.9 — no files need to be copied or updated"><div class="num">${migratedCnt}</div><div class="lbl">Already Migrated</div></div>`
+      : '';
+    document.getElementById('summary-cards').innerHTML = `
+      <div class="card"><div class="num">${tables.length}</div><div class="lbl">Tables Scanned</div></div>
+      ${migratedCard}
+      <div class="card card-ok"><div class="num" id="card-selected">${selectedSet.size}</div><div class="lbl">Selected</div></div>
+      <div class="card"><div class="num" id="card-footprint">0 B</div><div class="lbl">Selected Footprint</div></div>
+      <div class="card"><div class="num" id="card-est-new">0 B</div><div class="lbl">Est. New Space (${esc(modeLbl)})</div></div>
+      <div class="card card-act"><div class="num">${actionCnt}</div><div class="lbl">Action Needed</div></div>
+      <div class="card"><div class="num">${infoCnt}</div><div class="lbl">Info Notes</div></div>
+      <div class="card"><div class="num">${cfgCnt}</div><div class="lbl">Config Overrides</div></div>
+      <div class="card"><div class="num">${missRomCnt}</div><div class="lbl">Missing ROM</div></div>
+      <div class="card"><div class="num">${errCnt}</div><div class="lbl">Errors</div></div>
+    `;
+
+    const pills = [
+      ['all', `All (${tables.length})`],
+    ];
+    if (migratedCnt > 0) {
+      pills.push(['pending', `Pending (${pendingCnt})`]);
+      pills.push(['migrated', `Already Migrated (${migratedCnt})`]);
+    }
+    if (notPop109Cnt > 0) pills.push(['not-in-popper-109', `Not in Popper 10.9 (${notPop109Cnt})`]);
+    if (played109Cnt > 0) pills.push(['played-109', `Played in 10.9 (${played109Cnt})`]);
+    if (verifiedCnt > 0) pills.push(['verified', `Verified (${verifiedCnt})`]);
+    if (needsFixCnt > 0) pills.push(['needs-fix', `Needs Fix (${needsFixCnt})`]);
+    pills.push(
+      ['selected', `Selected`],
+      ['action-needed', `Action Needed (${actionCnt})`],
+      ['info-notes', `Info Notes (${infoCnt})`],
+      ['config-override', `Config Overrides (${cfgCnt})`],
+      ['missing-rom', `Missing ROM (${missRomCnt})`],
+      ['missing-b2s', `Missing Backglass (${missB2sCnt})`],
+      ['pac', `.pac (${pacCnt})`],
+    );
+    if (spaCnt > 0) pills.push(['vpinspa', `VPinSPA (${spaCnt})`]);
+    pills.push(
+      ['dyn-music', `Dynamic Music (${dynCnt})`],
+      ['split-vpreg', `Split VPReg (${splitCnt})`],
+      ['errors', `Errors (${errCnt})`],
+    );
+    const pillsEl = document.getElementById('filter-pills');
+    pillsEl.innerHTML = pills.map(([k, lbl]) =>
+      `<button type="button" class="pill ${activeFilter === k ? 'active' : ''}" data-filter="${esc(k)}">${esc(lbl)}</button>`
+    ).join('');
+    pillsEl.querySelectorAll('.pill').forEach(p => p.addEventListener('click', () => setFilter(p.dataset.filter)));
+  }
+
+  function setFilter(f) {
+    activeFilter = f;
+    document.querySelectorAll('#filter-pills .pill').forEach(p => {
+      p.classList.toggle('active', p.dataset.filter === f);
+    });
+    applyTableFilter();
+  }
+
+  function renderTableRows() {
+    const sorted = [...tables].sort((a, b) => {
+      if (sortKey === 'size') {
+        const diff = (a.size_bytes || 0) - (b.size_bytes || 0);
+        return sortAsc ? diff : -diff;
+      }
+      const cmp = a.stem.toLowerCase().localeCompare(b.stem.toLowerCase());
+      return sortAsc ? cmp : -cmp;
+    });
+    const tbody = document.getElementById('rows');
+    tbody.innerHTML = sorted.map(t => {
+      let romHtml = t.rom ? `<code>${esc(t.rom)}</code>` : `<span class="muted">(none)</span>`;
+      if (t.rom_source === 'non-ROM (Original/EM)') {
+        romHtml += `<div class="sub">non-ROM (Original/EM)</div>`;
+      } else if (t.base_rom && t.base_rom.toLowerCase() !== t.rom.toLowerCase()) {
+        romHtml += ` &rarr; <code>${esc(t.base_rom)}</code>`;
+      }
+      if (t.parent_roms.length) {
+        romHtml += `<div class="sub">parents: ${t.parent_roms.map(p => `<code>${esc(p)}</code>`).join(', ')}</div>`;
+      }
+      if (t.alternate_roms.length) {
+        romHtml += `<div class="sub">alternates: ${t.alternate_roms.map(a => `<code>${esc(a)}</code>`).join(', ')}</div>`;
+      }
+
+      const actCards = [];
+      if (t.error) actCards.push(`<div class="msg msg-err"><span class="tag tag-err">ERROR</span><span>${esc(t.error)}</span></div>`);
+      t.actions.forEach(m => actCards.push(`<div class="msg msg-act"><span class="tag tag-act">ACTION</span><span>${esc(m)}</span></div>`));
+      const infoCards = t.infos.map(m => `<div class="msg msg-info"><span class="tag tag-info">INFO</span><span>${esc(m)}</span></div>`);
+      const missCards = t.missing.map(m => `<div class="msg msg-miss"><span class="tag tag-miss">MISSING</span><span>${esc(m)}</span></div>`);
+
+      const ec = t.exec_counts || {};
+      const doneTotal = (ec.copied || 0) + (ec.moved || 0) + (ec.hardlinked || 0) + (ec.created || 0) + (ec.removed || 0);
+      let execBadge = '';
+      if (ec.failed) execBadge = ` <span class="badge b-shared" style="color:#ff8078;">failed ${ec.failed}</span>`;
+      else if (doneTotal > 0) execBadge = ` <span class="badge b-split">migrated (${doneTotal})</span>`;
+      else if (t.migrated) execBadge = ` <span class="badge b-split">already migrated</span>`;
+      else if (t.partial_new > 0) execBadge = ` <span class="badge b-shared">in 10.9 (+${t.partial_new} new)</span>`;
+
+      if (t.in_popper_109) {
+        execBadge += ` <span class="badge b-popper" title="Present in PinUP Popper VPX 10.9 emulator">Popper 10.9</span>`;
+      }
+      if (t.plays_109 > 0) {
+        const lpTitle = t.last_played_109 ? `Last played in 10.9: ${t.last_played_109}` : 'Played in VPX 10.9';
+        execBadge += ` <span class="badge b-split" title="${esc(lpTitle)}">Played 10.9 (${t.plays_109}&times;)</span>`;
+      }
+
+      const showVerify = Boolean(t.migrated || t.partial_new > 0 || t.verify_status);
+      const verLabel = t.verify_status === 'verified' ? '&check; Verified' : '&#x2610; Mark Verified';
+      const fixLabel = t.verify_status === 'needs_fix' ? '&#x26A0; Needs Fix' : 'Flag Needs Fix';
+      const verifyHtml = showVerify ? `
+        <div class="verify-bar">
+          <span class="verify-lbl">10.9 Review:</span>
+          <button type="button" class="verify-btn ${t.verify_status === 'verified' ? 'is-verified' : ''}" data-vstem="${esc(t.stem)}" data-vstatus="verified" title="Mark verified in VPX 10.9 so it can be retired from 10.8 (saved in migration_state.json)">${verLabel}</button>
+          <button type="button" class="verify-btn ${t.verify_status === 'needs_fix' ? 'is-needs-fix' : ''}" data-vstem="${esc(t.stem)}" data-vstatus="needs_fix" title="Flag this table as needing adjustments in VPX 10.9">${fixLabel}</button>
+          <input type="text" class="verify-note" data-nstem="${esc(t.stem)}" value="${esc(t.verify_note || '')}" placeholder="Review note...">
+        </div>` : '';
+
+      const xferItems = t.transfers.map(tr => {
+        const note = tr.note ? ` (${esc(tr.note)})` : '';
+        const sz = tr.size ? ` <span class="muted">(${esc(tr.size)})</span>` : '';
+        const st = tr.status ? ` [${esc(tr.status)}]` : '';
+        const isPartial = t.partial_new > 0;
+        const newTag = (isPartial && !tr.exists)
+          ? (tr.action === 'REMOVE'
+              ? '<span class="badge b-shared" style="font-size:10px;padding:1px 5px;margin-right:4px;color:#ff8078;">CLEANUP</span>'
+              : '<span class="badge b-split" style="font-size:10px;padding:1px 5px;margin-right:4px;">NEW</span>')
+          : '';
+        const existsTag = (isPartial && tr.exists)
+          ? ' <span class="muted">[already in 10.9]</span>'
+          : '';
+        const liStyle = (isPartial && tr.exists) ? ' style="opacity:.55;"' : '';
+        return `<li${liStyle}>${newTag}<span class="act act-${esc(tr.action.toLowerCase())}">${esc(tr.action)}</span> <code>${esc(tr.rel)}</code>${note}${sz}${st}${existsTag}</li>`;
+      }).join('');
+
+      const xferSummary = t.partial_new > 0
+        ? `${t.partial_new} new / ${t.transfer_count} items`
+        : `${t.transfer_count} items`;
+      const sizeExtra = (t.mode_label !== 'copy' || Number(t.new_disk_bytes || 0) < Number(t.size_bytes || 0))
+        ? `<div class="sub">new: ${esc(t.new_disk)}</div>`
+        : '';
+      const searchBlob = [t.stem, t.rom, t.base_rom, ...t.parent_roms, ...t.alternate_roms, t.pup_pack].join(' ').toLowerCase();
+
+      const isMig = Boolean(t.migrated);
+      const isSel = !isMig && selectedSet.has(t.stem);
+      const rowCls = isMig ? 'row-migrated' : (isSel ? '' : 'row-unchecked');
+      const chkTitle = isMig ? 'Already migrated (click Edit / Rescan to re-run)' : '';
+
+      return `
+        <tr class="${rowCls}" data-stem="${esc(t.stem)}" data-migrated="${isMig ? '1' : '0'}" data-tags="${esc(t.tags.join(' '))}" data-search="${esc(searchBlob)}">
+          <td class="chk-col"><input type="checkbox" class="row-chk" data-stem="${esc(t.stem)}" ${isSel ? 'checked' : ''} ${isMig ? 'disabled' : ''} title="${esc(chkTitle)}"></td>
+          <td>
+            <strong>${esc(t.stem)}</strong>${execBadge}
+            ${verifyHtml}
+            <details><summary>${xferSummary}</summary><ul class="xfer-list">${xferItems}</ul></details>
+          </td>
+          <td class="size-col"><strong>${esc(t.size)}</strong>${sizeExtra}</td>
+          <td>${romHtml}</td>
+          <td>${t.pup_pack ? `<code>${esc(t.pup_pack)}</code>` : '<span class="muted">-</span>'}</td>
+          <td><span class="badge b-${esc(t.vpreg)}">${esc(t.vpreg)}</span></td>
+          <td class="msg-col">${actCards.join('') || '<span class="muted">-</span>'}</td>
+          <td class="msg-col">${infoCards.join('') || '<span class="muted">-</span>'}</td>
+          <td class="msg-col">${missCards.join('') || '<span class="muted">-</span>'}</td>
+        </tr>`;
+    }).join('');
+
+    tbody.querySelectorAll('.row-chk').forEach(chk => {
+      chk.addEventListener('change', () => {
+        if (chk.checked) selectedSet.add(chk.dataset.stem);
+        else selectedSet.delete(chk.dataset.stem);
+        chk.closest('tr').classList.toggle('row-unchecked', !chk.checked);
+        updateSelectionSummary();
+        if (activeFilter === 'selected') applyTableFilter();
+      });
+    });
+    tbody.querySelectorAll('.verify-btn').forEach(btn => {
+      btn.addEventListener('click', async () => {
+        const stem = btn.dataset.vstem;
+        const target = btn.dataset.vstatus;
+        const cur = tables.find(x => x.stem === stem);
+        const nextStatus = (cur && cur.verify_status === target) ? '' : target;
+        const noteEl = tbody.querySelector(`.verify-note[data-nstem="${CSS.escape(stem)}"]`);
+        await saveTableStatus(stem, nextStatus, noteEl ? noteEl.value : (cur ? cur.verify_note : ''));
+      });
+    });
+    tbody.querySelectorAll('.verify-note').forEach(inp => {
+      const commit = async () => {
+        const stem = inp.dataset.nstem;
+        const cur = tables.find(x => x.stem === stem);
+        if (!cur || inp.value.trim() === (cur.verify_note || '')) return;
+        await saveTableStatus(stem, cur.verify_status || '', inp.value);
+      };
+      inp.addEventListener('blur', commit);
+      inp.addEventListener('keydown', (ev) => {
+        if (ev.key === 'Enter') { ev.preventDefault(); inp.blur(); }
+      });
+    });
+    applyTableFilter();
+  }
+
+  async function saveTableStatus(stem, status, note) {
+    try {
+      const res = await api('/api/table-status', {
+        method: 'POST',
+        body: JSON.stringify({ stem, status, note }),
+      });
+      appState.scan_summary = res.scan_summary;
+      renderResults(res.scan_summary, res.tables, null, true);
+    } catch (err) {
+      showBanner(err.message, 'err');
+    }
+  }
+
+  async function loadPopperPreview() {
+    const det = document.getElementById('popper-preview-details');
+    const btnGo = document.getElementById('btn-popper-go');
+    det.innerHTML = 'Loading preview&hellip;';
+    btnGo.disabled = true;
+    try {
+      const emuName = document.getElementById('popper-emu-name').value.trim() || 'Visual Pinball X 10.9';
+      const copyPl = document.getElementById('popper-copy-playlists').checked;
+      const clearKd = document.getElementById('popper-clear-keep-displays').checked;
+      const res = await api('/api/popper-add-109', {
+        method: 'POST',
+        body: JSON.stringify({ dry_run: true, emu_name: emuName, copy_playlists: copyPl, clear_keep_displays: clearKd }),
+      });
+      const runningWarn = (res.popper_running && res.popper_running.length)
+        ? `<div style="color:var(--err); font-weight:600;">PinUP Popper is currently running (${esc(res.popper_running.join(', '))}). Close Popper before updating the database.</div>`
+        : '';
+      const emuLine = res.will_create_emulator
+        ? `Will create new emulator <strong>${esc(res.emu_name)}</strong> (sharing existing 10.8 <code>POPMedia</code>)`
+        : `Will reuse existing emulator <strong>${esc(res.emu_name)}</strong> (ID ${res.emu109_id})`;
+      const plLine = res.will_create_playlist ? ' + create VPX 10.9 SQL playlist' : '';
+      const dispLine = clearKd
+        ? 'VPX 10.9 drives its own displays (KeepDisplays cleared on 10.9 only)'
+        : 'Popper keeps driving KeepDisplays overlays';
+      const sample = (res.sample_add && res.sample_add.length)
+        ? `<div class="muted" style="font-size:12px; margin-top:6px;">Tables to add: ${res.sample_add.map(s => `<code>${esc(s)}</code>`).join(', ')}${res.to_add_count > res.sample_add.length ? ` &hellip; (+${res.to_add_count - res.sample_add.length} more)` : ''}</div>`
+        : '';
+      const warnsHtml = (res.warnings && res.warnings.length)
+        ? res.warnings.map(w => `<div class="msg msg-info" style="margin-top:8px;"><span class="tag tag-info">NOTE</span><span>${esc(w)}</span></div>`).join('')
+        : '';
+      det.innerHTML = `
+        ${runningWarn}
+        <div><strong>Emulator:</strong> ${emuLine}</div>
+        <div><strong>Migrated tables to add:</strong> <strong>${res.to_add_count}</strong> (${res.already_count} already in Popper 10.9, ${res.not_migrated_count} not yet migrated)</div>
+        <div><strong>Playlists:</strong> ${copyPl ? `${res.playlists_to_copy} manual playlist membership(s) to clone${plLine}` : 'Skipped'}</div>
+        <div><strong>Displays:</strong> ${dispLine}</div>
+        <div class="muted" style="font-size:12px;">A timestamped SQLite backup (<code>PUPDatabase.db.bak-...</code>) is written before any changes.</div>
+        ${warnsHtml}
+        ${sample}
+      `;
+      btnGo.disabled = (res.to_add_count === 0 && !res.will_create_emulator && !res.needs_keep_displays_clear) || (res.popper_running && res.popper_running.length > 0);
+    } catch (err) {
+      det.innerHTML = `<div style="color:var(--err);">${esc(err.message)}</div>`;
+    }
+  }
+
+  async function loadRetirePreview() {
+    const det = document.getElementById('retire-preview-details');
+    const btnGo = document.getElementById('btn-retire-go');
+    det.innerHTML = 'Loading preview&hellip;';
+    btnGo.disabled = true;
+    try {
+      const retPop = document.getElementById('retire-popper-db').checked;
+      const mergeSt = document.getElementById('retire-merge-stats').checked;
+      const res = await api('/api/retire-plan', {
+        method: 'POST',
+        body: JSON.stringify({ retire_popper_db: retPop, merge_stats: mergeSt }),
+      });
+      const runningWarn = (retPop && res.popper_running && res.popper_running.length)
+        ? `<div style="color:var(--err); font-weight:600;">PinUP Popper is currently running (${esc(res.popper_running.join(', '))}). Close Popper before retiring DB rows.</div>`
+        : '';
+      const elig = res.eligible || [];
+      const inelig = res.ineligible || [];
+      const eligHtml = elig.length
+        ? `
+          <div class="modal-asset-bar">
+            <span class="muted" style="font-size:12px;">Click a table to expand every asset that will be moved to staging:</span>
+            <button id="btn-retire-toggle-all" type="button" class="btn-sm">Expand All</button>
+          </div>
+          <div class="modal-asset-list">
+            ${elig.map(it => {
+              const db = (retPop && it.has_popper_108) ? ' <span class="badge b-popper">remove 10.8 Popper row</span>' : '';
+              const items = (it.items && it.items.length)
+                ? it.items
+                : (it.files || []).map(fn => ({ name: fn, rel: fn, kind: 'file', size: '' }));
+              const filesLi = items.map(f => {
+                const meta = [f.kind, f.size].filter(Boolean).join(', ');
+                const metaHtml = meta ? ` <span class="muted">(${esc(meta)})</span>` : '';
+                return `<li><span class="act act-move">MOVE</span> <code>${esc(f.rel || f.name)}</code>${metaHtml}</li>`;
+              }).join('');
+              const sh = (it.kept_shared && it.kept_shared.length)
+                ? `<div class="muted" style="font-size:11.5px; margin-top:4px;">Kept shared in 10.8: ${it.kept_shared.map(x => `<code>${esc(x)}</code>`).join(', ')}</div>`
+                : '';
+              return `<details class="modal-asset-item"><summary><strong>${esc(it.stem)}</strong> &mdash; ${it.file_count} item(s), ${esc(it.size)}${db}</summary><ul class="xfer-list">${filesLi}</ul>${sh}</details>`;
+            }).join('')}
+          </div>
+        `
+        : '<div class="muted">No eligible tables ready to retire.</div>';
+      const ineligHtml = inelig.length
+        ? `<div style="margin-top:8px; color:var(--warn);"><strong>Skipped (${inelig.length}):</strong><ul class="xfer-list">${inelig.map(it => `<li><strong>${esc(it.stem)}</strong>: ${esc(it.reason)}</li>`).join('')}</ul></div>`
+        : '';
+      det.innerHTML = `
+        ${runningWarn}
+        <div><strong>Staging folder:</strong> <code>${esc(res.staging_root)}</code></div>
+        <div><strong>Eligible to retire:</strong> <strong>${elig.length}</strong> table(s) (${esc(res.total_fmt)} moved out of 10.8)</div>
+        ${eligHtml}
+        ${ineligHtml}
+      `;
+      const btnRetToggle = document.getElementById('btn-retire-toggle-all');
+      if (btnRetToggle) {
+        btnRetToggle.addEventListener('click', () => {
+          const items = Array.from(det.querySelectorAll('.modal-asset-item'));
+          const allOpen = items.length > 0 && items.every(d => d.open);
+          items.forEach(d => { d.open = !allOpen; });
+          btnRetToggle.textContent = allOpen ? 'Expand All' : 'Collapse All';
+        });
+      }
+      btnGo.disabled = elig.length === 0 || (retPop && res.popper_running && res.popper_running.length > 0);
+    } catch (err) {
+      det.innerHTML = `<div style="color:var(--err);">${esc(err.message)}</div>`;
+    }
+  }
+
+  async function restoreRetiredTable(batch, stem) {
+    hideBanner();
+    try {
+      const res = await api('/api/retire-restore', {
+        method: 'POST',
+        body: JSON.stringify({ batch, stem }),
+      });
+      if (res.scan_summary) appState.scan_summary = res.scan_summary;
+      renderTransitionPanel(appState.scan_summary);
+      const r = res.restored || {};
+      showBanner(`Restored ${r.stem || stem} to 10.8 (${r.restored_files || 0} file(s)/folder(s), ${r.restored_db_rows || 0} Popper DB row(s)). Click Edit / Rescan to refresh the 10.8 table list.`, 'ok');
+    } catch (err) {
+      showBanner(err.message, 'err');
+    }
+  }
+
+  function applyTableFilter() {
+    const needle = (document.getElementById('q').value || '').trim().toLowerCase();
+    const rows = Array.from(document.querySelectorAll('#rows tr'));
+    let visibleEligible = 0;
+    let visibleChecked = 0;
+    for (const row of rows) {
+      const tags = (row.dataset.tags || '').split(' ').filter(Boolean);
+      const isMig = row.dataset.migrated === '1';
+      const isSel = !isMig && selectedSet.has(row.dataset.stem);
+      let matchTag = true;
+      if (activeFilter === 'selected') matchTag = isSel;
+      else if (activeFilter !== 'all') matchTag = tags.includes(activeFilter);
+      const matchText = !needle || (row.dataset.search || '').includes(needle);
+      const ok = matchTag && matchText;
+      row.classList.toggle('hidden', !ok);
+      if (ok && !isMig) {
+        visibleEligible++;
+        if (isSel) visibleChecked++;
+      }
+    }
+    const master = document.getElementById('chk-master');
+    master.disabled = visibleEligible === 0;
+    master.checked = visibleEligible > 0 && visibleChecked === visibleEligible;
+    master.indeterminate = visibleChecked > 0 && visibleChecked < visibleEligible;
+  }
+
+  function updateSelectionSummary() {
+    let foot = 0;
+    let newEst = 0;
+    for (const t of tables) {
+      if (selectedSet.has(t.stem)) {
+        foot += Number(t.size_bytes || 0);
+        newEst += Number(t.new_disk_bytes || 0);
+      }
+    }
+    const selEl = document.getElementById('card-selected');
+    const footEl = document.getElementById('card-footprint');
+    const newEl = document.getElementById('card-est-new');
+    if (selEl) selEl.textContent = selectedSet.size;
+    if (footEl) footEl.textContent = fmtBytes(foot);
+    if (newEl) newEl.textContent = fmtBytes(newEst);
+    const modeRaw = (appState && appState.scan_summary && appState.scan_summary.mode_label || 'copy').toLowerCase();
+    const modeLbl = modeRaw.toUpperCase();
+    const hlBlocked = modeRaw === 'hardlink' && Boolean(appState && appState.scan_summary && appState.scan_summary.hardlink_issue);
+    const hlWarnHtml = hlBlocked
+      ? ` &middot; <span style="color:var(--warn);">Preview only (Windows same-drive NTFS required to execute)</span>`
+      : '';
+    document.getElementById('exec-summary').innerHTML =
+      `<strong>${selectedSet.size}</strong> of ${tables.length} tables selected &middot; ` +
+      `Footprint: <strong>${fmtBytes(foot)}</strong> &middot; ` +
+      `Est. new space (${esc(modeLbl)}): <strong>${fmtBytes(newEst)}</strong>${hlWarnHtml}`;
+    const btnExec = document.getElementById('btn-execute');
+    if (btnExec && (!appState || !appState.job || appState.job.status !== 'running')) {
+      btnExec.disabled = selectedSet.size === 0 || hlBlocked;
+    }
+  }
+
+  async function pollJob() {
+    try {
+      const data = await api('/api/job');
+      appState.job = data.job;
+      updateProgressUI(data.job);
+      if (data.job.status === 'running') {
+        pollTimer = setTimeout(pollJob, 400);
+        return;
+      }
+      pollTimer = null;
+      if (data.job.status === 'done') {
+        appState.scan_summary = data.scan_summary;
+        renderResults(data.scan_summary, data.tables, data.checklist);
+        if (data.job.kind === 'execute' && data.job.result) {
+          const r = data.job.result;
+          const kind = r.failed ? 'err' : 'ok';
+          showBanner(data.job.message, kind);
+        } else {
+          showBanner(data.job.message, 'ok');
+        }
+      } else if (data.job.status === 'error') {
+        showBanner(data.job.error || data.job.message, 'err');
+      } else if (data.job.status === 'cancelled') {
+        showBanner(data.job.message, 'info');
+      }
+    } catch (err) {
+      pollTimer = null;
+      setBusy(false);
+      showBanner('Lost connection to local server: ' + err.message, 'err');
+    }
+  }
+
+  async function triggerScan(mediaOnly) {
+    hideBanner();
+    try {
+      await api('/api/scan', {
+        method: 'POST',
+        body: JSON.stringify({ paths: collectPaths(), options: collectOptions(), media_only: mediaOnly }),
+      });
+      if (pollTimer) clearTimeout(pollTimer);
+      pollJob();
+    } catch (err) {
+      showBanner(err.message, 'err');
+    }
+  }
+
+  function openConfirmModal() {
+    const stems = Array.from(selectedSet);
+    if (!stems.length) return;
+    let foot = 0, newEst = 0, totalItems = 0;
+    const selTables = [];
+    for (const t of tables) {
+      if (selectedSet.has(t.stem)) {
+        foot += Number(t.size_bytes || 0);
+        newEst += Number(t.new_disk_bytes || 0);
+        const activeXfers = (t.partial_new > 0)
+          ? (t.transfers || []).filter(tr => !tr.exists)
+          : (t.transfers || []);
+        totalItems += activeXfers.length;
+        selTables.push({ table: t, xfers: activeXfers });
+      }
+    }
+    const opts = collectOptions();
+    const dest = collectPaths().dest_tables;
+    const toggleBar = selTables.length > 1
+      ? `<div class="modal-asset-bar"><span class="muted" style="font-size:12px;">Click a table to inspect planned files:</span><button id="btn-confirm-toggle-all" type="button" class="btn-sm">Expand All</button></div>`
+      : '';
+    const perTableHtml = selTables.map(({ table: t, xfers }) => {
+      const openAttr = selTables.length === 1 ? ' open' : '';
+      const liHtml = xfers.map(tr => {
+        const act = String(tr.action || '').toUpperCase();
+        const note = tr.note ? ` (${esc(tr.note)})` : '';
+        const sz = tr.size ? ` <span class="muted">(${esc(tr.size)})</span>` : '';
+        return `<li><span class="act act-${esc(act.toLowerCase())}">${esc(act)}</span> <code>${esc(tr.rel)}</code>${note}${sz}</li>`;
+      }).join('');
+      return `<details class="modal-asset-item"${openAttr}><summary><strong>${esc(t.stem)}</strong> &mdash; ${xfers.length} item(s), ${esc(t.size)}</summary><ul class="xfer-list">${liHtml}</ul></details>`;
+    }).join('');
+    const det = document.getElementById('confirm-details');
+    det.innerHTML = `
+      <div><strong>Tables to migrate:</strong> ${stems.length} of ${tables.length}</div>
+      <div><strong>Transfer mode:</strong> <code>${esc(opts.mode.toUpperCase())}</code></div>
+      <div><strong>Destination folder:</strong> <code>${esc(dest)}</code></div>
+      <div><strong>Total footprint:</strong> ${fmtBytes(foot)} (est. new space on same drive: ${fmtBytes(newEst)})</div>
+      <details class="modal-asset-group" id="confirm-assets-wrap">
+        <summary>Show planned assets (${totalItems} item(s) across ${selTables.length} table(s))</summary>
+        ${toggleBar}
+        <div class="modal-asset-list">${perTableHtml}</div>
+      </details>
+    `;
+    const btnCfgToggle = document.getElementById('btn-confirm-toggle-all');
+    if (btnCfgToggle) {
+      btnCfgToggle.addEventListener('click', () => {
+        const items = Array.from(det.querySelectorAll('.modal-asset-item'));
+        const allOpen = items.length > 0 && items.every(d => d.open);
+        items.forEach(d => { d.open = !allOpen; });
+        btnCfgToggle.textContent = allOpen ? 'Expand All' : 'Collapse All';
+      });
+    }
+    document.getElementById('confirm-modal').classList.add('open');
+  }
+
+  async function init() {
+    appState = await api('/api/state');
+    document.getElementById('config-path').value = appState.config_path || 'migrate_vpx109.ini';
+    document.getElementById('scan-root').value = appState.scan_root || '';
+    document.getElementById('path-dest_tables').value = (appState.paths && appState.paths.dest_tables) || '';
+    renderPathFields(appState.path_meta, appState.paths, appState.has_browse);
+    applyOptionsToUI(appState.options);
+    updateProgressUI(appState.job);
+    if (appState.tables && appState.tables.length) {
+      renderResults(appState.scan_summary, appState.tables, appState.checklist);
+    }
+    renderResumeBanner(appState.resume_hint || null);
+    if (appState.job && appState.job.status === 'running') {
+      pollJob();
+    }
+  }
+
+  async function unlockForRescan() {
+    hideBanner();
+    try {
+      await api('/api/reset-scan', { method: 'POST', body: '{}' });
+      tables = [];
+      selectedSet.clear();
+      appState.scan_summary = null;
+      document.getElementById('results-section').style.display = 'none';
+      document.getElementById('exec-bar').style.display = 'none';
+      document.getElementById('progress-wrap').classList.remove('visible');
+      syncFooterDock();
+      document.getElementById('btn-open-html').style.display = 'none';
+      document.getElementById('btn-dl-csv').style.display = 'none';
+      setScanLocked(false);
+      showBanner('Scan options unlocked. Adjust paths or scan options, then click Scan Cabinet.', 'info');
+    } catch (err) {
+      showBanner(err.message, 'err');
+    }
+  }
+
+  // Wire UI events
+  document.getElementById('opt-copy_media').addEventListener('change', syncDependentScanOptions);
+  document.getElementById('opt-migrate_dmd_positions').addEventListener('change', syncDependentScanOptions);
+  document.querySelectorAll('input[name="fulldmd_mode"]').forEach(r => r.addEventListener('change', syncDependentScanOptions));
+  document.getElementById('btn-unlock-paths').addEventListener('click', unlockForRescan);
+  document.getElementById('btn-unlock-scan').addEventListener('click', unlockForRescan);
+  document.getElementById('btn-recheck-vpx109-ini').addEventListener('click', async () => {
+    hideBanner();
+    try {
+      const iniPath = document.getElementById('vpx109-ini-path').value.trim();
+      const res = await api('/api/check-vpx109-ini', {
+        method: 'POST',
+        body: JSON.stringify({ ini_path: iniPath }),
+      });
+      if (appState.scan_summary) appState.scan_summary.vpx109_ini_check = res.vpx109_ini_check;
+      renderVpx109IniCheck(res.vpx109_ini_check);
+    } catch (err) {
+      showBanner(err.message, 'err');
+    }
+  });
+  document.getElementById('btn-apply-vpx109-ini').addEventListener('click', async () => {
+    hideBanner();
+    const checkedIds = Array.from(
+      document.querySelectorAll('#vpx109-ini-fixes .vpx109-fix-chk:checked:not(:disabled)')
+    ).map(el => el.dataset.fixId);
+    if (!checkedIds.length) return;
+    try {
+      const iniPath = document.getElementById('vpx109-ini-path').value.trim();
+      const res = await api('/api/fix-vpx109-ini', {
+        method: 'POST',
+        body: JSON.stringify({ ini_path: iniPath, fix_ids: checkedIds }),
+      });
+      if (appState.scan_summary) appState.scan_summary.vpx109_ini_check = res.vpx109_ini_check;
+      renderVpx109IniCheck(res.vpx109_ini_check);
+      showBanner(res.message || 'Updated VPinballX.ini.', 'ok');
+    } catch (err) {
+      showBanner(err.message, 'err');
+    }
+  });
+  document.querySelectorAll('input[name="mode"]').forEach(r => r.addEventListener('change', async () => {
+    document.querySelectorAll('#mode-grid .mode-card').forEach(c => c.classList.toggle('active', c.querySelector('input').checked));
+    if (!tables.length) return;
+    try {
+      const res = await api('/api/set-mode', {
+        method: 'POST',
+        body: JSON.stringify({ mode: r.value }),
+      });
+      appState.scan_summary = res.scan_summary;
+      appState.options.mode = res.mode;
+      renderResults(res.scan_summary, res.tables, null, true);
+      if (res.downgraded) {
+        showBanner('One or more tables failed to scan, so Move was downgraded to Copy for safety.', 'info');
+      } else {
+        hideBanner();
+      }
+    } catch (err) {
+      showBanner(err.message, 'err');
+    }
+  }));
+  document.getElementById('opt-parked_b2s').addEventListener('change', (ev) => {
+    const custom = document.getElementById('opt-parked_b2s_custom');
+    custom.style.display = (ev.target.value === 'auto' || ev.target.value === 'none') ? 'none' : 'inline-block';
+  });
+  document.getElementById('btn-discover').addEventListener('click', async () => {
+    hideBanner();
+    try {
+      const scanRoot = document.getElementById('scan-root').value.trim();
+      const res = await api('/api/discover', {
+        method: 'POST',
+        body: JSON.stringify({ scan_root: scanRoot, current_dest: document.getElementById('path-dest_tables').value.trim() }),
+      });
+      appState.paths = Object.assign(appState.paths, res.paths);
+      if (res.paths && res.paths.dest_tables) {
+        document.getElementById('path-dest_tables').value = res.paths.dest_tables;
+      }
+      if (res.restored_options && res.options) {
+        appState.options = Object.assign(appState.options || {}, res.options);
+        applyOptionsToUI(appState.options);
+      }
+      if ('resume_hint' in res) {
+        renderResumeBanner(res.resume_hint || null);
+      }
+      renderPathFields(res.path_meta, appState.paths, appState.has_browse);
+      showBanner('Auto-discovery complete. Review detected paths below and click Scan Cabinet.', 'ok');
+    } catch (err) {
+      showBanner(err.message, 'err');
+    }
+  });
+  document.getElementById('btn-load-cfg').addEventListener('click', async () => {
+    hideBanner();
+    try {
+      const cfgPath = document.getElementById('config-path').value.trim();
+      const res = await api('/api/load-config', {
+        method: 'POST',
+        body: JSON.stringify({ config_path: cfgPath }),
+      });
+      appState = Object.assign(appState, res);
+      document.getElementById('path-dest_tables').value = res.paths.dest_tables || '';
+      renderPathFields(res.path_meta, res.paths, res.has_browse);
+      applyOptionsToUI(res.options);
+      showBanner('Loaded configuration from ' + res.config_path, 'ok');
+    } catch (err) {
+      showBanner(err.message, 'err');
+    }
+  });
+  document.getElementById('btn-save-cfg').addEventListener('click', async () => {
+    hideBanner();
+    try {
+      const cfgPath = document.getElementById('config-path').value.trim() || 'migrate_vpx109.ini';
+      const res = await api('/api/save-config', {
+        method: 'POST',
+        body: JSON.stringify({ config_path: cfgPath, paths: collectPaths(), options: collectOptions() }),
+      });
+      showBanner('Saved configuration to ' + res.saved, 'ok');
+    } catch (err) {
+      showBanner(err.message, 'err');
+    }
+  });
+  document.getElementById('btn-scan').addEventListener('click', () => triggerScan(false));
+  document.getElementById('btn-scan-media').addEventListener('click', () => triggerScan(true));
+  document.getElementById('btn-cancel').addEventListener('click', async () => {
+    await api('/api/cancel', { method: 'POST', body: '{}' }).catch(() => {});
+  });
+  document.getElementById('q').addEventListener('input', applyTableFilter);
+  document.querySelectorAll('th.sortable').forEach(th => th.addEventListener('click', () => {
+    const k = th.dataset.sort;
+    if (sortKey === k) sortAsc = !sortAsc;
+    else { sortKey = k; sortAsc = k === 'name'; }
+    renderTableRows();
+  }));
+  document.getElementById('chk-master').addEventListener('change', (ev) => {
+    const checked = ev.target.checked;
+    document.querySelectorAll('#rows tr:not(.hidden)').forEach(r => {
+      if (r.dataset.migrated === '1') return;
+      const stem = r.dataset.stem;
+      if (checked) selectedSet.add(stem); else selectedSet.delete(stem);
+      r.classList.toggle('row-unchecked', !checked);
+      r.querySelector('.row-chk').checked = checked;
+    });
+    updateSelectionSummary();
+  });
+  document.getElementById('btn-sel-visible').addEventListener('click', () => {
+    document.querySelectorAll('#rows tr:not(.hidden)').forEach(r => {
+      if (r.dataset.migrated === '1') return;
+      selectedSet.add(r.dataset.stem);
+      r.classList.remove('row-unchecked');
+      r.querySelector('.row-chk').checked = true;
+    });
+    updateSelectionSummary();
+    applyTableFilter();
+  });
+  document.getElementById('btn-desel-visible').addEventListener('click', () => {
+    document.querySelectorAll('#rows tr:not(.hidden)').forEach(r => {
+      if (r.dataset.migrated === '1') return;
+      selectedSet.delete(r.dataset.stem);
+      r.classList.add('row-unchecked');
+      r.querySelector('.row-chk').checked = false;
+    });
+    updateSelectionSummary();
+    applyTableFilter();
+  });
+  document.getElementById('btn-sel-clean').addEventListener('click', () => {
+    selectedSet.clear();
+    for (const t of tables) {
+      if (!t.migrated && !t.tags.includes('action-needed') && !t.tags.includes('missing-rom') && !t.tags.includes('errors')) {
+        selectedSet.add(t.stem);
+      }
+    }
+    renderTableRows();
+    updateSelectionSummary();
+  });
+  document.getElementById('btn-export').addEventListener('click', async () => {
+    hideBanner();
+    try {
+      const stemsArg = selectedSet.size > 0 ? Array.from(selectedSet) : null;
+      const res = await api('/api/export', {
+        method: 'POST',
+        body: JSON.stringify({ stems: stemsArg }),
+      });
+      if (res.html_path) {
+        lastHtmlPath = res.html_path;
+        document.getElementById('btn-open-html').style.display = 'inline-block';
+      }
+      if (res.csv_path) {
+        document.getElementById('btn-dl-csv').style.display = 'inline-block';
+      }
+      showBanner(`Exported CSV (${res.csv_path}) and HTML (${res.html_path || 'disabled'}).`, 'ok');
+    } catch (err) {
+      showBanner(err.message, 'err');
+    }
+  });
+  document.getElementById('btn-open-html').addEventListener('click', () => {
+    window.open('/api/report/html', '_blank', 'noopener');
+  });
+  document.getElementById('btn-dl-csv').addEventListener('click', () => {
+    window.location.href = '/api/report/csv';
+  });
+  document.getElementById('btn-fs-up').addEventListener('click', () => loadFsDir(fsCtx.parent || ''));
+  document.getElementById('btn-fs-go').addEventListener('click', () => loadFsDir(document.getElementById('fs-path-input').value.trim()));
+  document.getElementById('fs-path-input').addEventListener('keydown', (ev) => {
+    if (ev.key === 'Enter') { ev.preventDefault(); loadFsDir(ev.target.value.trim()); }
+  });
+  document.getElementById('btn-fs-cancel').addEventListener('click', () => {
+    document.getElementById('fs-modal').classList.remove('open');
+  });
+  document.getElementById('btn-fs-select').addEventListener('click', commitFsSelection);
+  document.getElementById('btn-execute').addEventListener('click', openConfirmModal);
+  document.getElementById('btn-resume-transition').addEventListener('click', () => {
+    if (lastResumeHint && lastResumeHint.last_options && Object.keys(lastResumeHint.last_options).length > 0) {
+      applyOptionsToUI(Object.assign({}, collectOptions(), lastResumeHint.last_options));
+    }
+    triggerScan(false);
+  });
+  document.getElementById('btn-transition-refresh').addEventListener('click', async () => {
+    hideBanner();
+    try {
+      const res = await api('/api/refresh-transition', { method: 'POST', body: '{}' });
+      if (res.scan_summary) appState.scan_summary = res.scan_summary;
+      if (res.tables) renderResults(res.scan_summary, res.tables, null, true);
+      showBanner('Refreshed Popper 10.9 play counts and verification state.', 'ok');
+    } catch (err) {
+      showBanner(err.message, 'err');
+    }
+  });
+  document.getElementById('btn-verify-played').addEventListener('click', async () => {
+    hideBanner();
+    const targets = tables.filter(t => t.plays_109 > 0 && t.verify_status !== 'verified');
+    if (!targets.length) return;
+    try {
+      let lastRes = null;
+      for (const t of targets) {
+        lastRes = await api('/api/table-status', {
+          method: 'POST',
+          body: JSON.stringify({ stem: t.stem, status: 'verified', note: t.verify_note || '' }),
+        });
+      }
+      if (lastRes) {
+        appState.scan_summary = lastRes.scan_summary;
+        renderResults(lastRes.scan_summary, lastRes.tables, null, true);
+      }
+      showBanner(`Marked ${targets.length} played 10.9 table(s) as Verified.`, 'ok');
+    } catch (err) {
+      showBanner(err.message, 'err');
+    }
+  });
+  document.getElementById('popper-emu-name').addEventListener('input', (ev) => { ev.target.dataset.touched = '1'; });
+  document.getElementById('btn-popper-add').addEventListener('click', () => {
+    document.getElementById('popper-modal').classList.add('open');
+    loadPopperPreview();
+  });
+  document.getElementById('btn-popper-refresh').addEventListener('click', loadPopperPreview);
+  document.getElementById('popper-copy-playlists').addEventListener('change', loadPopperPreview);
+  document.getElementById('popper-clear-keep-displays').addEventListener('change', loadPopperPreview);
+  document.getElementById('btn-popper-cancel').addEventListener('click', () => {
+    document.getElementById('popper-modal').classList.remove('open');
+  });
+  document.getElementById('btn-popper-go').addEventListener('click', async () => {
+    hideBanner();
+    const btnGo = document.getElementById('btn-popper-go');
+    btnGo.disabled = true;
+    try {
+      const emuName = document.getElementById('popper-emu-name').value.trim() || 'Visual Pinball X 10.9';
+      const copyPl = document.getElementById('popper-copy-playlists').checked;
+      const clearKd = document.getElementById('popper-clear-keep-displays').checked;
+      const res = await api('/api/popper-add-109', {
+        method: 'POST',
+        body: JSON.stringify({ dry_run: false, emu_name: emuName, copy_playlists: copyPl, clear_keep_displays: clearKd }),
+      });
+      document.getElementById('popper-modal').classList.remove('open');
+      if (res.scan_summary) appState.scan_summary = res.scan_summary;
+      if (res.tables) renderResults(res.scan_summary, res.tables, null, true);
+      showBanner(`Popper 10.9 (${res.emu_name}, ID ${res.emu109_id}): added ${res.added_count} table(s), copied ${res.playlists_copied} playlist membership(s). Backup: ${res.backup_path || 'saved'}`, 'ok');
+    } catch (err) {
+      showBanner(err.message, 'err');
+      btnGo.disabled = false;
+    }
+  });
+  document.getElementById('btn-retire-verified').addEventListener('click', () => {
+    document.getElementById('retire-modal').classList.add('open');
+    loadRetirePreview();
+  });
+  document.getElementById('btn-retire-refresh').addEventListener('click', loadRetirePreview);
+  document.getElementById('retire-popper-db').addEventListener('change', loadRetirePreview);
+  document.getElementById('retire-merge-stats').addEventListener('change', loadRetirePreview);
+  document.getElementById('btn-retire-cancel').addEventListener('click', () => {
+    document.getElementById('retire-modal').classList.remove('open');
+  });
+  document.getElementById('btn-retire-go').addEventListener('click', async () => {
+    hideBanner();
+    const btnGo = document.getElementById('btn-retire-go');
+    btnGo.disabled = true;
+    try {
+      const retPop = document.getElementById('retire-popper-db').checked;
+      const mergeSt = document.getElementById('retire-merge-stats').checked;
+      const res = await api('/api/retire-execute', {
+        method: 'POST',
+        body: JSON.stringify({ retire_popper_db: retPop, merge_stats: mergeSt }),
+      });
+      document.getElementById('retire-modal').classList.remove('open');
+      if (res.scan_summary) appState.scan_summary = res.scan_summary;
+      if (res.tables) renderResults(res.scan_summary, res.tables, res.checklist || null, true);
+      showBanner(`Retired ${res.retired_count} table(s) (${res.moved_paths_count} item(s) staged to ${res.batch_dir}, ${res.popper_removed_count} 10.8 Popper row(s) removed).`, 'ok');
+    } catch (err) {
+      showBanner(err.message, 'err');
+      btnGo.disabled = false;
+    }
+  });
+  document.getElementById('btn-confirm-cancel').addEventListener('click', () => {
+    document.getElementById('confirm-modal').classList.remove('open');
+  });
+  document.getElementById('btn-confirm-go').addEventListener('click', async () => {
+    document.getElementById('confirm-modal').classList.remove('open');
+    hideBanner();
+    try {
+      await api('/api/execute', {
+        method: 'POST',
+        body: JSON.stringify({ stems: Array.from(selectedSet) }),
+      });
+      if (pollTimer) clearTimeout(pollTimer);
+      pollJob();
+    } catch (err) {
+      showBanner(err.message, 'err');
+    }
+  });
+  document.getElementById('btn-quit').addEventListener('click', async () => {
+    try {
+      await api('/api/shutdown', { method: 'POST', body: '{}' });
+      showBanner('Local server stopped. You can close this browser tab.', 'info');
+      setBusy(true);
+    } catch (_e) {
+      showBanner('Server stopped.', 'info');
+    }
+  });
+
+  init().catch(err => showBanner('Failed to initialize UI: ' + err.message, 'err'));
+})();

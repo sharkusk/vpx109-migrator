@@ -1,0 +1,437 @@
+"""Transfer execution (copy/hardlink/move), size estimation, and incremental migration detection."""
+
+from __future__ import annotations
+
+import argparse
+import concurrent.futures
+import os
+import shutil
+import sys
+from pathlib import Path
+from typing import Any, Sequence
+
+from .cfb import empty_compound_file
+from .displays import extract_video_frame, merge_ini_section, patch_directb2s_scoreview_overlay
+from .models import (
+    SizeEstimate,
+    TablePlan,
+    Transfer,
+    _atomic_write_bytes,
+    is_inside,
+    path_size,
+    read_text,
+    source_key,
+)
+from .planner import layout_for
+from .pup import FULLDMD_PUP_MARKER, _dir_has_real_files
+
+def execute_transfer(transfer: Transfer, dry_run: bool) -> str:
+    if transfer.action == "REMOVE":
+        if dry_run:
+            return "planned"
+        if not transfer.dest.exists():
+            return "skipped-missing"
+        if (
+            transfer.kind == "pup_displays_cleanup"
+            and transfer.dest.is_file()
+            and transfer.dest.name.casefold() == "displays.pup"
+        ):
+            transfer.dest.unlink()
+            return "removed"
+        is_marked_fulldmd_pup = (
+            transfer.kind == "pup_fulldmd_cleanup"
+            and transfer.dest.is_dir()
+            and (transfer.dest / FULLDMD_PUP_MARKER).is_file()
+        )
+        if not is_marked_fulldmd_pup and (not transfer.dest.is_dir() or _dir_has_real_files(transfer.dest)):
+            return "skipped-not-empty"
+        shutil.rmtree(transfer.dest)
+        parent = transfer.dest.parent
+        if parent.name.casefold() == "pupvideos" and parent.is_dir():
+            try:
+                with os.scandir(parent) as entries:
+                    has_subdirs = any(e.is_dir(follow_symlinks=False) for e in entries)
+            except OSError:
+                has_subdirs = True
+            if not has_subdirs and not _dir_has_real_files(parent):
+                shutil.rmtree(parent)
+        return "removed"
+    if transfer.action == "EXTRACT":
+        if dry_run:
+            return "planned"
+        transfer.dest.parent.mkdir(parents=True, exist_ok=True)
+        if transfer.dest.exists():
+            return "skipped-exists"
+        if transfer.source is None or transfer.payload is None:
+            return "skipped"
+        ffmpeg_bin = transfer.payload.decode("utf-8", errors="replace")
+        extract_video_frame(ffmpeg_bin, transfer.source, transfer.dest)
+        return "created"
+    if transfer.action == "UPDATE":
+        if dry_run:
+            return "planned"
+        transfer.dest.parent.mkdir(parents=True, exist_ok=True)
+        if transfer.merge_sections:
+            merged = read_text(transfer.dest) if transfer.dest.is_file() else None
+            for sec, updates, comment in transfer.merge_sections:
+                merged = merge_ini_section(merged, sec, updates, header_comment=comment)
+            _atomic_write_bytes(transfer.dest, (merged or "").encode("utf-8"))
+            return "updated"
+        if transfer.kind == "directb2s_overlay" and transfer.payload is not None:
+            patch_directb2s_scoreview_overlay(transfer.dest, transfer.payload)
+            return "updated"
+        if transfer.payload is not None:
+            _atomic_write_bytes(transfer.dest, transfer.payload)
+            return "updated"
+        if transfer.source is not None and transfer.source.is_file():
+            tmp = transfer.dest.with_name(f".{transfer.dest.name}.migrate_tmp")
+            try:
+                shutil.copy2(transfer.source, tmp)
+                os.replace(tmp, transfer.dest)
+            except BaseException:
+                tmp.unlink(missing_ok=True)
+                raise
+            return "updated"
+        return "skipped"
+    if transfer.action == "CREATE":
+        if dry_run:
+            return "planned"
+        transfer.dest.parent.mkdir(parents=True, exist_ok=True)
+        if transfer.dest.exists():
+            return "skipped-exists"
+        if transfer.kind == "alias":
+            _atomic_write_bytes(transfer.dest, transfer.note.encode("ascii", errors="replace"))
+            return "created"
+        if transfer.kind == "info":
+            _atomic_write_bytes(transfer.dest, transfer.note.encode("utf-8"))
+            return "created"
+        if transfer.kind == "vpreg":
+            data = transfer.payload if transfer.payload is not None else empty_compound_file()
+            _atomic_write_bytes(transfer.dest, data)
+            return "created"
+        if transfer.kind in {"ini", "nix", "pup_displays", "pup_fulldmd_cfg", "b2s_overlay_meta"} and transfer.payload is not None:
+            _atomic_write_bytes(transfer.dest, transfer.payload)
+            return "created"
+        return "skipped"
+    assert transfer.source is not None
+    source = transfer.source
+    dest = transfer.dest
+    if dry_run:
+        return "planned"
+    if source.is_dir():
+        return _transfer_tree(source, dest, transfer.action)
+    return _transfer_file(source, dest, transfer.action)
+
+
+def _transfer_file(source: Path, dest: Path, action: str) -> str:
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    if dest.exists():
+        try:
+            same = dest.stat().st_size == source.stat().st_size
+        except OSError:
+            same = False
+        return "skipped-same-size" if same else "skipped-exists"
+    if action == "MOVE":
+        shutil.move(str(source), str(dest))
+        return "moved"
+    if action == "LINK":
+        try:
+            os.link(source, dest)
+            return "hardlinked"
+        except OSError:
+            pass  # Cross-volume or unsupported filesystem; fall back to atomic copy.
+    tmp = dest.with_name(f".{dest.name}.migrate_tmp")
+    try:
+        shutil.copy2(source, tmp)
+        os.replace(tmp, dest)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
+    return "copied"
+
+
+def _transfer_tree(source: Path, dest: Path, action: str) -> str:
+    if action == "MOVE":
+        if dest.exists():
+            return "skipped-exists"
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.move(str(source), str(dest))
+        return "moved"
+    file_action = "LINK" if action == "LINK" else "COPY"
+    result = "hardlinked" if file_action == "LINK" else "copied"
+    for directory, _dirs, files in os.walk(source):
+        relative = Path(directory).relative_to(source)
+        target_dir = dest / relative
+        target_dir.mkdir(parents=True, exist_ok=True)
+        for filename in files:
+            status = _transfer_file(Path(directory) / filename, target_dir / filename, file_action)
+            if status == "copied" and result == "hardlinked":
+                result = "copied"
+            elif status.startswith("skipped") and result in {"copied", "hardlinked"}:
+                result = status
+    return result
+
+
+def _transfer_create_size(transfer: Transfer) -> int:
+    if transfer.kind == "vpreg":
+        if transfer.payload is not None:
+            return len(transfer.payload)
+        return len(empty_compound_file())
+    if transfer.kind == "info":
+        if transfer.payload is not None:
+            return len(transfer.payload)
+        return len(transfer.note.encode("utf-8"))
+    if transfer.kind == "alias":
+        return len(transfer.note.encode("ascii", errors="replace"))
+    if transfer.action == "EXTRACT":
+        return 262144  # Estimated ~256 KB PNG extracted frame
+    if transfer.kind in {"ini", "nix", "pup_displays", "pup_fulldmd_cfg"} and transfer.payload is not None:
+        return len(transfer.payload)
+    return 0
+
+
+def _cached_path_size(
+    path: Path,
+    shared_size_cache: dict[tuple[str, int], int] | None = None,
+    cancel_check: Any = None,
+) -> int:
+    try:
+        st = path.stat()
+    except OSError:
+        return 0
+    if not os.path.isdir(path):
+        return st.st_size
+    cache_key = (source_key(path), st.st_mtime_ns)
+    if shared_size_cache is not None:
+        hit = shared_size_cache.get(cache_key)
+        if hit is not None:
+            return hit
+    measured = path_size(path, cancel_check=cancel_check)
+    if shared_size_cache is not None and not (cancel_check is not None and cancel_check()):
+        shared_size_cache[cache_key] = measured
+    return measured
+
+
+def compute_size_estimates(
+    plans: Sequence[TablePlan],
+    move: bool = False,
+    hardlink: bool = False,
+    *,
+    reuse_existing: bool = False,
+    progress_cb: Any = None,
+    cancel_check: Any = None,
+    shared_size_cache: dict[tuple[str, int], int] | None = None,
+    workers: int = 4,
+) -> SizeEstimate:
+    """Populate per-transfer and per-table byte sizes and compute mode-aware totals.
+
+    Caches ``path_size`` per unique source path (and optionally across rescans
+    by ``(path, mtime_ns)`` in ``shared_size_cache``) and measures distinct
+    directories in parallel for faster scans. When ``reuse_existing`` is True,
+    reuses already-measured ``transfer.size_bytes`` values in milliseconds.
+    """
+
+    mode_label = "hardlink" if hardlink else ("move" if move else "copy")
+    estimate = SizeEstimate(mode_label=mode_label)
+    size_cache: dict[str, int] = {}
+    selected_plans = [plan for plan in plans if plan.selected]
+    total_selected = len(selected_plans)
+
+    # Pre-measure unique source paths in parallel when not reusing existing sizes.
+    if not reuse_existing and selected_plans:
+        unique_paths: dict[str, tuple[Path, str]] = {}
+        for plan in selected_plans:
+            for transfer in plan.transfers:
+                if transfer.source is not None:
+                    skey = source_key(transfer.source)
+                    if skey not in unique_paths:
+                        unique_paths[skey] = (transfer.source, plan.stem)
+        total_unique = len(unique_paths)
+        if workers > 1 and total_unique > 8:
+            done_count = 0
+            running_bytes = 0
+            items_list = list(unique_paths.items())
+            with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
+                future_map = {
+                    pool.submit(
+                        _cached_path_size, path, shared_size_cache, cancel_check
+                    ): (skey, stem)
+                    for skey, (path, stem) in items_list
+                }
+                for fut in concurrent.futures.as_completed(future_map):
+                    if cancel_check is not None and cancel_check():
+                        for pending in future_map:
+                            pending.cancel()
+                        return estimate
+                    skey, stem = future_map[fut]
+                    try:
+                        sz = fut.result()
+                    except Exception:
+                        sz = 0
+                    size_cache[skey] = sz
+                    running_bytes += sz
+                    done_count += 1
+                    if progress_cb is not None and (done_count % 5 == 0 or done_count == total_unique):
+                        progress_cb(done_count, total_unique, stem, running_bytes)
+
+    for idx, plan in enumerate(selected_plans, start=1):
+        if cancel_check is not None and cancel_check():
+            return estimate
+        if progress_cb is not None and not size_cache:
+            progress_cb(idx, total_selected, plan.stem, estimate.total_bytes)
+        table_total = 0
+        table_new = 0
+        dest_dir_exists = plan.dest_dir.is_dir()
+        for transfer in plan.transfers:
+            if reuse_existing and transfer.size_bytes:
+                size = transfer.size_bytes
+            elif transfer.source is None or transfer.action == "EXTRACT":
+                size = _transfer_create_size(transfer)
+            else:
+                skey = source_key(transfer.source)
+                cached = size_cache.get(skey)
+                if cached is None:
+                    cached = _cached_path_size(
+                        transfer.source, shared_size_cache, cancel_check=cancel_check
+                    )
+                    if cancel_check is not None and cancel_check():
+                        return estimate
+                    size_cache[skey] = cached
+                size = cached
+            transfer.size_bytes = size
+            exists_in_dest = (
+                dest_dir_exists
+                and transfer.action not in {"UPDATE", "REMOVE"}
+                and transfer.dest.exists()
+            )
+            transfer.already_exists = exists_in_dest
+            table_total += size
+            estimate.total_bytes += size
+            if exists_in_dest:
+                continue
+            if transfer.action == "COPY":
+                estimate.copy_bytes += size
+                table_new += size
+            elif transfer.action == "MOVE":
+                estimate.move_bytes += size
+            elif transfer.action == "LINK":
+                estimate.link_bytes += size
+            elif transfer.action in {"CREATE", "UPDATE", "EXTRACT"}:
+                estimate.create_bytes += size
+                table_new += size
+        plan.size_bytes = table_total
+        plan.new_disk_bytes = table_new
+    return estimate
+
+
+def detect_existing_migrations(
+    plans: Sequence[TablePlan], *, media_only: bool = False
+) -> tuple[set[str], dict[str, int]]:
+    """Inspect destination table folders to detect already-migrated and partial tables.
+
+    Returns ``(already_migrated_stems, partial_new_counts)`` where
+    ``already_migrated_stems`` have every planned destination file present on
+    disk, and ``partial_new_counts`` maps tables already in destination to the
+    number of new transfers not yet copied there.
+    """
+
+    already_migrated: set[str] = set()
+    partial_new: dict[str, int] = {}
+    for plan in plans:
+        if not plan.transfers or not plan.dest_dir.is_dir():
+            continue
+        if not media_only and not (plan.dest_dir / plan.vpx.name).is_file():
+            continue
+        missing_dest = sum(
+            1
+            for tr in plan.transfers
+            if tr.action in {"UPDATE", "REMOVE"} or not tr.dest.exists()
+        )
+        if missing_dest == 0:
+            already_migrated.add(plan.stem)
+        else:
+            partial_new[plan.stem] = missing_dest
+    return already_migrated, partial_new
+
+
+def windows_filesystem_type(path: Path) -> str | None:
+    """On Windows, return the volume filesystem name (e.g. ``'NTFS'``, ``'EXFAT'``, ``'FAT32'``)."""
+
+    if sys.platform != "win32":
+        return None
+    try:
+        import ctypes
+
+        resolved = path.resolve()
+        drive = resolved.drive
+        if not drive:
+            return None
+        root_path = drive + "\\"
+        fs_buf = ctypes.create_unicode_buffer(64)
+        ok = ctypes.windll.kernel32.GetVolumeInformationW(  # type: ignore[attr-defined]
+            ctypes.c_wchar_p(root_path),
+            None,
+            0,
+            None,
+            None,
+            None,
+            fs_buf,
+            len(fs_buf),
+        )
+        if ok:
+            return fs_buf.value.strip().upper() or None
+    except Exception:
+        return None
+    return None
+
+
+def hardlink_execution_issue(source_path: Path, dest_path: Path) -> str | None:
+    """Return an explanation if executing ``--hardlink`` is unsupported, or ``None`` if safe.
+
+    Hardlink dry-run/preview is always allowed; execution requires Windows NTFS
+    with source and destination on the same drive.
+    """
+
+    if sys.platform != "win32":
+        return (
+            "Hardlink execution requires Windows NTFS (hardlinks created on macOS/Linux do not "
+            "carry over to Windows cabinets). Use --dry-run / preview here, or switch to Copy or Move Tables."
+        )
+    for label, target in (("source", source_path), ("destination", dest_path)):
+        fs = windows_filesystem_type(target)
+        if fs is not None and fs != "NTFS":
+            try:
+                drive_label = target.resolve().drive or str(target)
+            except OSError:
+                drive_label = str(target)
+            return (
+                f"Hardlink execution requires NTFS, but the {label} drive ({drive_label}) is "
+                f"formatted as {fs}. Preview space savings here, or switch to Copy or Move Tables."
+            )
+    try:
+        src_drive = source_path.resolve().drive.casefold()
+        dst_drive = dest_path.resolve().drive.casefold()
+        if src_drive and dst_drive and src_drive != dst_drive:
+            return (
+                f"Hardlink requires source ({src_drive.upper()}) and destination ({dst_drive.upper()}) "
+                "to be on the same NTFS drive. Switch to Copy or Move Tables to execute across drives."
+            )
+    except OSError:
+        pass
+    return None
+
+
+def refuse_writes_into_sources(args: argparse.Namespace) -> None:
+    layout = layout_for(args)
+    for source in layout.source_dirs():
+        if not source.exists():
+            continue
+        for target in (layout.dest, layout.report):
+            if is_inside(target, source) or source_key(target) == source_key(source):
+                raise SystemExit(
+                    f"Refusing to write {target} inside the legacy source {source}."
+                )
+        if is_inside(source, layout.dest):
+            raise SystemExit(
+                f"Refusing to use {layout.dest} because it contains the legacy source {source}."
+            )

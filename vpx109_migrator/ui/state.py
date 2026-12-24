@@ -1,0 +1,1388 @@
+"""Web UI application state machine: scan, migrate, Popper 10.9 import, and retirement workflows."""
+
+from __future__ import annotations
+
+import argparse
+import concurrent.futures
+import secrets
+import sqlite3
+import sys
+import threading
+import traceback
+from pathlib import Path
+from typing import Any
+
+import vpx109_migrator as core
+from .helpers import (
+    _build_checklist,
+    _default_options,
+    _describe_paths,
+    _merge_options,
+    _serialize_plan,
+)
+
+class MigratorAppState:
+    """Thread-safe controller holding cabinet paths, scan plans, and background jobs."""
+
+    def __init__(
+        self,
+        config_path: Path | None = None,
+        scan_root: Path | None = None,
+        no_config: bool = False,
+        *,
+        lan_mode: bool = False,
+        access_pin: str | None = None,
+        require_pin_always: bool = False,
+    ) -> None:
+        self.lock = threading.RLock()
+        self.csrf_token = secrets.token_urlsafe(24)
+        self.lan_mode = bool(lan_mode)
+        self.access_pin = (
+            access_pin.strip()
+            if (access_pin and access_pin.strip())
+            else (f"{secrets.randbelow(1_000_000):06d}" if self.lan_mode else "")
+        )
+        self.session_cookie_value = secrets.token_urlsafe(32)
+        self.require_pin_always = bool(require_pin_always)
+        self.lan_urls: list[str] = []
+        self.has_browse = True
+        self.config_path = str(config_path or Path(core.DEFAULT_CONFIG_NAME))
+        self.scan_root = str(scan_root) if scan_root else ""
+        self.paths: dict[str, str] = {k: "" for k, _lbl, _kind in core.PATH_CONFIG_KEYS}
+        self.paths["dest_tables"] = ""
+        self.paths["report"] = ""
+        self._last_suggested_dest: str = ""
+        self.provenance: dict[str, str] = {}
+        self.options: dict[str, Any] = _default_options()
+        self.exclude: set[str] = set()
+        self.rom_overrides: dict[str, str] = {}
+        self.pup_overrides: dict[str, str] = {}
+
+        self.last_plans: list[core.TablePlan] = []
+        self.last_cabinet: core.Cabinet | None = None
+        self.last_popper_db: Path | None = None
+        self.last_popper_status: core.PopperTransitionSnapshot = core.PopperTransitionSnapshot()
+        self.last_verify_state: dict[str, dict[str, str]] = {}
+        self.last_local_activity: dict[str, tuple[int, str]] = {}
+        self.last_retired_batches: list[dict[str, Any]] = []
+        self.last_size_estimate: core.SizeEstimate | None = None
+        self.last_dest: Path | None = None
+        self.last_dmd_global: str | None = None
+        self.last_screenres: str | None = None
+        self.last_dof_check: core.DofCheckResult | None = None
+        self.last_vpx109_ini_check: core.Vpx109IniCheckResult | None = None
+        self.last_dmd_monitor: core.DisplayMonitor | None = None
+        self.last_vpx109_display_ids: dict[tuple[int, int], str] = {}
+        self.last_media_only: bool = False
+        self.last_downgraded: bool = False
+        self.last_skipped_ignore: int = 0
+        self.last_orphans: list[str] = []
+        self.last_report_paths: dict[str, str] = {}
+        self.allowed_open_paths: set[str] = set()
+        self.size_cache: dict[tuple[str, int], int] = {}
+        self.migrated_stems: set[str] = set()
+        self.partial_new_counts: dict[str, int] = {}
+        self.executed_stems: set[str] = set()
+        self.archived_report_paths: set[str] = set()
+
+        self.cancel_event = threading.Event()
+        self._job_counter = 0
+        self.job: dict[str, Any] = {
+            "id": 0,
+            "kind": "idle",
+            "status": "idle",
+            "current": 0,
+            "total": 0,
+            "current_item": "",
+            "message": "Ready. Review cabinet paths and click Scan Cabinet.",
+            "error": "",
+            "result": None,
+        }
+
+        cfg = Path(self.config_path)
+        if not no_config and cfg.is_file():
+            self.load_config(cfg)
+        else:
+            self.discover(scan_root=scan_root)
+
+    def _build_args(
+        self,
+        paths: dict[str, str],
+        options: dict[str, Any],
+        *,
+        media_only: bool = False,
+        execute: bool = False,
+    ) -> argparse.Namespace:
+        parser = core.build_parser()
+        args = parser.parse_args(["--no-config"])
+        for key, _lbl, _kind in core.PATH_CONFIG_KEYS:
+            val = (paths.get(key) or "").strip()
+            setattr(args, key, val or None)
+        dest_val = (paths.get("dest_tables") or "").strip() or core.DEFAULT_DEST_TABLES
+        args.dest_tables = dest_val
+        rep_val = (paths.get("report") or "").strip()
+        args.report = rep_val or None
+        args.scan_root = self.scan_root or None
+
+        mode = str(options.get("mode", "copy")).strip().casefold()
+        args.move = mode == "move"
+        args.hardlink = mode == "hardlink"
+        args.recursive = bool(options.get("recursive", False))
+        args.include_tests = bool(options.get("include_tests", False))
+        args.no_media = not bool(options.get("copy_media", True))
+        args.media_only = bool(media_only)
+        args.update_media = bool(options.get("update_media", False))
+        if args.media_only:
+            args.no_media = False
+        args.skip_menu_media = bool(options.get("skip_menu_media", False))
+        args.empty_vpreg = bool(options.get("empty_vpreg", False))
+        args.no_split_parents = not bool(options.get("split_parents", True))
+        args.parked_b2s = str(options.get("parked_b2s", "auto")).strip() or "auto"
+        fulldmd_mode = core.normalize_fulldmd_mode(
+            str(options.get("fulldmd_mode") or ""),
+            generate_nix=bool(options.get("generate_nix", False)),
+        )
+        args.fulldmd_mode = fulldmd_mode
+        args.generate_nix = fulldmd_mode == "nix"
+        args.migrate_dmd_positions = bool(options.get("migrate_dmd_positions", True))
+        args.force_dmd_ini = bool(options.get("force_dmd_ini", False))
+        args.dmd_origin = str(options.get("dmd_origin", "") or "").strip() or None
+        args.no_html = not bool(options.get("html_report", True))
+        args.execute = bool(execute)
+        args.dry_run = not execute
+
+        args._config_exclude = set(self.exclude)
+        args._config_rom_overrides = dict(self.rom_overrides)
+        args._config_pup_overrides = dict(self.pup_overrides)
+        args._layout = None
+        return args
+
+    def discover(
+        self, scan_root: Path | None = None, explicit_popper_db: Path | None = None
+    ) -> dict[str, Any]:
+        discovered = core.discover_cabinet(
+            scan_root=scan_root, explicit_popper_db=explicit_popper_db
+        )
+        with self.lock:
+            self.scan_root = str(scan_root) if scan_root is not None else ""
+            for key, _lbl, _kind in core.PATH_CONFIG_KEYS:
+                item = discovered.get(key)
+                if item is not None and item.path is not None:
+                    self.paths[key] = str(item.path)
+                    self.provenance[key] = item.source
+                else:
+                    self.paths[key] = ""
+                    self.provenance[key] = "not found"
+            suggested_dest = core.suggest_dest_tables(discovered, scan_root=scan_root)
+            current_dest = (self.paths.get("dest_tables") or "").strip()
+            if current_dest in {"", core.DEFAULT_DEST_TABLES, self._last_suggested_dest}:
+                self.paths["dest_tables"] = suggested_dest
+            self._last_suggested_dest = suggested_dest
+            dest_raw = (self.paths.get("dest_tables") or "").strip()
+            dest_path = Path(dest_raw) if dest_raw else None
+            restored_options = False
+            if dest_path is not None and (
+                dest_path.is_dir() or core.migration_state_path(dest_path).is_file()
+            ):
+                saved_opts = core.load_last_scan_options(dest_path)
+                if saved_opts:
+                    self.options = _merge_options(self.options, saved_opts)
+                    restored_options = True
+            return {
+                "paths": dict(self.paths),
+                "path_meta": _describe_paths(self.paths, self.provenance),
+                "scan_root": self.scan_root,
+                "options": dict(self.options),
+                "restored_options": restored_options,
+                "resume_hint": self._resume_hint(),
+            }
+
+    def load_config(self, cfg_path: Path) -> dict[str, Any]:
+        loaded = core.load_config_ini(cfg_path)
+        with self.lock:
+            self.config_path = str(cfg_path)
+            for key, _lbl, _kind in core.PATH_CONFIG_KEYS:
+                val = loaded.paths.get(key, "")
+                self.paths[key] = val
+                self.provenance[key] = "config file" if val else "not set"
+            if loaded.paths.get("dest_tables"):
+                self.paths["dest_tables"] = loaded.paths["dest_tables"]
+            self.paths["report"] = loaded.paths.get("report", "")
+            self.options = _merge_options(_default_options(), loaded.options)
+            self.exclude = set(loaded.exclude)
+            self.rom_overrides = dict(loaded.rom_overrides)
+            self.pup_overrides = dict(loaded.pup_overrides)
+        return self.get_state_payload(include_tables=False)
+
+    def save_config(
+        self,
+        cfg_path: Path,
+        paths: dict[str, str],
+        options: dict[str, Any],
+    ) -> dict[str, Any]:
+        with self.lock:
+            self.config_path = str(cfg_path)
+            for key, _lbl, _kind in core.PATH_CONFIG_KEYS:
+                val = (paths.get(key) or "").strip()
+                self.paths[key] = val
+                if val:
+                    self.provenance[key] = self.provenance.get(key, "manual")
+            self.paths["dest_tables"] = (paths.get("dest_tables") or "").strip() or core.DEFAULT_DEST_TABLES
+            self.paths["report"] = (paths.get("report") or "").strip()
+            self.options = _merge_options(self.options, options)
+
+            discovered: dict[str, core.DiscoveredPath] = {}
+            for key, _lbl, kind in core.PATH_CONFIG_KEYS:
+                raw = self.paths.get(key, "")
+                p = Path(raw) if raw else None
+                exists = False
+                if p is not None:
+                    try:
+                        exists = p.is_file() if kind == "file" else p.is_dir()
+                    except OSError:
+                        exists = False
+                discovered[key] = core.DiscoveredPath(
+                    p if raw else None,
+                    self.provenance.get(key, "web ui"),
+                    core._summarize_path(key, p) if exists else "",
+                )
+            content = core.render_config_ini(
+                discovered,
+                dest_tables=self.paths["dest_tables"],
+                mode=str(self.options.get("mode", "copy")),
+                recursive=bool(self.options.get("recursive", False)),
+                include_tests=bool(self.options.get("include_tests", False)),
+                copy_media=bool(self.options.get("copy_media", True)),
+                skip_menu_media=bool(self.options.get("skip_menu_media", False)),
+                empty_vpreg=bool(self.options.get("empty_vpreg", False)),
+                split_parents=bool(self.options.get("split_parents", True)),
+                parked_b2s=str(self.options.get("parked_b2s", "auto")),
+                migrate_dmd_positions=bool(self.options.get("migrate_dmd_positions", True)),
+                force_dmd_ini=bool(self.options.get("force_dmd_ini", False)),
+                generate_nix=bool(self.options.get("generate_nix", False)),
+                dmd_origin=str(self.options.get("dmd_origin", "") or ""),
+                html_report=bool(self.options.get("html_report", True)),
+                fulldmd_mode=str(self.options.get("fulldmd_mode", "pup-video")),
+            )
+            if self.paths["report"]:
+                content = content.replace("report =\n", f"report = {self.paths['report']}\n", 1)
+            # Preserve any user-defined [exclude], [rom_overrides], [pup_overrides]
+            if self.exclude:
+                block = "\n".join(f"{name} = true" for name in sorted(self.exclude))
+                content = content.replace(
+                    "# Example Test Table = true",
+                    f"# Example Test Table = true\n{block}",
+                    1,
+                )
+            if self.rom_overrides:
+                block = "\n".join(f"{k} = {v}" for k, v in sorted(self.rom_overrides.items()))
+                content = content.replace(
+                    "# My Modded Table = afm_113b",
+                    f"# My Modded Table = afm_113b\n{block}",
+                    1,
+                )
+            if self.pup_overrides:
+                block = "\n".join(f"{k} = {v}" for k, v in sorted(self.pup_overrides.items()))
+                content = content.replace(
+                    "# My Modded Table = my_pup_folder",
+                    f"# My Modded Table = my_pup_folder\n{block}",
+                    1,
+                )
+
+            cfg_path.parent.mkdir(parents=True, exist_ok=True)
+            core._atomic_write_bytes(cfg_path, content.encode("utf-8"))
+            return {"saved": str(cfg_path.resolve())}
+
+    def _hardlink_issue(self) -> str | None:
+        src_key = "source_popper_media" if self.last_media_only else "source_tables"
+        src_raw = (self.paths.get(src_key) or "").strip()
+        dst_raw = str(self.last_dest) if self.last_dest else (self.paths.get("dest_tables") or "").strip()
+        if not src_raw or not dst_raw:
+            return None if sys.platform == "win32" else core.hardlink_execution_issue(Path("."), Path("."))
+        return core.hardlink_execution_issue(Path(src_raw), Path(dst_raw))
+
+    def _retire_staging_root(self) -> Path | None:
+        if self.last_cabinet is not None:
+            return core.default_retire_staging_root(self.last_cabinet.vpx_root)
+        raw_vpx = (self.paths.get("source_vpx") or "").strip()
+        if raw_vpx:
+            return core.default_retire_staging_root(Path(raw_vpx))
+        return None
+
+    def _resolved_popper_db(self) -> Path | None:
+        if self.last_popper_db is not None and self.last_popper_db.is_file():
+            return self.last_popper_db
+        raw = (self.paths.get("source_popper_db") or "").strip()
+        if raw and Path(raw).is_file():
+            return Path(raw)
+        return None
+
+    def _refresh_transition_meta(self) -> None:
+        dest = self.last_dest or (
+            Path(self.paths["dest_tables"]) if self.paths.get("dest_tables") else None
+        )
+        db = self._resolved_popper_db()
+        self.last_popper_status = core.load_popper_109_status(db, dest)
+        self.last_verify_state = core.load_migration_state(dest)
+        loc: dict[str, tuple[int, str]] = {}
+        for p in self.last_plans:
+            if p.stem in self.migrated_stems or self.partial_new_counts.get(p.stem, 0) > 0:
+                loc[p.stem.casefold()] = core.detect_local_109_activity(p.dest_dir, p.stem)
+        self.last_local_activity = loc
+        self.last_retired_batches = core.list_retired_batches(self._retire_staging_root())
+
+    def _transition_payload(self) -> dict[str, Any]:
+        snap = self.last_popper_status
+        db = self._resolved_popper_db()
+        in_109 = 0
+        verified = 0
+        needs_fix = 0
+        played_109 = 0
+        for p in self.last_plans:
+            base_cf = p.vpx.name.casefold()
+            stem_cf = p.stem.casefold()
+            g109 = snap.games_109.get(base_cf) or snap.games_109.get(stem_cf)
+            if g109 is not None:
+                in_109 += 1
+                if g109.plays > 0:
+                    played_109 += 1
+            st = (self.last_verify_state.get(stem_cf) or {}).get("status", "")
+            if st == "verified":
+                verified += 1
+            elif st == "needs_fix":
+                needs_fix += 1
+        staging = self._retire_staging_root()
+        return {
+            "has_popper_db": bool(db is not None and db.is_file()),
+            "popper_db": str(db) if db else "",
+            "emu109_id": snap.emu109_id,
+            "emu109_name": snap.emu109_name or core.DEFAULT_POPPER_109_EMU_NAME,
+            "in_popper_109_count": in_109,
+            "verified_count": verified,
+            "needs_fix_count": needs_fix,
+            "played_109_count": played_109,
+            "staging_root": str(staging) if staging else "",
+            "retired_batches": list(self.last_retired_batches),
+            "retired_count": sum(len(b.get("tables") or []) for b in self.last_retired_batches),
+        }
+
+    def _serialize_all_tables(self, mode_label: str) -> list[dict[str, Any]]:
+        return [
+            _serialize_plan(
+                p,
+                mode_label,
+                migrated=(p.stem in self.migrated_stems),
+                partial_new=self.partial_new_counts.get(p.stem, 0),
+                popper_status=self.last_popper_status,
+                verify_entry=self.last_verify_state.get(p.stem.casefold()),
+                local_activity=self.last_local_activity.get(p.stem.casefold(), (0, "")),
+            )
+            for p in self.last_plans
+        ]
+
+    def _summary_payload(self) -> dict[str, Any] | None:
+        if not self.last_plans and self.last_size_estimate is None:
+            return None
+        est = self.last_size_estimate or core.compute_size_estimates(self.last_plans)
+        return {
+            "total_tables": len(self.last_plans),
+            "skipped_ignore": self.last_skipped_ignore,
+            "media_only": self.last_media_only,
+            "downgraded": self.last_downgraded,
+            "mode_label": est.mode_label,
+            "total_bytes": est.total_bytes,
+            "total_fmt": core.format_bytes(est.total_bytes),
+            "same_drive_bytes": est.estimated_new_same_drive,
+            "same_drive_fmt": core.format_bytes(est.estimated_new_same_drive),
+            "cross_drive_bytes": est.estimated_new_cross_drive,
+            "cross_drive_fmt": core.format_bytes(est.estimated_new_cross_drive),
+            "dest_tables": str(self.last_dest) if self.last_dest else self.paths["dest_tables"],
+            "orphans": list(self.last_orphans),
+            "report_paths": dict(self.last_report_paths),
+            "hardlink_issue": self._hardlink_issue(),
+            "vpx109_ini_check": core.vpx109_ini_check_to_dict(self.last_vpx109_ini_check),
+            "transition": self._transition_payload(),
+        }
+
+    def _resume_hint(self) -> dict[str, Any] | None:
+        if self.last_plans:
+            return None
+        dest_raw = (self.paths.get("dest_tables") or "").strip()
+        dest = Path(dest_raw) if dest_raw else None
+        db = self._resolved_popper_db()
+        snap = core.load_popper_109_status(db, dest)
+        vstate = core.load_migration_state(dest)
+        last_opts = core.load_last_scan_options(dest)
+        if last_opts:
+            if "fulldmd_mode" in last_opts:
+                last_opts["fulldmd_mode"] = core.normalize_fulldmd_mode(
+                    str(last_opts.get("fulldmd_mode") or ""),
+                    generate_nix=bool(last_opts.get("generate_nix", False)),
+                )
+            elif bool(last_opts.get("generate_nix", False)):
+                last_opts["fulldmd_mode"] = "nix"
+        batches = core.list_retired_batches(self._retire_staging_root())
+        in_109 = len({g.game_id for g in snap.games_109.values()})
+        verified = sum(1 for v in vstate.values() if v.get("status") == "verified")
+        played = len({g.game_id for g in snap.games_109.values() if g.plays > 0})
+        staged = sum(len(b.get("tables") or []) for b in batches)
+        if not (snap.emu109_id is not None or in_109 or verified or staged or last_opts):
+            return None
+        return {
+            "emu109_name": snap.emu109_name or core.DEFAULT_POPPER_109_EMU_NAME,
+            "in_popper_109_count": in_109,
+            "verified_count": verified,
+            "played_109_count": played,
+            "retired_count": staged,
+            "last_options": last_opts,
+        }
+
+    def refresh_transition(self) -> dict[str, Any]:
+        with self.lock:
+            self._refresh_transition_meta()
+            mode_label = (
+                self.last_size_estimate.mode_label
+                if self.last_size_estimate is not None
+                else str(self.options.get("mode", "copy"))
+            )
+            return {
+                "scan_summary": self._summary_payload(),
+                "tables": self._serialize_all_tables(mode_label),
+            }
+
+    def get_state_payload(self, include_tables: bool = True) -> dict[str, Any]:
+        with self.lock:
+            if include_tables and self.last_plans and self.job["status"] != "running":
+                self._refresh_transition_meta()
+            est = self.last_size_estimate
+            mode_label = est.mode_label if est is not None else str(self.options.get("mode", "copy"))
+            payload: dict[str, Any] = {
+                "config_path": self.config_path,
+                "scan_root": self.scan_root,
+                "paths": dict(self.paths),
+                "path_meta": _describe_paths(self.paths, self.provenance),
+                "options": dict(self.options),
+                "has_browse": self.has_browse,
+                "job": dict(self.job),
+                "scan_summary": self._summary_payload(),
+                "resume_hint": self._resume_hint(),
+            }
+            if include_tables:
+                payload["tables"] = self._serialize_all_tables(mode_label)
+                payload["checklist"] = _build_checklist(
+                    self.last_plans,
+                    self.last_dest,
+                    dmd_global=self.last_dmd_global,
+                    screenres=self.last_screenres,
+                    dof_check=self.last_dof_check,
+                    orphans=self.last_orphans,
+                )
+            return payload
+
+    def _archive_once_per_session(self, path: Path) -> Path | None:
+        key = str(path.resolve())
+        if key in self.archived_report_paths:
+            return None
+        self.archived_report_paths.add(key)
+        return core.archive_existing_report(path)
+
+    def start_scan(
+        self,
+        paths: dict[str, str],
+        options: dict[str, Any],
+        *,
+        media_only: bool = False,
+    ) -> dict[str, Any]:
+        with self.lock:
+            if self.job["status"] == "running":
+                raise ValueError("Another scan or migration job is already running.")
+            for key, _lbl, _kind in core.PATH_CONFIG_KEYS:
+                if key in paths:
+                    self.paths[key] = (paths.get(key) or "").strip()
+            if "dest_tables" in paths:
+                self.paths["dest_tables"] = (paths.get("dest_tables") or "").strip() or core.DEFAULT_DEST_TABLES
+            if "report" in paths:
+                self.paths["report"] = (paths.get("report") or "").strip()
+            self.options = _merge_options(self.options, options)
+
+            args = self._build_args(self.paths, self.options, media_only=media_only, execute=False)
+            try:
+                core.refuse_writes_into_sources(args)
+            except SystemExit as exc:
+                raise ValueError(str(exc)) from exc
+
+            self.cancel_event.clear()
+            self.migrated_stems.clear()
+            self.partial_new_counts.clear()
+            self.executed_stems.clear()
+            self.archived_report_paths.clear()
+            self._job_counter += 1
+            job_id = self._job_counter
+            self.job = {
+                "id": job_id,
+                "kind": "scan",
+                "status": "running",
+                "current": 0,
+                "total": 0,
+                "current_item": "Opening cabinet folders...",
+                "message": "Scanning cabinet...",
+                "error": "",
+                "result": None,
+            }
+
+        thread = threading.Thread(
+            target=self._run_scan_worker,
+            args=(job_id, args, media_only),
+            daemon=True,
+        )
+        thread.start()
+        return {"job_id": job_id}
+
+    def _run_scan_worker(self, job_id: int, args: argparse.Namespace, media_only: bool) -> None:
+        try:
+            cabinet = core.Cabinet.open(args)
+            layout = core.layout_for(args)
+            try:
+                popper_games = core.load_popper_games(layout.popper_db, prefer_109=media_only)
+            except sqlite3.Error:
+                popper_games = {}
+
+            plans: list[core.TablePlan] = []
+            skipped_ignore = 0
+
+            if media_only:
+                dest_tables = core.discover_dest_tables(cabinet.dest)
+                with self.lock:
+                    self.job["total"] = len(dest_tables)
+                    self.job["message"] = f"Step 1/2: Scanning {len(dest_tables)} migrated table folder(s) for media..."
+                for idx, (dest_dir, vpx) in enumerate(dest_tables, start=1):
+                    if self.cancel_event.is_set():
+                        with self.lock:
+                            self.job["status"] = "cancelled"
+                            self.job["message"] = "Scan cancelled."
+                        return
+                    with self.lock:
+                        self.job["current"] = idx
+                        self.job["current_item"] = vpx.stem
+                    plans.append(core.plan_media_only(dest_dir, vpx, cabinet, popper_games))
+            else:
+                tables, skipped_ignore = core.discover_tables(
+                    cabinet,
+                    args.include_tests,
+                    layout.skip_stems,
+                    recursive=bool(args.recursive),
+                )
+                with self.lock:
+                    self.job["total"] = len(tables)
+                    self.job["message"] = f"Step 1/2: Scanning {len(tables)} table(s)..."
+
+                def _scan_one_ui(vpx_path: Path) -> core.TablePlan:
+                    try:
+                        return core.analyze_table(vpx_path, cabinet, popper_games)
+                    except Exception as exc:
+                        plan = core.TablePlan(
+                            stem=vpx_path.stem, vpx=vpx_path, dest_dir=cabinet.dest / vpx_path.stem
+                        )
+                        plan.error = str(exc)
+                        plan.warnings.append(f"scan failed: {exc}")
+                        return plan
+
+                if len(tables) > 4:
+                    ordered: list[core.TablePlan | None] = [None] * len(tables)
+                    done_tables = 0
+                    with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+                        fut_map = {
+                            pool.submit(_scan_one_ui, vpx): idx for idx, vpx in enumerate(tables)
+                        }
+                        for fut in concurrent.futures.as_completed(fut_map):
+                            if self.cancel_event.is_set():
+                                for pending in fut_map:
+                                    pending.cancel()
+                                with self.lock:
+                                    self.job["status"] = "cancelled"
+                                    self.job["message"] = "Scan cancelled."
+                                return
+                            idx = fut_map[fut]
+                            plan = fut.result()
+                            ordered[idx] = plan
+                            done_tables += 1
+                            with self.lock:
+                                self.job["current"] = done_tables
+                                self.job["current_item"] = plan.stem
+                    plans.extend(p for p in ordered if p is not None)
+                else:
+                    for idx, vpx in enumerate(tables, start=1):
+                        if self.cancel_event.is_set():
+                            with self.lock:
+                                self.job["status"] = "cancelled"
+                                self.job["message"] = "Scan cancelled."
+                            return
+                        with self.lock:
+                            self.job["current"] = idx
+                            self.job["current_item"] = vpx.stem
+                        plans.append(_scan_one_ui(vpx))
+
+            with self.lock:
+                self.job["current"] = 0
+                self.job["total"] = len(plans)
+                self.job["message"] = f"Step 2/2: Calculating disk sizes for {len(plans)} table(s)..."
+                self.job["current_item"] = "Applying shared-asset policy..."
+
+            downgraded = core.apply_share_policy(
+                plans, bool(args.move), hardlink=bool(args.hardlink)
+            )
+
+            def on_size_progress(idx: int, total: int, stem: str, running_bytes: int) -> None:
+                with self.lock:
+                    self.job["current"] = idx
+                    self.job["total"] = total
+                    self.job["message"] = (
+                        f"Step 2/2: Calculating disk sizes ({core.format_bytes(running_bytes)} so far)..."
+                    )
+                    self.job["current_item"] = stem
+
+            size_est = core.compute_size_estimates(
+                plans,
+                move=bool(args.move) and not downgraded,
+                hardlink=bool(args.hardlink),
+                progress_cb=on_size_progress,
+                cancel_check=self.cancel_event.is_set,
+                shared_size_cache=self.size_cache,
+            )
+            if self.cancel_event.is_set():
+                with self.lock:
+                    self.job["status"] = "cancelled"
+                    self.job["message"] = "Scan cancelled."
+                return
+            orphans = core.find_orphan_sidecar_dirs(plans, cabinet)
+
+            # Detect tables already present in the destination VPX 10.9 Tables folder
+            existing_migrated, partial_new_counts = core.detect_existing_migrations(
+                plans, media_only=media_only
+            )
+            for p in plans:
+                if p.stem in existing_migrated:
+                    p.selected = False
+
+            already_note = (
+                f" ({len(existing_migrated)} already migrated, {len(plans) - len(existing_migrated)} pending)"
+                if existing_migrated
+                else ""
+            )
+
+            with self.lock:
+                self.last_plans = plans
+                self.last_cabinet = cabinet
+                self.last_popper_db = layout.popper_db
+                self.last_size_estimate = size_est
+                self.last_dest = cabinet.dest
+                self.last_dmd_global = cabinet.dmddevice_global
+                self.last_screenres = cabinet.screenres_summary
+                self.last_dof_check = cabinet.dof_check
+                self.last_vpx109_ini_check = cabinet.vpx109_ini_check
+                self.last_dmd_monitor = cabinet.default_dmd_monitor
+                self.last_vpx109_display_ids = dict(cabinet.vpx109_display_ids)
+                self.last_media_only = media_only
+                self.last_downgraded = downgraded
+                self.last_skipped_ignore = skipped_ignore
+                self.last_orphans = orphans
+                self.migrated_stems = existing_migrated
+                self.partial_new_counts = partial_new_counts
+                if not media_only and (
+                    cabinet.dest.is_dir() or core.migration_state_path(cabinet.dest).is_file()
+                ):
+                    try:
+                        core.save_last_scan_options(cabinet.dest, dict(self.options))
+                    except OSError:
+                        pass
+                self._refresh_transition_meta()
+                self.allowed_open_paths.add(str(cabinet.dest.resolve()))
+                self.job["status"] = "done"
+                self.job["current"] = self.job["total"]
+                self.job["current_item"] = ""
+                self.job["message"] = (
+                    f"Scan complete: {len(plans)} table(s){already_note}, "
+                    f"{core.format_bytes(size_est.total_bytes)} total footprint."
+                )
+        except SystemExit as exc:
+            with self.lock:
+                self.job["status"] = "error"
+                self.job["error"] = str(exc)
+                self.job["message"] = f"Scan failed: {exc}"
+        except Exception as exc:
+            traceback.print_exc()
+            with self.lock:
+                self.job["status"] = "error"
+                self.job["error"] = str(exc)
+                self.job["message"] = f"Scan failed: {exc}"
+
+    def export_reports(self, stems: list[str] | None = None, dry_run: bool = True) -> dict[str, str]:
+        with self.lock:
+            if not self.last_plans:
+                raise ValueError("Run a scan first before exporting reports.")
+            args = self._build_args(
+                self.paths, self.options, media_only=self.last_media_only, execute=not dry_run
+            )
+            try:
+                core.refuse_writes_into_sources(args)
+            except SystemExit as exc:
+                raise ValueError(str(exc)) from exc
+            report_csv = core.layout_for(args).report
+            if stems:
+                wanted = {s.casefold() for s in stems}
+                selected = [p for p in self.last_plans if p.stem.casefold() in wanted]
+            elif self.executed_stems:
+                selected = [p for p in self.last_plans if p.stem in self.executed_stems]
+            else:
+                selected = list(self.last_plans)
+            if not selected:
+                raise ValueError("No tables available to export.")
+            is_dry = dry_run and not self.executed_stems
+            est = core.compute_size_estimates(
+                selected,
+                move=bool(args.move) and not self.last_downgraded,
+                hardlink=bool(args.hardlink),
+                reuse_existing=True,
+            )
+            self._archive_once_per_session(report_csv)
+            core.write_report(selected, report_csv, is_dry)
+            out: dict[str, str] = {"csv_path": str(report_csv.resolve())}
+            self.allowed_open_paths.add(str(report_csv.resolve()))
+            if self.options.get("html_report", True):
+                report_html = report_csv.with_suffix(".html")
+                self._archive_once_per_session(report_html)
+                core.write_html_report(
+                    selected,
+                    report_html,
+                    is_dry,
+                    est,
+                    dest_tables=self.last_dest,
+                    dmd_global=self.last_dmd_global,
+                    screenres=self.last_screenres,
+                    dof_check=self.last_dof_check,
+                    vpx109_ini_check=self.last_vpx109_ini_check,
+                    migrated_stems=self.migrated_stems,
+                    partial_new_counts=self.partial_new_counts,
+                    orphans=self.last_orphans,
+                )
+                out["html_path"] = str(report_html.resolve())
+                self.allowed_open_paths.add(str(report_html.resolve()))
+            self.last_report_paths = dict(out)
+            return out
+
+    def check_vpx109_ini(self, ini_path_str: str = "") -> dict[str, Any]:
+        """Inspect VPX 10.9 global ``VPinballX.ini`` (auto-detected or explicit path)."""
+
+        with self.lock:
+            dest_tables = self.last_dest or (
+                Path(self.paths["dest_tables"]) if self.paths.get("dest_tables") else None
+            )
+            explicit = Path(ini_path_str.strip()) if ini_path_str.strip() else None
+            ini_path = core.find_vpx109_ini(explicit, dest_tables)
+            vpx_root = Path(self.paths["source_vpx"]) if self.paths.get("source_vpx") else None
+            is_backup = core._is_backup_source(vpx_root, self.scan_root) if explicit is None else False
+            check = core.inspect_vpx109_ini(
+                ini_path,
+                dest_tables=dest_tables,
+                dof_check=self.last_dof_check,
+                default_dmd_monitor=self.last_dmd_monitor,
+                display_ids_by_origin=self.last_vpx109_display_ids,
+                off_cabinet=is_backup,
+            )
+            self.last_vpx109_ini_check = check
+            return {"vpx109_ini_check": core.vpx109_ini_check_to_dict(check)}
+
+    def apply_vpx109_ini_fixes(
+        self, fix_ids: list[str], ini_path_str: str = ""
+    ) -> dict[str, Any]:
+        """Create a timestamped backup and apply selected fixes to VPX 10.9 ``VPinballX.ini``."""
+
+        wanted = {str(fid).strip() for fid in fix_ids if str(fid).strip()}
+        if not wanted:
+            raise ValueError("No fixes selected.")
+        with self.lock:
+            dest_tables = self.last_dest or (
+                Path(self.paths["dest_tables"]) if self.paths.get("dest_tables") else None
+            )
+            explicit = Path(ini_path_str.strip()) if ini_path_str.strip() else None
+            ini_path = explicit or (
+                self.last_vpx109_ini_check.ini_path
+                if self.last_vpx109_ini_check is not None
+                else None
+            ) or core.find_vpx109_ini(None, dest_tables)
+            if ini_path is None or not ini_path.is_file():
+                raise ValueError("VPinballX.ini not found. Specify its path first.")
+            current_check = core.inspect_vpx109_ini(
+                ini_path,
+                dest_tables=dest_tables,
+                dof_check=self.last_dof_check,
+                default_dmd_monitor=self.last_dmd_monitor,
+                display_ids_by_origin=self.last_vpx109_display_ids,
+            )
+            selected = [fx for fx in current_check.fixes if fx.id in wanted]
+            if not selected:
+                raise ValueError("Selected fix IDs are no longer applicable.")
+            backup_path, keys_updated = core.apply_vpx109_ini_fixes(ini_path, selected)
+            refreshed = core.inspect_vpx109_ini(
+                ini_path,
+                dest_tables=dest_tables,
+                dof_check=self.last_dof_check,
+                default_dmd_monitor=self.last_dmd_monitor,
+                display_ids_by_origin=self.last_vpx109_display_ids,
+            )
+            self.last_vpx109_ini_check = refreshed
+            return {
+                "backup_path": str(backup_path),
+                "backup_name": backup_path.name,
+                "keys_updated": keys_updated,
+                "message": (
+                    f"Updated {keys_updated} setting(s) in {ini_path.name} "
+                    f"(backup saved as {backup_path.name})."
+                ),
+                "vpx109_ini_check": core.vpx109_ini_check_to_dict(refreshed),
+            }
+
+    def set_transfer_mode(self, mode: str) -> dict[str, Any]:
+        """Re-apply copy/hardlink/move policy on already-scanned plans instantaneously (no disk I/O)."""
+
+        cleaned = mode.strip().casefold()
+        if cleaned not in {"copy", "hardlink", "move"}:
+            raise ValueError(f"Unsupported transfer mode: {mode}")
+        with self.lock:
+            if self.job["status"] == "running":
+                raise ValueError("Cannot change transfer mode while a job is running.")
+            self.options["mode"] = cleaned
+            if not self.last_plans:
+                return {"mode": cleaned, "scan_summary": None, "tables": []}
+            # Temporarily ensure all plans are included in global share/size recomputation, then restore selection.
+            prev_selected = {p.stem: p.selected for p in self.last_plans}
+            for p in self.last_plans:
+                p.selected = True
+            downgraded = core.apply_share_policy(
+                self.last_plans,
+                move=(cleaned == "move"),
+                hardlink=(cleaned == "hardlink"),
+            )
+            size_est = core.compute_size_estimates(
+                self.last_plans,
+                move=(cleaned == "move") and not downgraded,
+                hardlink=(cleaned == "hardlink"),
+                reuse_existing=True,
+            )
+            for p in self.last_plans:
+                p.selected = prev_selected.get(p.stem, True)
+            self.last_downgraded = downgraded
+            self.last_size_estimate = size_est
+            return {
+                "mode": cleaned,
+                "downgraded": downgraded,
+                "scan_summary": self._summary_payload(),
+                "tables": self._serialize_all_tables(size_est.mode_label),
+            }
+
+    def set_table_status(self, stem: str, status: str, note: str = "") -> dict[str, Any]:
+        """Persist per-table verification status/note in ``migration_state.json``."""
+
+        cleaned_stem = stem.strip()
+        if not cleaned_stem:
+            raise ValueError("Table name is required.")
+        with self.lock:
+            dest = self.last_dest or (
+                Path(self.paths["dest_tables"]) if self.paths.get("dest_tables") else None
+            )
+            if dest is None:
+                raise ValueError("Destination VPX 10.9 Tables folder is not configured.")
+            entry = core.set_table_verification_state(dest, cleaned_stem, status, note)
+            self.last_verify_state = core.load_migration_state(dest)
+            mode_label = (
+                self.last_size_estimate.mode_label
+                if self.last_size_estimate is not None
+                else str(self.options.get("mode", "copy"))
+            )
+            return {
+                "entry": entry,
+                "scan_summary": self._summary_payload(),
+                "tables": self._serialize_all_tables(mode_label),
+            }
+
+    def popper_add_109(
+        self,
+        *,
+        dry_run: bool = True,
+        emu_name: str = core.DEFAULT_POPPER_109_EMU_NAME,
+        copy_playlists: bool = True,
+        clear_keep_displays: bool = True,
+        stems: list[str] | None = None,
+    ) -> dict[str, Any]:
+        """Preview or execute adding migrated 10.9 tables to PinUP Popper's database."""
+
+        with self.lock:
+            if not self.last_plans or self.last_dest is None:
+                raise ValueError("Run a scan first before importing tables into PinUP Popper.")
+            db = self._resolved_popper_db()
+            if db is None or not db.is_file():
+                raise ValueError("Popper PUPDatabase.db was not found. Configure its path in Step 1.")
+            if stems:
+                wanted = {s.casefold() for s in stems}
+                target_plans = [p for p in self.last_plans if p.stem.casefold() in wanted]
+            else:
+                target_plans = list(self.last_plans)
+            try:
+                res = core.execute_popper_add_109(
+                    db,
+                    target_plans,
+                    self.last_dest,
+                    emu_name=emu_name.strip() or core.DEFAULT_POPPER_109_EMU_NAME,
+                    copy_playlists=bool(copy_playlists),
+                    create_playlist=bool(copy_playlists),
+                    clear_keep_displays=bool(clear_keep_displays),
+                    dry_run=bool(dry_run),
+                    include_planned_unmigrated=False,
+                )
+            except (RuntimeError, FileNotFoundError) as exc:
+                raise ValueError(str(exc)) from exc
+            if not dry_run:
+                self._refresh_transition_meta()
+            mode_label = (
+                self.last_size_estimate.mode_label
+                if self.last_size_estimate is not None
+                else str(self.options.get("mode", "copy"))
+            )
+            to_add = [it for it in res.items if it.status == "add"]
+            already = [it for it in res.items if it.status == "already_in_109"]
+            not_mig = [it for it in res.items if it.status == "not_migrated"]
+            needs_kd_clear = False
+            if dry_run and bool(clear_keep_displays) and res.emu109_id is not None:
+                try:
+                    chk_conn = sqlite3.connect(str(db))
+                    try:
+                        chk_cols = {c.casefold(): c for c in core._db_table_columns(chk_conn, "Emulators")}
+                        if "keepdisplays" in chk_cols:
+                            kd_col = chk_cols["keepdisplays"]
+                            row = chk_conn.execute(
+                                f'SELECT "{kd_col}" FROM Emulators WHERE EMUID = ?',
+                                (res.emu109_id,),
+                            ).fetchone()
+                            if row and str(row[0] or "").strip():
+                                needs_kd_clear = True
+                    finally:
+                        chk_conn.close()
+                except sqlite3.Error:
+                    pass
+            out: dict[str, Any] = {
+                "dry_run": bool(dry_run),
+                "emu_name": res.emu_name,
+                "emu109_id": res.emu109_id,
+                "will_create_emulator": res.will_create_emulator,
+                "will_create_playlist": res.will_create_playlist and bool(copy_playlists),
+                "clear_keep_displays": bool(clear_keep_displays),
+                "needs_keep_displays_clear": needs_kd_clear,
+                "to_add_count": len(to_add),
+                "already_count": len(already),
+                "not_migrated_count": len(not_mig),
+                "playlists_to_copy": sum(it.playlist_count for it in to_add),
+                "added_count": res.added_count,
+                "playlists_copied": res.playlists_copied,
+                "backup_path": str(res.backup_path) if res.backup_path else "",
+                "popper_running": core.is_popper_running(),
+                "sample_add": [it.stem for it in to_add[:25]],
+                "warnings": list(res.warnings),
+            }
+            if not dry_run:
+                out["scan_summary"] = self._summary_payload()
+                out["tables"] = self._serialize_all_tables(mode_label)
+            return out
+
+    def plan_retire(
+        self,
+        *,
+        stems: list[str] | None = None,
+        retire_popper_db: bool = True,
+        merge_stats: bool = True,
+    ) -> dict[str, Any]:
+        """Preview retiring verified tables from 10.8 into the reversible staging folder."""
+
+        with self.lock:
+            if not self.last_plans or self.last_cabinet is None or self.last_dest is None:
+                raise ValueError("Run a full cabinet scan before retiring 10.8 tables.")
+            if self.last_media_only:
+                raise ValueError("Retire from 10.8 requires a full cabinet scan (not Media Only).")
+            self._refresh_transition_meta()
+            if stems:
+                target_stems = [str(s) for s in stems if str(s).strip()]
+            else:
+                target_stems = [
+                    p.stem
+                    for p in self.last_plans
+                    if (self.last_verify_state.get(p.stem.casefold()) or {}).get("status") == "verified"
+                ]
+            db = self._resolved_popper_db()
+            rplan = core.plan_retire_tables(
+                target_stems,
+                self.last_plans,
+                self.last_cabinet,
+                popper_db=db,
+                retire_popper_db=bool(retire_popper_db),
+            )
+            eligible = [it for it in rplan.items if it.eligible]
+            ineligible = [it for it in rplan.items if not it.eligible]
+            total_bytes = sum(it.size_bytes for it in eligible)
+            eligible_payload: list[dict[str, Any]] = []
+            for it in eligible:
+                item_details: list[dict[str, Any]] = []
+                for src, kind in it.retire_paths:
+                    rel_p = core._stage_rel_path(
+                        src, self.last_cabinet.vpx_root, self.last_cabinet.pup_root
+                    )
+                    is_dir = src.is_dir()
+                    sz = core.path_size(src)
+                    item_details.append(
+                        {
+                            "name": src.name,
+                            "rel": rel_p.as_posix() + ("/" if is_dir else ""),
+                            "kind": kind,
+                            "is_dir": is_dir,
+                            "size_bytes": sz,
+                            "size": core.format_bytes(sz),
+                        }
+                    )
+                eligible_payload.append(
+                    {
+                        "stem": it.stem,
+                        "file_count": len(it.retire_paths),
+                        "files": [src.name for src, _k in it.retire_paths],
+                        "items": item_details,
+                        "kept_shared": list(it.kept_shared),
+                        "size_bytes": it.size_bytes,
+                        "size": core.format_bytes(it.size_bytes),
+                        "has_popper_108": it.popper_108_game_id is not None,
+                        "has_popper_109": it.popper_109_game_id is not None,
+                    }
+                )
+            return {
+                "staging_root": str(rplan.staging_root),
+                "retire_popper_db": bool(retire_popper_db),
+                "merge_stats": bool(merge_stats),
+                "popper_running": core.is_popper_running(),
+                "total_bytes": total_bytes,
+                "total_fmt": core.format_bytes(total_bytes),
+                "eligible": eligible_payload,
+                "ineligible": [
+                    {"stem": it.stem, "reason": it.reason}
+                    for it in ineligible
+                ],
+            }
+
+    def execute_retire(
+        self,
+        *,
+        stems: list[str] | None = None,
+        retire_popper_db: bool = True,
+        merge_stats: bool = True,
+    ) -> dict[str, Any]:
+        """Move verified 10.8 files to staging and remove their 10.8 Popper DB entries."""
+
+        with self.lock:
+            if not self.last_plans or self.last_cabinet is None or self.last_dest is None:
+                raise ValueError("Run a full cabinet scan before retiring 10.8 tables.")
+            if self.last_media_only:
+                raise ValueError("Retire from 10.8 requires a full cabinet scan (not Media Only).")
+            if stems:
+                target_stems = [str(s) for s in stems if str(s).strip()]
+            else:
+                target_stems = [
+                    p.stem
+                    for p in self.last_plans
+                    if (self.last_verify_state.get(p.stem.casefold()) or {}).get("status") == "verified"
+                ]
+            if not target_stems:
+                raise ValueError("No verified tables selected to retire.")
+            db = self._resolved_popper_db()
+            try:
+                res = core.execute_retire_tables(
+                    target_stems,
+                    self.last_plans,
+                    self.last_cabinet,
+                    popper_db=db,
+                    retire_popper_db=bool(retire_popper_db),
+                    merge_stats=bool(merge_stats),
+                    dry_run=False,
+                )
+            except (RuntimeError, OSError) as exc:
+                raise ValueError(str(exc)) from exc
+            retired_cf = {it.stem.casefold() for it in res.items if it.eligible}
+            if retired_cf:
+                self.last_plans = [p for p in self.last_plans if p.stem.casefold() not in retired_cf]
+                for stem_rm in [s for s in list(self.migrated_stems) if s.casefold() in retired_cf]:
+                    self.migrated_stems.discard(stem_rm)
+                for stem_rm in [s for s in list(self.partial_new_counts) if s.casefold() in retired_cf]:
+                    self.partial_new_counts.pop(stem_rm, None)
+            self._refresh_transition_meta()
+            mode_label = (
+                self.last_size_estimate.mode_label
+                if self.last_size_estimate is not None
+                else str(self.options.get("mode", "copy"))
+            )
+            return {
+                "retired_count": res.retired_count,
+                "moved_paths_count": res.moved_paths_count,
+                "popper_removed_count": res.popper_removed_count,
+                "stats_merged_count": res.stats_merged_count,
+                "batch_dir": str(res.batch_dir) if res.batch_dir else "",
+                "db_backup_path": str(res.db_backup_path) if res.db_backup_path else "",
+                "scan_summary": self._summary_payload(),
+                "tables": self._serialize_all_tables(mode_label),
+                "checklist": _build_checklist(
+                    self.last_plans,
+                    self.last_dest,
+                    dmd_global=self.last_dmd_global,
+                    screenres=self.last_screenres,
+                    dof_check=self.last_dof_check,
+                    orphans=self.last_orphans,
+                ),
+            }
+
+    def list_retired(self) -> dict[str, Any]:
+        with self.lock:
+            staging = self._retire_staging_root()
+            batches = core.list_retired_batches(staging)
+            self.last_retired_batches = batches
+            return {"staging_root": str(staging) if staging else "", "batches": batches}
+
+    def restore_retired(self, batch: str, stem: str) -> dict[str, Any]:
+        with self.lock:
+            staging = self._retire_staging_root()
+            if staging is None:
+                raise ValueError("Source VPX root is not configured.")
+            batch_name = batch.strip()
+            if not batch_name or "/" in batch_name or "\\" in batch_name or ".." in batch_name:
+                raise ValueError("Invalid batch name.")
+            batch_dir = staging / batch_name
+            if not batch_dir.is_dir():
+                raise ValueError(f"Retirement batch not found: {batch_name}")
+            db = self._resolved_popper_db()
+            dest = self.last_dest or (
+                Path(self.paths["dest_tables"]) if self.paths.get("dest_tables") else None
+            )
+            try:
+                res = core.restore_retired_table(
+                    batch_dir, stem.strip(), popper_db=db, dest_tables=dest
+                )
+            except (RuntimeError, FileNotFoundError, FileExistsError, ValueError) as exc:
+                raise ValueError(str(exc)) from exc
+            self._refresh_transition_meta()
+            return {
+                "restored": res,
+                "scan_summary": self._summary_payload(),
+                "batches": list(self.last_retired_batches),
+            }
+
+    def clear_scan(self) -> dict[str, Any]:
+        """Clear cached scan results so the user can edit cabinet paths & scan options safely."""
+
+        with self.lock:
+            if self.job["status"] == "running":
+                raise ValueError("Cannot unlock options while a job is running.")
+            self.last_plans = []
+            self.last_size_estimate = None
+            self.last_report_paths = {}
+            self.migrated_stems.clear()
+            self.partial_new_counts.clear()
+            self.executed_stems.clear()
+            self.archived_report_paths.clear()
+            self.job = {
+                "id": self._job_counter,
+                "kind": "idle",
+                "status": "idle",
+                "current": 0,
+                "total": 0,
+                "current_item": "",
+                "message": "Ready. Review cabinet paths and scan options, then click Scan Cabinet.",
+                "error": "",
+                "result": None,
+            }
+            return {"ok": True}
+
+    def start_execute(self, stems: list[str]) -> dict[str, Any]:
+        with self.lock:
+            if self.job["status"] == "running":
+                raise ValueError("Another scan or migration job is already running.")
+            if not self.last_plans:
+                raise ValueError("Run a scan before executing a migration.")
+            wanted = {s.casefold() for s in stems if s}
+            if not wanted:
+                raise ValueError("Select at least one table to migrate.")
+            selected_plans = [
+                p for p in self.last_plans
+                if p.stem.casefold() in wanted and p.stem not in self.migrated_stems
+            ]
+            if not selected_plans:
+                raise ValueError(
+                    "All selected tables have already been migrated. Click Edit / Rescan to re-run."
+                )
+            for p in self.last_plans:
+                p.selected = p.stem.casefold() in wanted and p.stem not in self.migrated_stems
+
+            args = self._build_args(
+                self.paths, self.options, media_only=self.last_media_only, execute=True
+            )
+            try:
+                core.refuse_writes_into_sources(args)
+            except SystemExit as exc:
+                raise ValueError(str(exc)) from exc
+            if args.hardlink:
+                hl_issue = self._hardlink_issue()
+                if hl_issue:
+                    raise ValueError(hl_issue)
+
+            self.cancel_event.clear()
+            self._job_counter += 1
+            job_id = self._job_counter
+            self.job = {
+                "id": job_id,
+                "kind": "execute",
+                "status": "running",
+                "current": 0,
+                "total": len(selected_plans),
+                "current_item": "Starting migration...",
+                "message": f"Migrating {len(selected_plans)} selected table(s)...",
+                "error": "",
+                "result": None,
+            }
+
+        thread = threading.Thread(
+            target=self._run_execute_worker,
+            args=(job_id, selected_plans, args),
+            daemon=True,
+        )
+        thread.start()
+        return {"job_id": job_id}
+
+    def _run_execute_worker(
+        self, job_id: int, selected_plans: list[core.TablePlan], args: argparse.Namespace
+    ) -> None:
+        copied = moved = hardlinked = created = removed = skipped = failed = 0
+        try:
+            for idx, plan in enumerate(selected_plans, start=1):
+                if self.cancel_event.is_set():
+                    with self.lock:
+                        self.job["status"] = "cancelled"
+                        self.job["message"] = (
+                            f"Migration cancelled after {idx - 1}/{len(selected_plans)} table(s)."
+                        )
+                    return
+                with self.lock:
+                    self.job["current"] = idx
+                    self.job["current_item"] = plan.stem
+                table_failed = 0
+                for transfer in plan.transfers:
+                    try:
+                        status = core.execute_transfer(transfer, dry_run=False)
+                    except OSError as exc:
+                        status = "error"
+                        failed += 1
+                        table_failed += 1
+                        plan.warnings.append(f"transfer failed for {transfer.dest.name}: {exc}")
+                    transfer.status = status
+                    if status == "copied":
+                        copied += 1
+                    elif status == "moved":
+                        moved += 1
+                    elif status == "hardlinked":
+                        hardlinked += 1
+                    elif status in {"created", "updated"}:
+                        created += 1
+                    elif status == "removed":
+                        removed += 1
+                    elif status.startswith("skipped"):
+                        skipped += 1
+                        plan.warnings.append(f"{transfer.dest.name}: {status}")
+                    elif status == "error":
+                        pass
+                with self.lock:
+                    self.executed_stems.add(plan.stem)
+                    if table_failed == 0:
+                        self.migrated_stems.add(plan.stem)
+                        self.partial_new_counts.pop(plan.stem, None)
+                        plan.selected = False
+
+            # Write cumulative execution CSV + HTML reports (preserving any pre-session report on disk)
+            report_csv = core.layout_for(args).report
+            with self.lock:
+                cumulative_plans = [p for p in self.last_plans if p.stem in self.executed_stems]
+            prev_sel = {p.stem: p.selected for p in cumulative_plans}
+            for p in cumulative_plans:
+                p.selected = True
+            est = core.compute_size_estimates(
+                cumulative_plans,
+                move=bool(args.move) and not self.last_downgraded,
+                hardlink=bool(args.hardlink),
+                reuse_existing=True,
+            )
+            for p in cumulative_plans:
+                p.selected = prev_sel.get(p.stem, False)
+            with self.lock:
+                self._archive_once_per_session(report_csv)
+            core.write_report(cumulative_plans, report_csv, dry_run=False)
+            report_paths: dict[str, str] = {"csv_path": str(report_csv.resolve())}
+            if not args.no_html:
+                report_html = report_csv.with_suffix(".html")
+                with self.lock:
+                    self._archive_once_per_session(report_html)
+                core.write_html_report(
+                    cumulative_plans,
+                    report_html,
+                    dry_run=False,
+                    size_estimate=est,
+                    dest_tables=self.last_dest,
+                    dmd_global=self.last_dmd_global,
+                    screenres=self.last_screenres,
+                    dof_check=self.last_dof_check,
+                    vpx109_ini_check=self.last_vpx109_ini_check,
+                    migrated_stems=self.migrated_stems,
+                    partial_new_counts=self.partial_new_counts,
+                    orphans=self.last_orphans,
+                )
+                report_paths["html_path"] = str(report_html.resolve())
+
+            with self.lock:
+                if not self.last_media_only and self.last_dest is not None:
+                    try:
+                        core.save_last_scan_options(self.last_dest, dict(self.options))
+                    except OSError:
+                        pass
+                self._refresh_transition_meta()
+                for rp in report_paths.values():
+                    self.allowed_open_paths.add(rp)
+                if self.last_dest is not None:
+                    self.allowed_open_paths.add(str(self.last_dest.resolve()))
+                self.last_report_paths = report_paths
+                self.job["status"] = "done"
+                self.job["current"] = len(selected_plans)
+                self.job["current_item"] = ""
+                self.job["result"] = {
+                    "tables": len(selected_plans),
+                    "copied": copied,
+                    "moved": moved,
+                    "hardlinked": hardlinked,
+                    "created": created,
+                    "removed": removed,
+                    "skipped": skipped,
+                    "failed": failed,
+                    "report_paths": report_paths,
+                }
+                removed_part = f", removed {removed}" if removed else ""
+                self.job["message"] = (
+                    f"Migration finished: {len(selected_plans)} table(s) "
+                    f"(copied {copied}, hardlinked {hardlinked}, moved {moved}, "
+                    f"created {created}{removed_part}, skipped {skipped}, failed {failed})."
+                )
+        except Exception as exc:
+            traceback.print_exc()
+            with self.lock:
+                self.job["status"] = "error"
+                self.job["error"] = str(exc)
+                self.job["message"] = f"Migration failed: {exc}"
+
+    def cancel_job(self) -> None:
+        self.cancel_event.set()

@@ -1,0 +1,542 @@
+"""HTTP server, PIN/CSRF authentication, static asset serving, and Web UI CLI entrypoint."""
+
+from __future__ import annotations
+
+import argparse
+import html
+import json
+import secrets
+import threading
+import time
+import traceback
+import webbrowser
+from http import HTTPStatus
+from http.cookies import SimpleCookie
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any
+from urllib.parse import parse_qs, urlparse
+
+import vpx109_migrator as core
+from .helpers import (
+    _describe_paths,
+    _open_local_path,
+    browse_native_path,
+    detect_lan_ips,
+    list_cabinet_fs,
+)
+from .state import MigratorAppState
+
+_STATIC_DIR = Path(__file__).resolve().parent / "static"
+_STATIC_ASSETS: dict[str, tuple[str, str]] = {
+    "/static/app.css": ("app.css", "text/css; charset=utf-8"),
+    "/static/app.js": ("app.js", "application/javascript; charset=utf-8"),
+}
+
+
+def render_pin_login_html(error_msg: str = "") -> str:
+    """Dark-mode 6-digit PIN gate shown to remote LAN browsers before unlocking the UI."""
+
+    err_html = f'<div class="err">{html.escape(error_msg)}</div>' if error_msg else ""
+    tpl = (_STATIC_DIR / "login.html").read_text(encoding="utf-8")
+    return tpl.replace("__ERR_HTML__", err_html)
+
+
+def render_spa_html(
+    csrf_token: str, *, lan_mode: bool = False, lan_urls: list[str] | None = None
+) -> str:
+    """Return the dark-mode single-page web application HTML from static templates."""
+
+    token_json = json.dumps(csrf_token)
+    mode_badge = (
+        '<span class="badge b-shared">LAN Remote Mode</span>'
+        if lan_mode
+        else '<span class="badge b-split">Local Web UI</span>'
+    )
+    lan_hint = ""
+    if lan_mode and lan_urls:
+        escaped_urls = ", ".join(f"<code>{html.escape(u)}</code>" for u in lan_urls)
+        lan_hint = f" &middot; Remote URL: {escaped_urls}"
+    tpl = (_STATIC_DIR / "index.html").read_text(encoding="utf-8")
+    return (
+        tpl.replace("__MODE_BADGE__", mode_badge)
+        .replace("__VERSION__", html.escape(core.__version__))
+        .replace("__LAN_HINT__", lan_hint)
+        .replace("__CSRF_TOKEN_JSON__", token_json)
+    )
+
+
+def make_handler(state: MigratorAppState, shutdown_fn: Any) -> type[BaseHTTPRequestHandler]:
+    class MigratorHandler(BaseHTTPRequestHandler):
+        def log_message(self, format: str, *args: Any) -> None:
+            # Keep terminal output quiet unless debugging
+            return
+
+        def _send_json(self, payload: Any, status: int = HTTPStatus.OK) -> None:
+            raw = json.dumps(payload).encode("utf-8")
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(raw)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(raw)
+
+        def _send_html(
+            self, body: str, status: int = HTTPStatus.OK, extra_headers: list[tuple[str, str]] | None = None
+        ) -> None:
+            raw = body.encode("utf-8")
+            self.send_response(status)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(raw)))
+            self.send_header("Cache-Control", "no-store")
+            for k, v in extra_headers or []:
+                self.send_header(k, v)
+            self.end_headers()
+            self.wfile.write(raw)
+
+        def _send_redirect(self, location: str, extra_headers: list[tuple[str, str]] | None = None) -> None:
+            self.send_response(HTTPStatus.SEE_OTHER)
+            self.send_header("Location", location)
+            self.send_header("Cache-Control", "no-store")
+            for k, v in extra_headers or []:
+                self.send_header(k, v)
+            self.end_headers()
+
+        def _send_bytes(
+            self, raw: bytes, content_type: str, filename: str | None = None
+        ) -> None:
+            self.send_response(HTTPStatus.OK)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Length", str(len(raw)))
+            self.send_header("Cache-Control", "no-store")
+            if filename:
+                self.send_header("Content-Disposition", f'attachment; filename="{filename}"')
+            self.end_headers()
+            self.wfile.write(raw)
+
+        def _is_loopback_client(self) -> bool:
+            ip = (self.client_address[0] if self.client_address else "") or ""
+            return ip in {"127.0.0.1", "::1"} or ip.startswith("::ffff:127.0.0.1")
+
+        def _is_authorized(self) -> bool:
+            if not state.lan_mode or not state.access_pin:
+                return True
+            if self._is_loopback_client() and not state.require_pin_always:
+                return True
+            cookie_hdr = self.headers.get("Cookie", "")
+            if not cookie_hdr:
+                return False
+            jar = SimpleCookie()
+            try:
+                jar.load(cookie_hdr)
+            except Exception:
+                return False
+            morsel = jar.get("vpx109_auth")
+            if morsel is None:
+                return False
+            return secrets.compare_digest(morsel.value, state.session_cookie_value)
+
+        def _auth_cookie_header(self) -> tuple[str, str]:
+            return ("Set-Cookie", f"vpx109_auth={state.session_cookie_value}; HttpOnly; SameSite=Strict; Path=/")
+
+        def _read_json_body(self) -> dict[str, Any]:
+            length = int(self.headers.get("Content-Length") or 0)
+            if length <= 0:
+                return {}
+            if length > 5_000_000:
+                raise ValueError("Request body too large.")
+            raw = self.rfile.read(length)
+            try:
+                data = json.loads(raw.decode("utf-8"))
+            except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+                raise ValueError(f"Invalid JSON payload: {exc}") from exc
+            if not isinstance(data, dict):
+                raise ValueError("Expected JSON object.")
+            return data
+
+        def _check_csrf(self) -> bool:
+            token = self.headers.get("X-CSRF-Token", "")
+            return bool(token) and secrets.compare_digest(token, state.csrf_token)
+
+        def do_GET(self) -> None:
+            parsed = urlparse(self.path)
+            path = parsed.path
+            if path in {"/", "/index.html"}:
+                if not self._is_authorized():
+                    qs = parse_qs(parsed.query)
+                    pin_q = (qs.get("pin", [""])[0] or "").strip()
+                    if pin_q and secrets.compare_digest(pin_q, state.access_pin):
+                        self._send_redirect("/", [self._auth_cookie_header()])
+                        return
+                    self._send_html(render_pin_login_html())
+                    return
+                self._send_html(
+                    render_spa_html(
+                        state.csrf_token,
+                        lan_mode=state.lan_mode,
+                        lan_urls=state.lan_urls if self._is_loopback_client() else None,
+                    )
+                )
+                return
+
+            if not self._is_authorized():
+                self._send_json({"error": "PIN authentication required."}, HTTPStatus.UNAUTHORIZED)
+                return
+            if path in _STATIC_ASSETS:
+                fname, ctype = _STATIC_ASSETS[path]
+                self._send_bytes((_STATIC_DIR / fname).read_bytes(), ctype)
+                return
+
+            if path == "/api/state":
+                self._send_json(state.get_state_payload(include_tables=True))
+                return
+            if path == "/api/job":
+                with state.lock:
+                    job_copy = dict(state.job)
+                if job_copy["status"] == "running":
+                    self._send_json({"job": job_copy})
+                else:
+                    full = state.get_state_payload(include_tables=True)
+                    self._send_json(
+                        {
+                            "job": full["job"],
+                            "scan_summary": full["scan_summary"],
+                            "tables": full["tables"],
+                            "checklist": full["checklist"],
+                        }
+                    )
+                return
+            if path == "/api/retired":
+                self._send_json(state.list_retired())
+                return
+            if path == "/api/report/html":
+                with state.lock:
+                    hp = state.last_report_paths.get("html_path", "")
+                if not hp or not Path(hp).is_file():
+                    self._send_json({"error": "No HTML report exported yet."}, HTTPStatus.NOT_FOUND)
+                    return
+                self._send_bytes(Path(hp).read_bytes(), "text/html; charset=utf-8")
+                return
+            if path == "/api/report/csv":
+                with state.lock:
+                    cp = state.last_report_paths.get("csv_path", "")
+                if not cp or not Path(cp).is_file():
+                    self._send_json({"error": "No CSV report exported yet."}, HTTPStatus.NOT_FOUND)
+                    return
+                self._send_bytes(
+                    Path(cp).read_bytes(), "text/csv; charset=utf-8", filename=Path(cp).name
+                )
+                return
+            self._send_json({"error": "Not found"}, HTTPStatus.NOT_FOUND)
+
+        def do_POST(self) -> None:
+            path = urlparse(self.path).path
+            if path == "/auth":
+                length = int(self.headers.get("Content-Length") or 0)
+                raw = self.rfile.read(min(length, 4096)) if length > 0 else b""
+                ctype = (self.headers.get("Content-Type") or "").casefold()
+                pin_val = ""
+                is_json = "application/json" in ctype
+                if is_json:
+                    try:
+                        pin_val = str(json.loads(raw.decode("utf-8")).get("pin") or "").strip()
+                    except Exception:
+                        pin_val = ""
+                else:
+                    form = parse_qs(raw.decode("utf-8", errors="ignore"))
+                    pin_val = (form.get("pin", [""])[0] or "").strip()
+                if state.access_pin and secrets.compare_digest(pin_val, state.access_pin):
+                    if is_json:
+                        raw_ok = json.dumps({"ok": True}).encode("utf-8")
+                        self.send_response(HTTPStatus.OK)
+                        self.send_header("Content-Type", "application/json; charset=utf-8")
+                        self.send_header("Content-Length", str(len(raw_ok)))
+                        k, v = self._auth_cookie_header()
+                        self.send_header(k, v)
+                        self.end_headers()
+                        self.wfile.write(raw_ok)
+                    else:
+                        self._send_redirect("/", [self._auth_cookie_header()])
+                    return
+                time.sleep(0.35)
+                if is_json:
+                    self._send_json({"error": "Incorrect PIN."}, HTTPStatus.UNAUTHORIZED)
+                else:
+                    self._send_html(render_pin_login_html("Incorrect PIN. Check the cabinet console and try again."), HTTPStatus.UNAUTHORIZED)
+                return
+
+            if not self._is_authorized():
+                self._send_json({"error": "PIN authentication required."}, HTTPStatus.UNAUTHORIZED)
+                return
+            if not self._check_csrf():
+                self._send_json({"error": "Invalid or missing CSRF token."}, HTTPStatus.FORBIDDEN)
+                return
+            try:
+                body = self._read_json_body()
+                if path == "/api/fs-list":
+                    res = list_cabinet_fs(
+                        raw_path=str(body.get("path") or ""),
+                        kind=str(body.get("kind") or "dir"),
+                    )
+                    self._send_json(res)
+                    return
+                if path == "/api/discover":
+                    sr = (body.get("scan_root") or "").strip()
+                    db = (body.get("source_popper_db") or "").strip()
+                    cur_dest = body.get("current_dest")
+                    if isinstance(cur_dest, str):
+                        with state.lock:
+                            state.paths["dest_tables"] = cur_dest.strip()
+                    res = state.discover(
+                        scan_root=Path(sr) if sr else None,
+                        explicit_popper_db=Path(db) if db else None,
+                    )
+                    self._send_json(res)
+                    return
+                if path == "/api/check-paths":
+                    paths = body.get("paths") or {}
+                    with state.lock:
+                        meta = _describe_paths(paths, state.provenance)
+                    self._send_json({"path_meta": meta})
+                    return
+                if path == "/api/browse":
+                    picked = browse_native_path(
+                        kind=str(body.get("kind") or "dir"),
+                        initial=str(body.get("initial") or ""),
+                        title=str(body.get("title") or "Select folder"),
+                    )
+                    self._send_json({"path": picked or ""})
+                    return
+                if path == "/api/load-config":
+                    cfg_raw = (body.get("config_path") or "").strip()
+                    if not cfg_raw:
+                        raise ValueError("Config path is empty.")
+                    cfg = Path(cfg_raw)
+                    if not cfg.is_file():
+                        raise ValueError(f"Config file not found: {cfg}")
+                    self._send_json(state.load_config(cfg))
+                    return
+                if path == "/api/save-config":
+                    cfg_raw = (body.get("config_path") or core.DEFAULT_CONFIG_NAME).strip()
+                    res = state.save_config(
+                        Path(cfg_raw),
+                        body.get("paths") or {},
+                        body.get("options") or {},
+                    )
+                    self._send_json(res)
+                    return
+                if path == "/api/scan":
+                    res = state.start_scan(
+                        body.get("paths") or {},
+                        body.get("options") or {},
+                        media_only=bool(body.get("media_only", False)),
+                    )
+                    self._send_json(res)
+                    return
+                if path == "/api/set-mode":
+                    res = state.set_transfer_mode(str(body.get("mode") or "copy"))
+                    self._send_json(res)
+                    return
+                if path == "/api/reset-scan":
+                    res = state.clear_scan()
+                    self._send_json(res)
+                    return
+                if path == "/api/cancel":
+                    state.cancel_job()
+                    self._send_json({"ok": True})
+                    return
+                if path == "/api/check-vpx109-ini":
+                    res = state.check_vpx109_ini(str(body.get("ini_path") or ""))
+                    self._send_json(res)
+                    return
+                if path == "/api/fix-vpx109-ini":
+                    fix_ids = body.get("fix_ids") or []
+                    if not isinstance(fix_ids, list):
+                        raise ValueError("fix_ids must be a list.")
+                    res = state.apply_vpx109_ini_fixes(
+                        [str(x) for x in fix_ids],
+                        ini_path_str=str(body.get("ini_path") or ""),
+                    )
+                    self._send_json(res)
+                    return
+                if path == "/api/table-status":
+                    res = state.set_table_status(
+                        str(body.get("stem") or ""),
+                        str(body.get("status") or ""),
+                        note=str(body.get("note") or ""),
+                    )
+                    self._send_json(res)
+                    return
+                if path == "/api/refresh-transition":
+                    self._send_json(state.refresh_transition())
+                    return
+                if path == "/api/popper-add-109":
+                    stems_arg = body.get("stems")
+                    res = state.popper_add_109(
+                        dry_run=bool(body.get("dry_run", True)),
+                        emu_name=str(body.get("emu_name") or core.DEFAULT_POPPER_109_EMU_NAME),
+                        copy_playlists=bool(body.get("copy_playlists", True)),
+                        clear_keep_displays=bool(body.get("clear_keep_displays", True)),
+                        stems=[str(s) for s in stems_arg] if isinstance(stems_arg, list) else None,
+                    )
+                    self._send_json(res)
+                    return
+                if path == "/api/retire-plan":
+                    stems_arg = body.get("stems")
+                    res = state.plan_retire(
+                        stems=[str(s) for s in stems_arg] if isinstance(stems_arg, list) else None,
+                        retire_popper_db=bool(body.get("retire_popper_db", True)),
+                        merge_stats=bool(body.get("merge_stats", True)),
+                    )
+                    self._send_json(res)
+                    return
+                if path == "/api/retire-execute":
+                    stems_arg = body.get("stems")
+                    res = state.execute_retire(
+                        stems=[str(s) for s in stems_arg] if isinstance(stems_arg, list) else None,
+                        retire_popper_db=bool(body.get("retire_popper_db", True)),
+                        merge_stats=bool(body.get("merge_stats", True)),
+                    )
+                    self._send_json(res)
+                    return
+                if path == "/api/retire-restore":
+                    res = state.restore_retired(
+                        str(body.get("batch") or ""),
+                        str(body.get("stem") or ""),
+                    )
+                    self._send_json(res)
+                    return
+                if path == "/api/export":
+                    stems = body.get("stems")
+                    res = state.export_reports(stems=stems if isinstance(stems, list) else None)
+                    self._send_json(res)
+                    return
+                if path == "/api/execute":
+                    stems = body.get("stems") or []
+                    if not isinstance(stems, list):
+                        raise ValueError("stems must be a list.")
+                    res = state.start_execute([str(s) for s in stems])
+                    self._send_json(res)
+                    return
+                if path == "/api/open-file":
+                    target_raw = (body.get("path") or "").strip()
+                    if not target_raw:
+                        raise ValueError("No path specified.")
+                    resolved = str(Path(target_raw).resolve())
+                    with state.lock:
+                        allowed = resolved in state.allowed_open_paths
+                    if not allowed:
+                        raise ValueError("Refusing to open a path not generated by this session.")
+                    ok = _open_local_path(Path(resolved))
+                    self._send_json({"opened": ok})
+                    return
+                if path == "/api/shutdown":
+                    self._send_json({"ok": True})
+                    threading.Thread(target=shutdown_fn, daemon=True).start()
+                    return
+                self._send_json({"error": "Not found"}, HTTPStatus.NOT_FOUND)
+            except ValueError as exc:
+                self._send_json({"error": str(exc)}, HTTPStatus.BAD_REQUEST)
+            except Exception as exc:
+                traceback.print_exc()
+                self._send_json({"error": str(exc)}, HTTPStatus.INTERNAL_SERVER_ERROR)
+
+    return MigratorHandler
+
+
+def serve_web_ui(
+    *,
+    config_path: Path | None = None,
+    scan_root: Path | None = None,
+    no_config: bool = False,
+    port: int = 0,
+    host: str | None = None,
+    lan: bool = False,
+    pin: str | None = None,
+    open_browser: bool = True,
+) -> int:
+    """Start the local (or LAN remote) Web UI HTTP server and block until stopped."""
+
+    bind_host = host or ("0.0.0.0" if lan else "127.0.0.1")
+    lan_mode = bool(lan or bind_host not in {"127.0.0.1", "localhost", "::1"})
+    state = MigratorAppState(
+        config_path=config_path,
+        scan_root=scan_root,
+        no_config=no_config,
+        lan_mode=lan_mode,
+        access_pin=pin,
+    )
+    server_holder: list[ThreadingHTTPServer] = []
+
+    def stop_server() -> None:
+        if server_holder:
+            server_holder[0].shutdown()
+
+    handler_cls = make_handler(state, stop_server)
+    bind_port = port
+    if lan_mode and bind_port == 0:
+        # Prefer a memorable port (8090) in LAN mode; fall back to an ephemeral port if busy.
+        try:
+            httpd = ThreadingHTTPServer((bind_host, 8090), handler_cls)
+        except OSError:
+            httpd = ThreadingHTTPServer((bind_host, 0), handler_cls)
+    else:
+        httpd = ThreadingHTTPServer((bind_host, bind_port), handler_cls)
+
+    server_holder.append(httpd)
+    actual_port = httpd.server_address[1]
+    local_url = f"http://127.0.0.1:{actual_port}/"
+
+    if lan_mode:
+        ips = detect_lan_ips()
+        state.lan_urls = [f"http://{ip}:{actual_port}/" for ip in ips]
+        print("VPX 10.9 Migrator Web UI (LAN Remote Mode)")
+        print(f"  Local:  {local_url}")
+        if state.lan_urls:
+            for u in state.lan_urls:
+                print(f"  LAN:    {u}")
+        else:
+            print(f"  LAN:    http://<this-pc-ip>:{actual_port}/")
+        print(f"  PIN:    {state.access_pin}   (required on remote devices; localhost needs no PIN)")
+        print("  Note:   If Windows Firewall prompts, allow access on Private networks.")
+    else:
+        print(f"VPX 10.9 Migrator Web UI running at {local_url}")
+    print("Press Ctrl+C (or click 'Stop Server' in the browser) to exit.")
+    if open_browser:
+        threading.Timer(0.25, lambda: webbrowser.open(local_url)).start()
+    try:
+        httpd.serve_forever()
+    except KeyboardInterrupt:
+        print("\nStopping Web UI server...")
+    finally:
+        httpd.server_close()
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Local / LAN Web UI for VPX 10.8 -> 10.9 Migrator.")
+    parser.add_argument("--version", action="version", version=f"vpx109-migrator {core.__version__}")
+    parser.add_argument("--config", default=None, help=f"INI config file (default: ./{core.DEFAULT_CONFIG_NAME})")
+    parser.add_argument("--no-config", action="store_true", help="Ignore ./migrate_vpx109.ini")
+    parser.add_argument("--scan-root", default=None, help="Optional backup drive/folder root to auto-discover")
+    parser.add_argument("--port", type=int, default=0, help="Server port (default: auto-pick, or 8090 in --lan mode)")
+    parser.add_argument("--lan", action="store_true", help="Allow remote control over your local network (protected by a 6-digit PIN)")
+    parser.add_argument("--host", default=None, help="Bind address (default: 127.0.0.1, or 0.0.0.0 with --lan)")
+    parser.add_argument("--pin", default=None, help="Custom session PIN for --lan mode (default: random 6-digit PIN)")
+    parser.add_argument("--no-browser", action="store_true", help="Do not auto-open the web browser")
+    parser.add_argument("--self-test", action="store_true", help="Run Web UI API self-test and exit")
+    args = parser.parse_args(argv)
+    if args.self_test:
+        from ..tests.test_ui import run_ui_self_test
+
+        return run_ui_self_test()
+    return serve_web_ui(
+        config_path=Path(args.config) if args.config else None,
+        scan_root=Path(args.scan_root) if args.scan_root else None,
+        no_config=bool(args.no_config),
+        port=int(args.port),
+        host=args.host,
+        lan=bool(args.lan),
+        pin=args.pin,
+        open_browser=not bool(args.no_browser),
+    )
