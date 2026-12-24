@@ -2,9 +2,20 @@
 
 # VPX 10.9 Cabinet Migrator
 
-Safely migrate a legacy **Visual Pinball X (≤ 10.8) + PinUP Popper** cabinet into **VPX 10.9's self-contained per-table folder layout** — non-destructively, with a browser UI and zero dependencies.
+Safely migrate a legacy **Visual Pinball X (≤ 10.8) + PinUP Popper** cabinet into **VPX 10.9's self-contained per-table folder layout** — and manage your VPX 10.9 tables directly *(Manage mode coming in `v1.1.0`)* — non-destructively, with a browser UI and zero dependencies.
 
-[Quick Start](#-quick-start) · [New in v1.0.8](#-new-in-v108) · [Video Demo](#-video-demo) · [Features](#-features) · [CLI Options](#-cli-reference) · [Post-Migration](#-after-migrating) · [Architecture &amp; Discoveries](docs/vpx109-architecture-and-discoveries.md)
+[Two Modes](#-two-modes) · [Quick Start](#-quick-start) · [New in v1.0.8](#-new-in-v108) · [Video Demo](#-video-demo) · [Features](#-features) · [CLI Options](#-cli-reference) · [Post-Migration](#-after-migrating) · [Architecture &amp; Discoveries](docs/vpx109-architecture-and-discoveries.md)
+
+---
+
+## 🧭 Two Modes
+
+The tool is built around two focused workflows (accessible as top tabs in the Web UI, or via CLI):
+
+| Mode | Status | When to Use It | What It Does |
+| --- | --- | --- | --- |
+| **Migrate (`10.8 → 10.9`)** | **Available now (`v1.0.8`)** | Moving tables from a legacy VPX ≤ 10.8 cabinet into VPX 10.9 | Scans your 10.8 install, builds per-table 10.9 folders (ROMs, aliases, `VPReg.stg`, colorizations, PuP-Packs, B2S, FullDMD/ScoreView, media &amp; `.info`), runs `VPinballX.ini` &amp; DOF health checks, and handles **Popper 10.9 &amp; Staged Retirement** from 10.8. |
+| **Manage 10.9** | **🚧 Coming Soon** *([`v1.1.0` pre-release](https://github.com/sharkusk/vpx109-migrator/releases))* | Ongoing upkeep after retiring 10.8, or adding brand-new tables straight into `10.9\Tables\` | Scans `10.9\Tables\` directly with **zero 10.8 dependency** — switch FullDMD modes per table (**Animated Video** / **Static PNG `.nix`** / **Off**), apply/re-apply/remove 3-screen B2S `<DMD>` overlays, patch PuP-Packs, sync Popper media/`.info`, register new 10.9 tables in Popper, and run the **`VPinballX.ini` Health Check** using the exact same core display engine as Migrate. |
 
 ---
 
@@ -17,7 +28,9 @@ Safely migrate a legacy **Visual Pinball X (≤ 10.8) + PinUP Popper** cabinet i
    - **`vpx109-migrator-*-win64-portable.zip`** (~11 MB — slim; auto-uses `PinUPSystem\Recordings\ffmpeg.exe` if present).
    - **`vpx109-migrator-*-win64-portable-ffmpeg.zip`** (bundles LGPL `tools\ffmpeg.exe` for `.mp4` → `.png` Nixie frame extraction on PCs without Popper's `ffmpeg.exe`).
 2. Extract anywhere and double-click **`run_migrator_ui.bat`**.
-3. Click **Auto-Discover** → **Scan Cabinet** → review the plan → **Migrate Selected Tables**.
+3. Pick your mode:
+   - **Migrate (`10.8 → 10.9`):** Click **Auto-Discover** → **Scan Cabinet** → review the plan → **Migrate Selected Tables**.
+   - **Manage 10.9 *(🚧 Coming Soon — `v1.1.0` pre-release)*:** Switch to the **Manage 10.9** tab → **Scan 10.9 Tables** to manage FullDMD modes, 3-screen B2S overlays, PuP-Pack patches, media/`.info`, Popper registration, and `VPinballX.ini` directly on your 10.9 folder.
 
 ### macOS / Linux / Existing Python 3.9+
 ```bash
@@ -46,7 +59,7 @@ python3 migrate_vpx109.py
 
 ### 🚧 Coming Soon *(testing in [`v1.1.0` pre-release](https://github.com/sharkusk/vpx109-migrator/releases))*
 
-- **Dedicated `Manage 10.9` Tab & Direct `--switch-fulldmd` CLI:** Scan `10.9\Tables\` directly with zero dependency on 10.8 — switch FullDMD modes (**Animated Video** ↔ **Static PNG `.nix`** ↔ **Off**) even after 10.8 tables are retired, process brand-new tables added directly to 10.9 (3-screen B2S `<DMD>` overlays, PuP-Pack ScoreView patching, FullDMD setup), re-apply/remove B2S overlays after downloading updated `.directb2s` files, sync Popper media/`.info`, and register new 10.9 tables in Popper.
+- **Two-Mode Web UI — Dedicated `Manage 10.9` Tab & Direct `--switch-fulldmd` CLI:** Alongside **Migrate (`10.8 → 10.9`)**, a dedicated **Manage 10.9** tab scans `10.9\Tables\` directly with zero dependency on 10.8 — switch FullDMD modes per table via inline dropdowns (**Animated Video** ↔ **Static PNG `.nix`** ↔ **Off**) or mixed batch changes even after 10.8 tables are retired, process brand-new tables added directly to 10.9 (3-screen B2S `<DMD>` overlays, PuP-Pack ScoreView patching, FullDMD setup), re-apply/remove B2S overlays after downloading updated `.directb2s` files, sync Popper media/`.info`, register new 10.9 tables in Popper, and run the built-in **`VPinballX.ini` Health Check** — powered by the exact same core ScoreView/B2S/PuP engine as Migrate so behavior never drifts.
 - **Interactive Web UI Info Buttons (`i`):** Clickable inline detail modals across Step 2, Step 3, and `Manage 10.9` explaining per-table `.ini` files, FullDMD modes, transfer modes, and Popper workflows without cluttering the interface.
 
 ---
@@ -74,6 +87,7 @@ Expanding any table shows every planned or completed transfer (`COPY`, `LINK`, `
 
 At a glance, the migrator handles every piece of a legacy cabinet — click any section below for details:
 
+- **Two Modes: Migrate (`10.8 → 10.9`) &amp; Manage 10.9 *(🚧 Coming Soon in `v1.1.0`)*** — migrate legacy cabinets and manage 10.9 tables directly
 - **Web UI, Remote LAN & Terminal Wizard** — zero third-party dependencies (Python 3.9+ stdlib only)
 - **Complete ROM, Alias, Colorization, PuP-Pack, DMD & `VPReg.stg` Migration**
 - **DMD Overrides (`DmdDevice.ini`), 3-Screen B2S & Nixie `.nix` FullDMD Layouts**
@@ -147,6 +161,17 @@ Transition a large cabinet at your own pace in stages across sessions:
 3. **Play &amp; Verify over multiple sessions:** The Web UI shows `Popper 10.9` and `Played 10.9 (N×)` badges and lets you mark migrated tables **✓ Verified** or **⚠ Needs Fix** with short notes (saved to `migration_state.json`, editable even over `--lan` while Popper is running).
 4. **Retire Verified from 10.8** (Web UI button or `--retire-from-108 --execute`): verifies 10.9 files and Popper entries exist, recomputes shared assets against *remaining* 10.8 tables (never moving shared ROMs/PuP-Packs still needed in 10.8, and **never** deleting `POPMedia` or `VPReg.stg`), moves unique 10.8 files into `<VPX 10.8>/_retired_to_109/<timestamp>/`, merges 10.8 play stats into 10.9, and deletes the 10.8 Popper rows with a full JSON manifest.
 5. **1-Click Restore:** Any retired table can be restored back to 10.8 (both files and Popper DB rows, rolling back merged stats) from the Web UI or via `--restore-retired "<Table>" --execute`.
+
+</details>
+
+<details>
+<summary><strong>7. Manage 10.9 Mode <em>(🚧 Coming Soon — <code>v1.1.0</code> pre-release)</em></strong></summary>
+
+Once tables are in VPX 10.9 — whether migrated earlier (even after retiring 10.8) or downloaded brand new directly into `10.9\Tables\` — the **Manage 10.9** tab operates directly on your 10.9 folder with zero 10.8 dependency, sharing the exact same ScoreView/B2S/PuP rules as Migrate:
+
+- **Per-Table &amp; Batch FullDMD Switching:** Inline dropdowns let you set each table individually to **Animated Video** (`pup-video`), **Static PNG (`.nix`)**, or **Off**, apply a single table immediately, or queue mixed changes across multiple tables in one batch (using your Popper media / migrated `medias/` sources).
+- **New 10.9 Tables &amp; B2S / PuP Maintenance:** Automatically detects 3-screen `.directb2s` tables and real PuP-Packs on newly added 10.9 tables, lets you apply/re-apply/remove `<DMD Target="ScoreView">` overlays (e.g., after downloading an updated `.directb2s`), and patches PuP-Packs for ScoreView/virtual Topper compatibility.
+- **Media, Popper &amp; `VPinballX.ini` Health Check:** Refresh Popper media &amp; `.info`, register new 10.9 tables into your `"Visual Pinball X 10.9"` Popper emulator, and inspect/fix `%APPDATA%\VPinballX\10.9\VPinballX.ini` directly from the Manage tab.
 
 </details>
 
