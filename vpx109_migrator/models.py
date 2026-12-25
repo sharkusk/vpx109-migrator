@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import os
 import re
 import sys
@@ -571,15 +572,152 @@ class ConfigOverrides:
     pup_overrides: dict[str, str] = field(default_factory=dict)
 
 
+def _temp_sibling_path(dest: Path, suffix: str = "") -> Path:
+    """Short deterministic sibling temp filename (``._vpx_<8hex><suffix>``) to avoid inflating path length."""
+
+    digest = hashlib.sha1(dest.name.encode("utf-8", errors="replace")).hexdigest()[:8]
+    return dest.with_name(f"._vpx_{digest}{suffix}")
+
+
+WINDOWS_MAX_PATH = 260
+WINDOWS_MAX_DIR_PATH = 248
+
+
 def _atomic_write_bytes(dest: Path, data: bytes) -> None:
     dest.parent.mkdir(parents=True, exist_ok=True)
-    tmp = dest.with_name(f".{dest.name}.migrate_tmp")
+    tmp = _temp_sibling_path(dest)
     try:
         tmp.write_bytes(data)
         os.replace(tmp, dest)
     except BaseException:
         tmp.unlink(missing_ok=True)
         raise
+
+
+def _display_rel_path(dest_path: Path, base_dir: Path) -> str:
+    try:
+        return str(dest_path.relative_to(base_dir))
+    except ValueError:
+        return str(dest_path)
+
+
+def check_plan_path_lengths(
+    plan: TablePlan,
+    *,
+    max_path: int = WINDOWS_MAX_PATH,
+    max_dir_path: int = WINDOWS_MAX_DIR_PATH,
+    dir_walk_cache: dict[str, list[str]] | None = None,
+    dir_walk_lock: threading.Lock | None = None,
+) -> tuple[int, int, str]:
+    """Check every planned destination file (including temp sibling names) against Windows path limits.
+
+    Returns ``(offending_file_count, longest_length, longest_relative_path)``.
+    """
+
+    offending = 0
+    max_len = 0
+    longest_rel = ""
+
+    def _inspect_file(dest_path: Path, *, tmp_suffix: str = "") -> None:
+        nonlocal offending, max_len, longest_rel
+        dest_len = len(str(dest_path))
+        tmp_len = len(str(_temp_sibling_path(dest_path, tmp_suffix)))
+        parent_len = len(str(dest_path.parent))
+        eff_len = max(dest_len, tmp_len)
+        if eff_len >= max_path or parent_len >= max_dir_path:
+            offending += 1
+            reported_len = max(eff_len, parent_len)
+            if reported_len > max_len:
+                max_len = reported_len
+                longest_rel = _display_rel_path(dest_path, plan.dest_dir)
+
+    for tr in plan.transfers:
+        if tr.action == "REMOVE":
+            continue
+        if tr.source is not None and tr.source.is_dir():
+            skey = source_key(tr.source)
+            rel_files: list[str] | None = None
+            if dir_walk_cache is not None:
+                if dir_walk_lock is not None:
+                    with dir_walk_lock:
+                        rel_files = dir_walk_cache.get(skey)
+                else:
+                    rel_files = dir_walk_cache.get(skey)
+            if rel_files is None:
+                collected: list[str] = []
+                try:
+                    for root_str, _dirs, files in os.walk(tr.source):
+                        rel_root = os.path.relpath(root_str, tr.source)
+                        for fn in files:
+                            collected.append(fn if rel_root == "." else os.path.join(rel_root, fn))
+                except OSError:
+                    collected = []
+                rel_files = collected
+                if dir_walk_cache is not None:
+                    if dir_walk_lock is not None:
+                        with dir_walk_lock:
+                            dir_walk_cache[skey] = rel_files
+                    else:
+                        dir_walk_cache[skey] = rel_files
+            if not rel_files:
+                # Still check empty directory path itself
+                if len(str(tr.dest)) >= max_dir_path:
+                    offending += 1
+                    dlen = len(str(tr.dest))
+                    if dlen > max_len:
+                        max_len = dlen
+                        longest_rel = _display_rel_path(tr.dest, plan.dest_dir)
+            else:
+                for rel in rel_files:
+                    _inspect_file(tr.dest / rel)
+        else:
+            tmp_suf = ".png" if (tr.action == "EXTRACT" and tr.kind != "pac_convert") else ""
+            _inspect_file(tr.dest, tmp_suffix=tmp_suf)
+            if tr.kind == "pac_convert":
+                _inspect_file(tr.dest.with_suffix(".pal"))
+
+    return offending, max_len, longest_rel
+
+
+def check_tree_path_lengths(
+    table_dir: Path,
+    *,
+    max_path: int = WINDOWS_MAX_PATH,
+    max_dir_path: int = WINDOWS_MAX_DIR_PATH,
+) -> tuple[int, int, str]:
+    """Scan an existing 10.9 table folder for files at or over Windows' 260-char path limit."""
+
+    offending = 0
+    max_len = 0
+    longest_rel = ""
+    if not table_dir.is_dir():
+        return 0, 0, ""
+    try:
+        for root_str, _dirs, files in os.walk(table_dir):
+            root_p = Path(root_str)
+            parent_len = len(root_str)
+            for fn in files:
+                fp = root_p / fn
+                eff_len = max(len(str(fp)), len(str(_temp_sibling_path(fp))))
+                if eff_len >= max_path or parent_len >= max_dir_path:
+                    offending += 1
+                    reported_len = max(eff_len, parent_len)
+                    if reported_len > max_len:
+                        max_len = reported_len
+                        longest_rel = _display_rel_path(fp, table_dir)
+    except OSError:
+        return offending, max_len, longest_rel
+    return offending, max_len, longest_rel
+
+
+def format_path_length_warning(count: int, max_len: int, longest_rel: str) -> str:
+    """Format a consistent Action Needed warning for Windows MAX_PATH violations."""
+
+    return (
+        f"destination path exceeds Windows {WINDOWS_MAX_PATH}-char limit "
+        f"({count} file(s), max {max_len} chars: {longest_rel}); "
+        "use a shorter Destination Tables root (e.g. C:\\VP109\\Tables) or shorten the table name"
+    )
 
 
 def path_size(path: Path, cancel_check: Any = None) -> int:
@@ -650,6 +788,7 @@ ACTION_WARNING_MARKERS = (
     "scan failed",
     "transfer failed",
     "created empty",
+    "exceeds Windows 260-char limit",
 )
 
 

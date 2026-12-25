@@ -50,6 +50,8 @@ from .models import (
     NIX_VIDEO_EXT,
     TablePlan,
     Transfer,
+    check_tree_path_lengths,
+    format_path_length_warning,
     is_directb2s_file,
     read_text,
 )
@@ -100,6 +102,8 @@ class Table109Status:
     has_info: bool = False
     has_pac_only: bool = False
     pac_files: list[Path] = field(default_factory=list)
+    long_path_count: int = 0
+    max_path_len: int = 0
     media_count: int = 0
     bg_media: Path | None = None
     bg_media_kind: str = ""  # "video" | "image" | ""
@@ -516,6 +520,13 @@ def scan_109_tables(
             needs_attention = True
             attention_reason = "Encrypted .pac colorization needs conversion to .pal/.vni"
 
+        lp_cnt, lp_max, lp_rel = check_tree_path_lengths(table_dir)
+        if lp_cnt > 0:
+            notes.append(format_path_length_warning(lp_cnt, lp_max, lp_rel))
+            if not needs_attention:
+                needs_attention = True
+                attention_reason = f"{lp_cnt} file(s) exceed Windows 260-char path limit (max {lp_max} chars)"
+
         in_popper_109: bool | None = None
         if ctx.popper_109_stems is not None:
             in_popper_109 = stem.casefold() in ctx.popper_109_stems
@@ -538,6 +549,8 @@ def scan_109_tables(
                 has_info=has_info,
                 has_pac_only=has_pac_only,
                 pac_files=pac_files,
+                long_path_count=lp_cnt,
+                max_path_len=lp_max,
                 media_count=media_count,
                 bg_media=bg_media,
                 bg_media_kind=bg_kind,

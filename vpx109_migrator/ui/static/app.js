@@ -759,6 +759,7 @@
     const missRomCnt = countTag('missing-rom');
     const missB2sCnt = countTag('missing-b2s');
     const pacCnt = countTag('pac');
+    const longPathCnt = countTag('long-path');
     const spaCnt = countTag('vpinspa');
     const dynCnt = countTag('dyn-music');
     const splitCnt = countTag('split-vpreg');
@@ -801,6 +802,7 @@
       ['missing-b2s', `Missing Backglass (${missB2sCnt})`],
       ['pac', `.pac (${pacCnt})`],
     );
+    if (longPathCnt > 0) pills.push(['long-path', `Long Path 260+ (${longPathCnt})`]);
     if (spaCnt > 0) pills.push(['vpinspa', `VPinSPA (${spaCnt})`]);
     pills.push(
       ['dyn-music', `Dynamic Music (${dynCnt})`],
@@ -2064,9 +2066,12 @@
       const pacTag = t.has_pac_only
         ? ` <span class="badge b-warn">.pac</span> <button type="button" class="btn-sm m109-row-pac" data-stem="${esc(t.stem)}" title="Convert encrypted .pac to .pal/.vni">Convert .pac</button>`
         : '';
+      const lpTag = (t.long_path_count || 0) > 0
+        ? ` <span class="badge b-warn" title="${esc(t.long_path_count)} file(s) exceed Windows 260-char path limit (max ${esc(t.max_path_len)} chars)">260+ path</span>`
+        : '';
       return `<tr class="${isDirty ? 'm109-dirty' : ''}">
         <td class="chk-col"><input type="checkbox" class="m109-row-chk" data-stem="${esc(t.stem)}" ${checked}></td>
-        <td><strong>${esc(t.stem)}</strong>${pacTag}${attn}</td>
+        <td><strong>${esc(t.stem)}</strong>${pacTag}${lpTag}${attn}</td>
         <td><code>${esc(t.rom || '—')}</code></td>
         <td>${svCell}</td>
         <td>${b2sCell}</td>

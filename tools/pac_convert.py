@@ -26,6 +26,7 @@ Pass your 32-hex-char ``vni.key`` via the ``VNI_KEY`` environment variable
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -510,7 +511,8 @@ def build_synthetic_pac_bytes(
 
 def _atomic_write(dest: Path, data: bytes) -> None:
     dest.parent.mkdir(parents=True, exist_ok=True)
-    tmp = dest.with_name(f".{dest.name}.pac_tmp")
+    digest = hashlib.sha1(dest.name.encode("utf-8", errors="replace")).hexdigest()[:8]
+    tmp = dest.with_name(f"._pac_{digest}")
     try:
         tmp.write_bytes(data)
         os.replace(tmp, dest)

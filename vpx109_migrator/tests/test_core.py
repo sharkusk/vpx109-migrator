@@ -101,7 +101,12 @@ from ..models import (
     SizeEstimate,
     TablePlan,
     Transfer,
+    WINDOWS_MAX_PATH,
+    _temp_sibling_path,
+    check_plan_path_lengths,
+    check_tree_path_lengths,
     classify_warning,
+    format_path_length_warning,
     ignore_keys,
     ignored_table,
     parse_parked_b2s,
@@ -2594,5 +2599,36 @@ def run_self_test() -> int:
         # 3) Ensure pac_key is never written into migration_state.json
         save_last_scan_options(m109_root, {"mode": "copy", "pac_key": dummy_key})
         assert dummy_key not in migration_state_path(m109_root).read_text(encoding="utf-8")
+
+        # 4) Windows 260-char path-length check + short temp sibling filenames
+        long_file = Path("C:/VisualPinball109/Tables/Some Very Long Pinball Table Name (Manufacturer 2026)/pupvideos/pack/VeryLongSubfolderName/A_Very_Long_Media_Filename_That_Exceeds_Windows_Limit.mp4")
+        tmp_sib = _temp_sibling_path(long_file)
+        assert len(tmp_sib.name) == 14 and tmp_sib.name.startswith("._vpx_"), tmp_sib
+        assert len(str(tmp_sib)) < len(str(long_file))
+
+        # Direct transfer exceeding 260 chars + directory transfer with nested long file
+        deep_dir_src = m109_root.parent / "deep_pup_src"
+        (deep_dir_src / ("sub_" * 15)).mkdir(parents=True, exist_ok=True)
+        nested_long_file = deep_dir_src / ("sub_" * 15) / ("video_" * 12 + ".mp4")
+        nested_long_file.write_bytes(b"mp4")
+        lp_dest_root = m109_root.parent / ("Table_" + "X" * 90)
+        lp_plan = TablePlan(stem="LongPathTable", vpx=Path("LongPathTable.vpx"), dest_dir=lp_dest_root)
+        lp_plan.transfers.append(Transfer("COPY", deep_dir_src, lp_dest_root / "pupvideos" / "deep_pup_src", "pup"))
+        lp_plan.transfers.append(Transfer("COPY", None, lp_dest_root / ("A" * 200 + ".vpx"), "vpx"))
+        lp_cnt, lp_max, lp_rel = check_plan_path_lengths(lp_plan)
+        assert lp_cnt == 2 and lp_max >= WINDOWS_MAX_PATH and lp_rel, (lp_cnt, lp_max, lp_rel)
+        lp_warn = format_path_length_warning(lp_cnt, lp_max, lp_rel)
+        assert classify_warning(lp_warn) == "action", lp_warn
+
+        # Short filename in a deep dir where the 14-char temp sibling crosses 260
+        short_in_deep = Path("C:/" + ("d" * 245) + "/a.b")
+        lp_plan2 = TablePlan(stem="DeepDir", vpx=Path("DeepDir.vpx"), dest_dir=short_in_deep.parent)
+        lp_plan2.transfers.append(Transfer("COPY", None, short_in_deep, "vpx"))
+        lp_cnt2, lp_max2, _ = check_plan_path_lengths(lp_plan2)
+        assert lp_cnt2 == 1 and lp_max2 >= WINDOWS_MAX_PATH, (lp_cnt2, lp_max2)
+
+        # Manage 10.9 tree path-length check flags offending files
+        tree_cnt, tree_max, _ = check_tree_path_lengths(deep_dir_src, max_path=60, max_dir_path=50)
+        assert tree_cnt == 1 and tree_max >= 60, (tree_cnt, tree_max)
     print("self-test passed")
     return 0

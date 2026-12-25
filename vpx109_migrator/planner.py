@@ -103,8 +103,10 @@ from .models import (
     USER_DENY,
     VNI_EXT,
     choose_child,
+    check_plan_path_lengths,
     eprint,
     existing_dir,
+    format_path_length_warning,
     ignore_keys,
     ignored_table,
     is_directb2s_file,
@@ -644,6 +646,13 @@ def analyze_table(
         plan.pup_pack = plan.rom
 
     _table_file_transfers(plan, cabinet, info, included, text or "", popper)
+    lp_cnt, lp_max, lp_rel = check_plan_path_lengths(
+        plan,
+        dir_walk_cache=cabinet.dir_walk_cache,
+        dir_walk_lock=cabinet.dir_walk_lock,
+    )
+    if lp_cnt > 0:
+        plan.warnings.append(format_path_length_warning(lp_cnt, lp_max, lp_rel))
     return plan
 
 
@@ -2517,6 +2526,8 @@ class Cabinet:
     pac_key: str = ""
     pac_key_source: str = ""
     pac_converter: Path | None = None
+    dir_walk_cache: dict[str, list[str]] = field(default_factory=dict)
+    dir_walk_lock: Any = field(default_factory=lambda: __import__("threading").Lock())
 
     @classmethod
     def open(cls, args: argparse.Namespace) -> "Cabinet":
@@ -2860,6 +2871,13 @@ def plan_media_only(
         else:
             document = build_table_info(popper, plan.stem, rom_val)
             plan.transfers.append(Transfer("CREATE", None, info_dest, "info", document))
+    lp_cnt, lp_max, lp_rel = check_plan_path_lengths(
+        plan,
+        dir_walk_cache=cabinet.dir_walk_cache,
+        dir_walk_lock=cabinet.dir_walk_lock,
+    )
+    if lp_cnt > 0:
+        plan.warnings.append(format_path_length_warning(lp_cnt, lp_max, lp_rel))
     return plan
 
 

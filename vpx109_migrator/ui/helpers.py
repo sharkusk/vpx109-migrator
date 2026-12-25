@@ -328,6 +328,8 @@ def _serialize_plan(
         tags.append("missing-b2s")
     if any(".pac" in w and core.classify_warning(w) == "action" for w in plan.warnings):
         tags.append("pac")
+    if any("exceeds Windows 260-char limit" in w for w in plan.warnings):
+        tags.append("long-path")
     if any("VPinSPA" in w for w in plan.warnings):
         tags.append("vpinspa")
     if any("PlayMusic" in w for w in plan.warnings):
@@ -459,6 +461,9 @@ def _build_checklist(
     missing_rom_tables = sum(1 for p in plans if any(m.startswith("ROM ") for m in p.missing))
     pac_tables = sum(
         1 for p in plans if any(".pac" in w and core.classify_warning(w) == "action" for w in p.warnings)
+    )
+    long_path_tables = sum(
+        1 for p in plans if any("exceeds Windows 260-char limit" in w for w in p.warnings)
     )
     vpinspa_tables = sum(1 for p in plans if any("VPinSPA" in w for w in p.warnings))
     config_override_tables = sum(
@@ -605,6 +610,18 @@ def _build_checklist(
                     "(VPX 10.9's native VNI plugin does not load <code>.pac</code>)."
                 ),
                 "jump": "pac",
+            }
+        )
+    if long_path_tables:
+        items.append(
+            {
+                "id": "review-long-paths",
+                "html": (
+                    f"Shorten destination paths for <strong>{long_path_tables}</strong> table(s) exceeding "
+                    "Windows' 260-character <code>MAX_PATH</code> limit before copying (use a shorter "
+                    "Destination Tables root like <code>C:\\VP109\\Tables</code> or shorten the table name)."
+                ),
+                "jump": "long-path",
             }
         )
     if vpinspa_tables:

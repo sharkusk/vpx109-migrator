@@ -16,7 +16,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Sequence
 
-from .models import _atomic_write_bytes, _find_child_ci, read_text
+from .models import _atomic_write_bytes, _find_child_ci, _temp_sibling_path, read_text
 
 def parse_b2s_table_settings_xml(xml_text: str) -> dict[str, dict[str, str]]:
     """Parse ``B2STableSettings.xml`` and return case-folded ROM -> VPX 10.9 ``[Plugin.B2S]`` overrides.
@@ -951,7 +951,7 @@ def patch_directb2s_scoreview_overlay(dest: Path, overlay_xml: bytes) -> None:
         cut_in_tail = end_match.start()
     copy_until = (sz - tail_len) + cut_in_tail
 
-    tmp = dest.with_name(f".{dest.name}.migrate_tmp")
+    tmp = _temp_sibling_path(dest)
     try:
         with dest.open("rb") as src_fh, tmp.open("wb") as out_fh:
             remaining = copy_until
@@ -1023,7 +1023,7 @@ def strip_directb2s_scoreview_overlay(dest: Path, expected_xml: bytes | None = N
             return False
     copy_until = (sz - tail_len) + disp_match.start()
     newline_before_close = disp_match.group(3)
-    tmp = dest.with_name(f".{dest.name}.migrate_tmp")
+    tmp = _temp_sibling_path(dest)
     try:
         with dest.open("rb") as src_fh, tmp.open("wb") as out_fh:
             remaining = copy_until
@@ -1217,7 +1217,7 @@ def extract_video_frame(ffmpeg_bin: str, video_path: Path, dest_png: Path) -> No
     """Extract a single PNG frame from ``video_path`` into ``dest_png`` using ``ffmpeg``."""
 
     dest_png.parent.mkdir(parents=True, exist_ok=True)
-    tmp = dest_png.with_name(f".{dest_png.name}.migrate_tmp.png")
+    tmp = _temp_sibling_path(dest_png, ".png")
     kwargs: dict[str, Any] = {
         "stdout": subprocess.DEVNULL,
         "stderr": subprocess.PIPE,

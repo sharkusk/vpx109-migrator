@@ -47,6 +47,7 @@ Tables\<TableName>\
 ```
 
 - **Legacy `ScreenRes.txt` is not used** by VPX 10.9 BGFX — global display windows live in `VPinballX.ini` and per-table overrides live in `<TableName>.ini`.
+- **Windows 260-character `MAX_PATH` caution:** Because VPX 10.9 nests assets inside `Tables\<TableName>\pupvideos\<pack>\...` and `Tables\<TableName>\medias\(ScoreView) <TableName>.mp4`, long destination roots + long table names can exceed Windows' 260-char file limit (or 248-char directory limit). Even with Windows `LongPathsEnabled=1`, legacy Win32 plugins (PinMAME/B2S/PUP) may still fail on paths ≥ 260 chars — prefer a short root such as `C:\VP109\Tables` and short atomic temp filenames when writing files.
 - **`<TableName>.info` JSON metadata:** VPX 10.9's built-in Mini Frontend reads and updates `<TableName>.info` (following VPX's `docs/FileLayout.md` schema, including `Info.VPSId` mapped from PinUP Popper's `Games.WEBGameID` column when populated, e.g., by VPin Studio, alongside `Info.IPDBId`, `Title`, `Year`, `Authors`, `ROM`, and `User` play stats). When syncing frontend metadata, preserve VPX-owned fields rather than blind-overwriting the file.
 
 ---

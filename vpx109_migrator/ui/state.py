@@ -1426,6 +1426,8 @@ class MigratorAppState:
             "has_info": bool(t.has_info),
             "has_pac_only": bool(t.has_pac_only),
             "pac_count": len(t.pac_files),
+            "long_path_count": int(t.long_path_count),
+            "max_path_len": int(t.max_path_len),
             "media_count": int(t.media_count),
             "bg_media_kind": t.bg_media_kind,
             "bg_media_source": t.bg_media_source,

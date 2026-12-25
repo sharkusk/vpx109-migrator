@@ -122,6 +122,9 @@ The Web UI exposes two top-level tabs backed by the same core modules so display
 7. **MIT / GPL-3.0 Process Boundary & PAC Key Privacy (`pac_bridge.py` → `tools/pac_convert.py`):**
    - `tools/pac_convert.py` is a standalone **GPL-3.0-or-later** CLI script (never imported by the MIT `vpx109_migrator` package), invoked exclusively as an external subprocess via `vpx109_migrator/pac_bridge.py` (the same process boundary used for LGPL `tools/ffmpeg.exe`).
    - User-supplied PAC keys (`vni.key`) are passed strictly through the child process's `VNI_KEY` environment variable (never argv), held only in session memory, and explicitly stripped/excluded from `migration_state.json`, `migrate_vpx109.ini` `--init`, HTML/CSV reports, and git commits.
+8. **Windows `MAX_PATH` Scan-Time Validation & Short Atomic Temp Names (`models.py`):**
+   - All atomic writes use short deterministic sibling temp names (`._vpx_<8hex>` / `._vpx_<8hex>.png`) instead of duplicating long filenames.
+   - `check_plan_path_lengths()` (called during Migrate & media-only scans, with thread-safe `dir_walk_cache` for whole-directory transfers like `pupvideos/` and `.UltraDMD`) and `check_tree_path_lengths()` (called during Manage 10.9 scans) flag any destination file/temp path ≥ 260 chars or directory ≥ 248 chars as **Action Needed** before any files are copied.
 
 ---
 

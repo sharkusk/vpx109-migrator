@@ -150,6 +150,7 @@ def write_html_report(
     missing_rom_tables = 0
     missing_b2s_tables = 0
     pac_tables = 0
+    long_path_tables = 0
     vpinspa_tables = 0
     dyn_music_tables = 0
     config_override_tables = 0
@@ -201,6 +202,9 @@ def write_html_report(
         if any(".pac" in w and classify_warning(w) == "action" for w in plan.warnings):
             tags.append("pac")
             pac_tables += 1
+        if any("exceeds Windows 260-char limit" in w for w in plan.warnings):
+            tags.append("long-path")
+            long_path_tables += 1
         if any("VPinSPA" in w for w in plan.warnings):
             tags.append("vpinspa")
             vpinspa_tables += 1
@@ -462,6 +466,14 @@ def write_html_report(
                 "pac",
             )
         )
+    if long_path_tables:
+        checklist_items.append(
+            (
+                "review-long-paths",
+                f"Shorten destination paths for <strong>{long_path_tables}</strong> table(s) exceeding Windows' 260-character <code>MAX_PATH</code> limit before copying (use a shorter Destination Tables root like <code>C:\\VP109\\Tables</code> or shorten the table name).",
+                "long-path",
+            )
+        )
     if vpinspa_tables:
         checklist_items.append(
             (
@@ -610,6 +622,7 @@ def write_html_report(
   <button class="pill" data-filter="missing-rom">Missing ROM ({missing_rom_tables})</button>
   <button class="pill" data-filter="missing-b2s">Missing Backglass ({missing_b2s_tables})</button>
   <button class="pill" data-filter="pac">.pac Colorization ({pac_tables})</button>
+  {f'<button class="pill" data-filter="long-path">Long Path 260+ ({long_path_tables})</button>' if long_path_tables else ''}
   {f'<button class="pill" data-filter="vpinspa">VPinSPA ({vpinspa_tables})</button>' if vpinspa_tables else ''}
   <button class="pill" data-filter="dyn-music">Dynamic Music ({dyn_music_tables})</button>
   <button class="pill" data-filter="split-vpreg">Split VPReg ({split_vpreg_tables})</button>

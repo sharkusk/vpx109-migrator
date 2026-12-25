@@ -17,6 +17,7 @@ from .models import (
     TablePlan,
     Transfer,
     _atomic_write_bytes,
+    _temp_sibling_path,
     is_inside,
     path_size,
     read_text,
@@ -121,7 +122,7 @@ def execute_transfer(transfer: Transfer, dry_run: bool, *, pac_key: str = "") ->
             _atomic_write_bytes(transfer.dest, transfer.payload)
             return "updated"
         if transfer.source is not None and transfer.source.is_file():
-            tmp = transfer.dest.with_name(f".{transfer.dest.name}.migrate_tmp")
+            tmp = _temp_sibling_path(transfer.dest)
             try:
                 shutil.copy2(transfer.source, tmp)
                 os.replace(tmp, transfer.dest)
@@ -177,7 +178,7 @@ def _transfer_file(source: Path, dest: Path, action: str) -> str:
             return "hardlinked"
         except OSError:
             pass  # Cross-volume or unsupported filesystem; fall back to atomic copy.
-    tmp = dest.with_name(f".{dest.name}.migrate_tmp")
+    tmp = _temp_sibling_path(dest)
     try:
         shutil.copy2(source, tmp)
         os.replace(tmp, dest)
