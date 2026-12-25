@@ -57,6 +57,7 @@ from .models import (
     check_tree_path_lengths,
     format_path_length_warning,
     is_directb2s_file,
+    normalize_cabinet_profile,
     read_text,
 )
 from .planner import discover_dest_tables, index_media
@@ -228,6 +229,7 @@ class Manage109Context:
     popper_109_stems: set[str] | None = None
     ffmpeg: str | None = None
     dmd_origin: tuple[int, int] | None = None
+    cabinet_profile: str = "3-screen"
 
 
 def build_manage109_context(
@@ -241,9 +243,14 @@ def build_manage109_context(
     scan_root: Path | None = None,
     dmd_origin: tuple[int, int] | None = None,
     popper_emu_name: str | None = None,
+    cabinet_profile: str = "3-screen",
 ) -> Manage109Context:
     """Load optional cabinet display, Popper media, and Popper 10.9 DB metadata."""
-    ctx = Manage109Context(dest_tables=dest_tables, dmd_origin=dmd_origin)
+    ctx = Manage109Context(
+        dest_tables=dest_tables,
+        dmd_origin=dmd_origin,
+        cabinet_profile=normalize_cabinet_profile(cabinet_profile),
+    )
 
     # Locate optional DmdDevice.ini (only if still present on disk)
     dmd_ini = dmddevice_ini
@@ -563,6 +570,7 @@ def scan_109_tables(
         )
 
         # Classify current ScoreView / FullDMD mode
+        is_desktop = normalize_cabinet_profile(ctx.cabinet_profile) == "desktop"
         needs_attention = False
         attention_reason = ""
         if pup_dir is not None and not pup_is_generated:
@@ -632,6 +640,11 @@ def scan_109_tables(
         else:
             scoreview_mode = "plain"
 
+        if is_desktop:
+            # In 1-screen Desktop profile, suppress 3-screen-only ScoreView/B2S/PuP attention flags
+            needs_attention = False
+            attention_reason = ""
+
         if has_pac_only and not needs_attention:
             needs_attention = True
             attention_reason = "Encrypted .pac colorization needs conversion to .pal/.vni"
@@ -657,6 +670,7 @@ def scan_109_tables(
                     "canvas": [nix_info[0], nix_info[1]],
                     "rect": [nix_info[2], nix_info[3], nix_info[4], nix_info[5]],
                     "bg_rel": nix_info[6],
+                    "is_pup_fallback": bool(scoreview_mode == "pup-real"),
                 }
         if b2s_path is not None and not is_b2s_self_contained and is_fullframe_b2s_dmd_image(b2s_dmd_img_size) and b2s_dmd_img_size is not None:
             iw, ih = b2s_dmd_img_size
@@ -1319,11 +1333,13 @@ def manage_109_update_dmd_position_action(
                 already_exists=nix_dest.is_file(),
             )
         )
-        ini_tr = _plan_ini_merge(
-            tdir, tbl.stem, "ScoreView", NIXIE_SCOREVIEW_INI_SETTINGS, "Prioritize Nixie static FullDMD layout on ScoreView"
-        )
-        if ini_tr is not None:
-            plan.transfers.append(ini_tr)
+        # Preserve Priority.PUP when editing .nix as a non-PuP/2-screen fallback on a real ScoreView PuP-Pack table
+        if not tinfo.get("is_pup_fallback"):
+            ini_tr = _plan_ini_merge(
+                tdir, tbl.stem, "ScoreView", NIXIE_SCOREVIEW_INI_SETTINGS, "Prioritize Nixie static FullDMD layout on ScoreView"
+            )
+            if ini_tr is not None:
+                plan.transfers.append(ini_tr)
 
     elif tgt == "b2s":
         if tbl.b2s_path is None or tbl.b2s_dmd_img_size is None:

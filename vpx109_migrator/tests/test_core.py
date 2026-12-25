@@ -114,6 +114,7 @@ from ..models import (
     format_path_length_warning,
     ignore_keys,
     ignored_table,
+    normalize_cabinet_profile,
     parse_parked_b2s,
     read_text,
     split_warnings,
@@ -3070,5 +3071,75 @@ def run_self_test() -> int:
         taf_prev_tbl = next(t for t in all_sv_prev if t.stem == "TafTest")
         prev_nix = resolve_109_dmd_preview_media(taf_prev_tbl, "nix")
         assert prev_nix is not None and prev_nix["kind"] == "image_file" and prev_nix["mime"] == "image/png"
+
+        # 10) v1.2.0 PuP + .nix fallback (2-screen B2S fallback preserves Priority.PUP = 40)
+        (bttf_dest / "BttfAutoFix.nix").write_text(
+            render_nix_layout(1920, 1080, "./medias/(Nixie) BttfAutoFix.png", (72, 588, 1776, 444), table_stem="BttfAutoFix"),
+            encoding="utf-8",
+        )
+        all_sv_pupnix = scan_109_tables(sv_dest, bttf_ctx)
+        bttf_pn = next(t for t in all_sv_pupnix if t.stem == "BttfAutoFix")
+        assert bttf_pn.dmd_targets["nix"]["is_pup_fallback"] is True, bttf_pn.dmd_targets
+        res_pn = manage_109_update_dmd_position_action(
+            sv_dest, bttf_ctx, "BttfAutoFix", "nix", (100, 600, 1720, 430), dry_run=False
+        )
+        assert res_pn["counts"]["failed"] == 0
+        assert "[100, 600, 1720, 430]" in (bttf_dest / "BttfAutoFix.nix").read_text(encoding="utf-8")
+        bttf_ini_after = (bttf_dest / "BttfAutoFix.ini").read_text(encoding="utf-8")
+        assert "Priority.PUP = 40" in bttf_ini_after and "Priority.Nixie" not in bttf_ini_after, bttf_ini_after
+
+        # 11) v1.2.0 1-Screen Desktop profile (config round-trip, VPinballX.ini health check, Migrate & Manage 10.9)
+        assert normalize_cabinet_profile("desktop") == "desktop"
+        assert normalize_cabinet_profile("1-screen") == "desktop"
+        assert normalize_cabinet_profile("3-screen") == "3-screen"
+        dt_cfg_path = sv_root / "desktop_cfg.ini"
+        dt_cfg_path.write_text(
+            render_config_ini({}, dest_tables=str(sv_dest), cabinet_profile="desktop", fulldmd_mode="none"),
+            encoding="utf-8",
+        )
+        dt_cfg_loaded = load_config_ini(dt_cfg_path)
+        assert dt_cfg_loaded.options.get("cabinet_profile") == "desktop", dt_cfg_loaded.options
+        dt_ini = sv_root / "VPinballX_desktop.ini"
+        dt_ini.write_text("[ScoreView]\nScoreViewOutput = 0\n[Frontend]\nTableFolders =\n", encoding="utf-8")
+        dt_chk = inspect_vpx109_ini(dt_ini, dest_tables=sv_dest, cabinet_profile="desktop")
+        dt_fix_ids = {fx.id for fx in dt_chk.fixes}
+        assert dt_chk.cabinet_profile == "desktop"
+        assert "frontend_tables" in dt_fix_ids and "desktop_scoreview_embedded" in dt_fix_ids, dt_fix_ids
+        assert "scoreview_windowed" not in dt_fix_ids and "backglass_priorities" not in dt_fix_ids, dt_fix_ids
+        # Desktop Manage 10.9 suppresses 3-screen-only attention flags
+        dt_ctx = build_manage109_context(sv_dest, cabinet_profile="desktop")
+        dt_tables = scan_109_tables(sv_dest, dt_ctx)
+        assert all(not t.needs_attention for t in dt_tables), [(t.stem, t.attention_reason) for t in dt_tables]
+        # Desktop Migrate skips 3-screen B2S overlay and FullDMD generation while keeping table/B2S/ROM transfers
+        dt_src = sv_root / "dt_src"
+        (dt_src / "Tables").mkdir(parents=True)
+        (dt_src / "VPinMAME" / "roms").mkdir(parents=True)
+        (dt_src / "Tables" / "DeskTbl.vpx").write_bytes(
+            build_compound_file({"GameStg": {"GameData": b'Const cGameName = "desk_rom"\n'}})
+        )
+        (dt_src / "Tables" / "DeskTbl.directb2s").write_text(
+            f'<DirectB2SData><Images><DMDImage Value="{base64.b64encode(b2s_800x300_hdr).decode("ascii")}"/></Images></DirectB2SData>\n',
+            encoding="utf-8",
+        )
+        (dt_src / "VPinMAME" / "roms" / "desk_rom.zip").write_bytes(b"PK\x05\x06" + b"\x00" * 18)
+        dt_dest = sv_root / "dt_dest"
+        dt_args = build_parser().parse_args(
+            [
+                "--no-config",
+                "--profile", "desktop",
+                "--fulldmd-mode", "pup-video",
+                "--migrate-dmd-positions",
+                "--source-vpx", str(dt_src),
+                "--source-tables", str(dt_src / "Tables"),
+                "--source-vpinmame", str(dt_src / "VPinMAME"),
+                "--source-roms", str(dt_src / "VPinMAME" / "roms"),
+                "--dest-tables", str(dt_dest),
+            ]
+        )
+        dt_cab = Cabinet.open(dt_args)
+        dt_plan = analyze_table(dt_src / "Tables" / "DeskTbl.vpx", dt_cab, {})
+        dt_kinds = {tr.kind for tr in dt_plan.transfers}
+        assert "vpx" in dt_kinds and "rom" in dt_kinds and "directb2s" in dt_kinds, dt_kinds
+        assert "directb2s_overlay" not in dt_kinds and "nix" not in dt_kinds and "pup_displays" not in dt_kinds, dt_kinds
     print("self-test passed")
     return 0

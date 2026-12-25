@@ -59,11 +59,13 @@ from .models import (
     DEFAULT_SOURCE_VPINMAME,
     DEFAULT_SOURCE_VPMALIAS,
     DEFAULT_SOURCE_VPX,
+    CABINET_PROFILES,
     TablePlan,
     __version__,
     _atomic_write_bytes,
     eprint,
     format_bytes,
+    normalize_cabinet_profile,
 )
 from .planner import (
     Cabinet,
@@ -159,6 +161,12 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--migrate-dmd-positions", action="store_true", help="Convert VPinMAME/DmdDevice.ini per-ROM overrides (disabled DMDs and custom positions/sizes) into per-table [ScoreView] sections in <TableName>.ini")
     parser.add_argument("--force-dmd-ini", action="store_true", help="Also merge [ScoreView] into already-existing 10.9 <TableName>.ini files (preserves all other 10.9 table settings; implies --migrate-dmd-positions)")
     parser.add_argument(
+        "--profile",
+        choices=list(CABINET_PROFILES),
+        default="3-screen",
+        help="Display setup profile: '3-screen' (3-screen cabinet with FullDMD, default) or 'desktop' (1-screen Desktop — skips FullDMD backgrounds, 3-screen B2S overlays, and multi-monitor DMD positioning)",
+    )
+    parser.add_argument(
         "--fulldmd-mode",
         choices=list(FULLDMD_MODES),
         default=None,
@@ -252,10 +260,11 @@ def run_init(args: argparse.Namespace, explicit_dests: set[str] | None = None) -
         if (explicit_dests and ("migrate_dmd_positions" in explicit_dests or "force_dmd_ini" in explicit_dests))
         else True
     )
+    init_profile = normalize_cabinet_profile(getattr(args, "profile", None))
     init_fulldmd_mode = (
         normalize_fulldmd_mode(args.fulldmd_mode, generate_nix=bool(args.generate_nix))
         if (explicit_dests and ("fulldmd_mode" in explicit_dests or "generate_nix" in explicit_dests))
-        else "pup-video"
+        else ("none" if init_profile == "desktop" else "pup-video")
     )
     content = render_config_ini(
         discovered,
@@ -274,6 +283,7 @@ def run_init(args: argparse.Namespace, explicit_dests: set[str] | None = None) -
         dmd_origin=str(args.dmd_origin or ""),
         html_report=not args.no_html,
         fulldmd_mode=init_fulldmd_mode,
+        cabinet_profile=init_profile,
     )
     _atomic_write_bytes(out_path, content.encode("utf-8"))
     print(f"\nWrote config file: {out_path.resolve()}")
@@ -583,6 +593,7 @@ def run(args: argparse.Namespace) -> int:
             source_vpx=layout.vpx_root,
             pup_root=layout.pup_root,
             dmd_origin=dmd_orig,
+            cabinet_profile=normalize_cabinet_profile(getattr(args, "profile", None)),
         )
         scanned = scan_109_tables(layout.dest, ctx, only=args.only or ())
         plans = plan_109_display_actions(scanned, ctx, fulldmd_mode=target_mode)
@@ -977,6 +988,7 @@ def run(args: argparse.Namespace) -> int:
                     dof_check=cabinet.dof_check,
                     default_dmd_monitor=cabinet.default_dmd_monitor,
                     display_ids_by_origin=cabinet.vpx109_display_ids,
+                    cabinet_profile=cabinet.cabinet_profile,
                 )
     report = layout_for(args).report
     orphans = find_orphan_sidecar_dirs(plans, cabinet)

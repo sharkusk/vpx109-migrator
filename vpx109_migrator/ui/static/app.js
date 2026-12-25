@@ -119,8 +119,15 @@
     return genNix ? 'nix' : 'pup-video';
   }
 
+  function normalizeProfileJS(raw) {
+    const v = String(raw || '').trim().toLowerCase();
+    return (v === 'desktop' || v === '1-screen' || v === '1screen' || v === 'dt') ? 'desktop' : '3-screen';
+  }
+
   function collectOptions() {
     const modeRadio = document.querySelector('input[name="mode"]:checked');
+    const profRadio = document.querySelector('input[name="cabinet_profile"]:checked');
+    const cabinetProfile = normalizeProfileJS(profRadio ? profRadio.value : '3-screen');
     const fulldmdRadio = document.querySelector('input[name="fulldmd_mode"]:checked');
     const fulldmdMode = fulldmdRadio ? fulldmdRadio.value : 'pup-video';
     const selParked = document.getElementById('opt-parked_b2s').value;
@@ -129,6 +136,7 @@
       : (document.getElementById('opt-parked_b2s_custom').value.trim() || '.BG,.directb2s.bak');
     return {
       mode: modeRadio ? modeRadio.value : 'copy',
+      cabinet_profile: cabinetProfile,
       fulldmd_mode: fulldmdMode,
       copy_media: document.getElementById('opt-copy_media').checked,
       update_media: document.getElementById('opt-update_media').checked,
@@ -152,6 +160,14 @@
       r.checked = r.value === mode;
       r.closest('.mode-card').classList.toggle('active', r.checked);
     });
+    const prof = normalizeProfileJS(opts.cabinet_profile);
+    document.querySelectorAll('input[name="cabinet_profile"]').forEach(r => {
+      r.checked = r.value === prof;
+      const card = r.closest('.mode-card');
+      if (card) card.classList.toggle('active', r.checked);
+    });
+    const mProf = document.getElementById('m109-cabinet-profile');
+    if (mProf) mProf.value = prof;
     const fulldmdMode = normalizeFulldmdModeJS(opts.fulldmd_mode, Boolean(opts.generate_nix));
     document.querySelectorAll('input[name="fulldmd_mode"]').forEach(r => {
       r.checked = r.value === fulldmdMode;
@@ -317,10 +333,25 @@
     if (updMedia) updMedia.disabled = scanLocked;
     if (lblUpd) lblUpd.classList.toggle('disabled', scanLocked);
 
+    const profRadio = document.querySelector('input[name="cabinet_profile"]:checked');
+    const prof = normalizeProfileJS(profRadio ? profRadio.value : '3-screen');
+    const isDesktop = prof === 'desktop';
+    document.querySelectorAll('input[name="cabinet_profile"]').forEach(r => {
+      r.disabled = scanLocked;
+      const card = r.closest('.mode-card');
+      if (card) card.classList.toggle('active', r.checked);
+    });
+    const mProfSel = document.getElementById('m109-cabinet-profile');
+    if (mProfSel && mProfSel.value !== prof) mProfSel.value = prof;
+    const dtNote = document.getElementById('desktop-display-note');
+    const fdControls = document.getElementById('fulldmd-3screen-controls');
+    if (dtNote) dtNote.style.display = isDesktop ? 'block' : 'none';
+    if (fdControls) fdControls.style.display = isDesktop ? 'none' : '';
+
     const fulldmdRadio = document.querySelector('input[name="fulldmd_mode"]:checked');
     const fulldmdMode = fulldmdRadio ? fulldmdRadio.value : 'pup-video';
     document.querySelectorAll('input[name="fulldmd_mode"]').forEach(r => {
-      r.disabled = scanLocked;
+      r.disabled = scanLocked || isDesktop;
       const card = r.closest('.mode-card');
       if (card) card.classList.toggle('active', r.checked);
     });
@@ -372,7 +403,7 @@
         const el = document.getElementById(id);
         if (el) el.disabled = true;
       }
-      document.querySelectorAll('input[name="mode"], input[name="fulldmd_mode"]').forEach(r => r.disabled = true);
+      document.querySelectorAll('input[name="mode"], input[name="fulldmd_mode"], input[name="cabinet_profile"]').forEach(r => r.disabled = true);
     } else {
       document.querySelectorAll('#paths-panel button, #scan-panel button').forEach(el => el.disabled = false);
       setScanLocked(tables.length > 0);
@@ -436,9 +467,9 @@
       badge.textContent = chk.off_cabinet ? 'Not verified (backup / off-cabinet)' : 'Not found';
       box.open = true;
       if (chk.off_cabinet) {
-        statusEl.innerHTML = '<strong>Warning:</strong> Scanning a backup drive or running off-cabinet &mdash; cannot verify your cabinet&#39;s <code>%APPDATA%\VPinballX\10.9\VPinballX.ini</code>. Install and launch VPX 10.9 once on your cabinet and run the migrator there (or enter a copied <code>VPinballX.ini</code> path above and click <strong>Re-check</strong>).';
+        statusEl.innerHTML = '<strong>Warning:</strong> Scanning a backup drive or running off-cabinet &mdash; cannot verify your cabinet&#39;s <code>%APPDATA%\\VPinballX\\10.9\\VPinballX.ini</code>. Install and launch VPX 10.9 once on your cabinet and run the migrator there (or enter a copied <code>VPinballX.ini</code> path above and click <strong>Re-check</strong>).';
       } else {
-        statusEl.innerHTML = '<strong>Recommended:</strong> <code>%APPDATA%\VPinballX\10.9\VPinballX.ini</code> was not found. Install and launch VPX 10.9 once before migrating so it creates <code>VPinballX.ini</code> with your cabinet monitors, then click <strong>Re-check</strong> (or enter a custom <code>-PrefPath</code> path above).';
+        statusEl.innerHTML = '<strong>Recommended:</strong> <code>%APPDATA%\\VPinballX\\10.9\\VPinballX.ini</code> was not found. Install and launch VPX 10.9 once before migrating so it creates <code>VPinballX.ini</code> with your cabinet monitors, then click <strong>Re-check</strong> (or enter a custom <code>-PrefPath</code> path above).';
       }
       listEl.innerHTML = '';
       btnApply.disabled = true;
@@ -1341,15 +1372,20 @@
   document.getElementById('opt-copy_media').addEventListener('change', syncDependentScanOptions);
   document.getElementById('opt-migrate_dmd_positions').addEventListener('change', syncDependentScanOptions);
   document.querySelectorAll('input[name="fulldmd_mode"]').forEach(r => r.addEventListener('change', syncDependentScanOptions));
+  document.querySelectorAll('input[name="cabinet_profile"]').forEach(r => r.addEventListener('change', syncDependentScanOptions));
   document.getElementById('btn-unlock-paths').addEventListener('click', unlockForRescan);
   document.getElementById('btn-unlock-scan').addEventListener('click', unlockForRescan);
   document.getElementById('btn-recheck-vpx109-ini').addEventListener('click', async () => {
     hideBanner();
     try {
       const iniPath = document.getElementById('vpx109-ini-path').value.trim();
+      const profRadio = document.querySelector('input[name="cabinet_profile"]:checked');
+      const mProf = document.getElementById('m109-cabinet-profile');
+      const isManageActive = document.getElementById('tab-manage')?.style.display !== 'none';
+      const activeProfile = isManageActive && mProf ? mProf.value : (profRadio ? profRadio.value : '3-screen');
       const res = await api('/api/check-vpx109-ini', {
         method: 'POST',
-        body: JSON.stringify({ ini_path: iniPath }),
+        body: JSON.stringify({ ini_path: iniPath, cabinet_profile: activeProfile }),
       });
       if (appState.scan_summary) appState.scan_summary.vpx109_ini_check = res.vpx109_ini_check;
       renderVpx109IniCheck(res.vpx109_ini_check);
@@ -1670,6 +1706,17 @@
     }
   });
   const INFO_TOPICS = {
+    cabinet_profile: {
+      title: 'Setup Profile: 3-Screen Cabinet vs 1-Screen Desktop',
+      body: `
+        <p>Chooses which display automation steps run during migration and <code>VPinballX.ini</code> health checks:</p>
+        <ul>
+          <li><strong>3-Screen Cabinet (FullDMD)</strong> — Tested on Visual Pinball X 10.9.0 RC2. Migrates per-table <code>DmdDevice.ini</code> cutouts, generates FullDMD backgrounds (Animated Video PuP-Pack or Static <code>.nix</code>), embeds reversible 3-screen <code>.directb2s</code> ScoreView overlays, patches PuP-Packs for ScoreView, and checks 3-screen <code>VPinballX.ini</code> priorities &amp; DOF.</li>
+          <li><strong>1-Screen Desktop</strong> — Single-monitor desktop play. Migrates all per-table files (<code>.vpx</code>, ROMs, AltColor/<code>.pac</code>, NVRAM, FlexDMD, Music, POV, <code>VPReg.stg</code>, and optional media/<code>.info</code>) while skipping 3-screen FullDMD generation, 3-screen B2S overlays, PuP ScoreView patching, and multi-monitor DMD positioning.</li>
+        </ul>
+        <div class="info-tip"><strong>Note:</strong> Dedicated 2-screen cabinet support (floating DMD / Backglass grill positioning) is planned for a subsequent release.</div>
+      `,
+    },
     fulldmd_mode: {
       title: 'FullDMD Background Modes (3rd Screen)',
       body: `
@@ -1872,6 +1919,9 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
     if (mMedia && !mMedia.value && mediaEl && mediaEl.value) mMedia.value = mediaEl.value;
     if (mDb && !mDb.value && dbEl && dbEl.value) mDb.value = dbEl.value;
     if (mOrig && !mOrig.value && origEl && origEl.value) mOrig.value = origEl.value;
+    const profRadio = document.querySelector('input[name="cabinet_profile"]:checked');
+    const mProf = document.getElementById('m109-cabinet-profile');
+    if (mProf && profRadio) mProf.value = normalizeProfileJS(profRadio.value);
   }
 
   function switchTab(tabName) {
@@ -2243,6 +2293,14 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
     return m109FilteredTables().map((t) => t.stem);
   }
 
+  document.getElementById('m109-cabinet-profile')?.addEventListener('change', (ev) => {
+    const val = normalizeProfileJS(ev.target.value);
+    document.querySelectorAll('input[name="cabinet_profile"]').forEach(r => {
+      r.checked = r.value === val;
+    });
+    syncDependentScanOptions();
+  });
+
   async function runM109Scan() {
     hideBanner();
     const btn = document.getElementById('btn-m109-scan');
@@ -2256,6 +2314,7 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
           popper_media: document.getElementById('m109-popper_media').value.trim(),
           popper_db: document.getElementById('m109-popper_db').value.trim(),
           dmd_origin: document.getElementById('m109-dmd_origin').value.trim(),
+          cabinet_profile: (document.getElementById('m109-cabinet-profile')?.value || '3-screen'),
         }),
       });
       renderM109Table(res);
@@ -2629,6 +2688,8 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
       noteEl.innerHTML = '<strong>PuP + B2S table:</strong> Updates <code>&lt;Displays&gt;&lt;DMD Target="ScoreView"&gt;</code> in this table&#39;s 10.9 <code>.directb2s</code> (plus a reversible <code>.b2s-overlay.json</code> sidecar) for B2S mode without changing PuP priority or <code>displays.pup</code>.';
     } else if (targetKey === 'b2s') {
       noteEl.innerHTML = 'Embeds <code>&lt;Displays&gt;&lt;DMD Target="ScoreView"&gt;</code> in <code>.directb2s</code> and updates <code>.b2s-overlay.json</code> so future <code>.directb2s</code> downloads can re-apply this exact position.';
+    } else if (targetKey === 'nix' && info.is_pup_fallback) {
+      noteEl.innerHTML = '<strong>PuP + Nixie fallback:</strong> Updates <code>&lt;Table&gt;.nix</code> for non-PuP / 2-screen B2S fallback without changing <code>Priority.PUP = 40</code> or <code>displays.pup</code>.';
     } else if (targetKey === 'nix') {
       noteEl.innerHTML = 'Updates <code>&lt;Table&gt;.nix</code> and sets <code>Priority.Nixie = 40</code> in <code>&lt;Table&gt;.ini</code>.';
     } else {

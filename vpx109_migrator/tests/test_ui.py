@@ -517,6 +517,18 @@ def run_ui_self_test() -> int:
             )
             assert pr_del["dmd_presets"]["custom"] == [], pr_del["dmd_presets"]
 
+            # 8g5. 1-Screen Desktop profile via Manage 10.9 scan HTTP API
+            m_dt = post_json(
+                "/api/manage109/scan",
+                {"dest_tables": str(dest_dir), "cabinet_profile": "desktop"},
+            )
+            assert m_dt["cabinet_profile"] == "desktop", m_dt
+            # Restore 3-screen profile for subsequent checks
+            post_json(
+                "/api/manage109/scan",
+                {"dest_tables": str(dest_dir), "cabinet_profile": "3-screen"},
+            )
+
             # 8h. Issue #2 Bug 1 & Bug 4: Web UI honors [exclude] from INI even when include_tests=True
             excl_ini = root / "exclude_test.ini"
             excl_ini.write_text(

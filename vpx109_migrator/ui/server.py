@@ -419,7 +419,10 @@ def make_handler(state: MigratorAppState, shutdown_fn: Any) -> type[BaseHTTPRequ
                     self._send_json({"ok": True})
                     return
                 if path == "/api/check-vpx109-ini":
-                    res = state.check_vpx109_ini(str(body.get("ini_path") or ""))
+                    res = state.check_vpx109_ini(
+                        str(body.get("ini_path") or ""),
+                        cabinet_profile=body.get("cabinet_profile"),
+                    )
                     self._send_json(res)
                     return
                 if path == "/api/fix-vpx109-ini":
@@ -499,6 +502,7 @@ def make_handler(state: MigratorAppState, shutdown_fn: Any) -> type[BaseHTTPRequ
                         popper_media=body.get("popper_media"),
                         popper_db=body.get("popper_db"),
                         dmd_origin=body.get("dmd_origin"),
+                        cabinet_profile=body.get("cabinet_profile"),
                     )
                     self._send_json(res)
                     return

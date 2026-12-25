@@ -14,7 +14,13 @@ from pathlib import Path
 from typing import Any, Sequence
 
 from .displays import DisplayMonitor, merge_ini_section
-from .models import _atomic_write_bytes, _find_child_ci, _norm_win_path_key, read_text
+from .models import (
+    _atomic_write_bytes,
+    _find_child_ci,
+    _norm_win_path_key,
+    normalize_cabinet_profile,
+    read_text,
+)
 
 @dataclass
 class DofCheckResult:
@@ -497,6 +503,7 @@ class Vpx109IniCheckResult:
     fixes: list[Vpx109IniFix] = field(default_factory=list)
     error: str = ""
     off_cabinet: bool = False
+    cabinet_profile: str = "3-screen"
 
     @property
     def pending_tier1_count(self) -> int:
@@ -577,18 +584,29 @@ def inspect_vpx109_ini(
     default_dmd_monitor: DisplayMonitor | None = None,
     display_ids_by_origin: dict[tuple[int, int], str] | None = None,
     off_cabinet: bool = False,
+    cabinet_profile: str = "3-screen",
 ) -> Vpx109IniCheckResult:
-    """Inspect VPX 10.9's global ``VPinballX.ini`` for common cabinet misconfigurations."""
+    """Inspect VPX 10.9's global ``VPinballX.ini`` for common cabinet or desktop misconfigurations."""
 
+    profile = normalize_cabinet_profile(cabinet_profile)
+    is_desktop = profile == "desktop"
     if ini_path is None:
-        return Vpx109IniCheckResult(ini_path=None, exists=False, off_cabinet=off_cabinet)
+        return Vpx109IniCheckResult(
+            ini_path=None, exists=False, off_cabinet=off_cabinet, cabinet_profile=profile
+        )
     if not ini_path.is_file():
-        return Vpx109IniCheckResult(ini_path=ini_path, exists=False, off_cabinet=off_cabinet)
+        return Vpx109IniCheckResult(
+            ini_path=ini_path, exists=False, off_cabinet=off_cabinet, cabinet_profile=profile
+        )
     try:
         ini = read_ini_values(ini_path)
     except OSError as exc:
         return Vpx109IniCheckResult(
-            ini_path=ini_path, exists=True, error=str(exc), off_cabinet=off_cabinet
+            ini_path=ini_path,
+            exists=True,
+            error=str(exc),
+            off_cabinet=off_cabinet,
+            cabinet_profile=profile,
         )
 
     def _get(sec: str, key: str) -> str:
@@ -621,6 +639,51 @@ def inspect_vpx109_ini(
         )
 
     fixes: list[Vpx109IniFix] = []
+
+    if is_desktop:
+        # 1-screen Desktop profile: only check Mini Frontend TableFolders (Tier 1) and
+        # optional Embedded ScoreView (Tier 2). Do not force 3-screen priorities, floating
+        # multi-monitor ScoreView, or DOF settings.
+        if dest_tables is not None:
+            dest_str = str(dest_tables)
+            cur_folders = _get("Frontend", "TableFolders")
+            existing_parts = [p.strip() for p in cur_folders.split(";") if p.strip()]
+            dest_norm = _norm_win_path_key(dest_str)
+            already_listed = any(_norm_win_path_key(p) == dest_norm for p in existing_parts)
+            new_folders = cur_folders if already_listed else (
+                f"{cur_folders};{dest_str}" if existing_parts else dest_str
+            )
+            fixes.append(
+                _make_fix(
+                    "frontend_tables",
+                    "VPX 10.9 Frontend Table Folder ([Frontend] TableFolders)",
+                    1,
+                    "Frontend",
+                    {"TableFolders": new_folders},
+                    "Lets VPX 10.9's built-in Mini Frontend discover your migrated 10.9 tables.",
+                    needs_fix_override=not already_listed,
+                )
+            )
+        cur_sv_out = _get("ScoreView", "ScoreViewOutput")
+        if cur_sv_out in {"", "0"}:
+            fixes.append(
+                _make_fix(
+                    "desktop_scoreview_embedded",
+                    "Embedded ScoreView on Playfield ([ScoreView] ScoreViewOutput = 2)",
+                    2,
+                    "ScoreView",
+                    {"ScoreViewOutput": "2"},
+                    "Optional: embeds the DMD/ScoreView inside the Playfield window on 1-screen Desktop "
+                    "setups (leave unchecked if you prefer the table's Desktop backdrop or a floating window).",
+                )
+            )
+        return Vpx109IniCheckResult(
+            ini_path=ini_path,
+            exists=True,
+            fixes=fixes,
+            off_cabinet=off_cabinet,
+            cabinet_profile=profile,
+        )
 
     # Tier 1: [ScoreView] Renderer priorities
     fixes.append(
@@ -787,7 +850,11 @@ def inspect_vpx109_ini(
     )
 
     return Vpx109IniCheckResult(
-        ini_path=ini_path, exists=True, fixes=fixes, off_cabinet=off_cabinet
+        ini_path=ini_path,
+        exists=True,
+        fixes=fixes,
+        off_cabinet=off_cabinet,
+        cabinet_profile=profile,
     )
 
 
@@ -834,6 +901,7 @@ def vpx109_ini_check_to_dict(check: Vpx109IniCheckResult | None) -> dict[str, An
         "exists": check.exists,
         "error": check.error,
         "off_cabinet": bool(check.off_cabinet),
+        "cabinet_profile": check.cabinet_profile,
         "pending_tier1": check.pending_tier1_count,
         "pending_total": check.pending_total_count,
         "fixes": [

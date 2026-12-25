@@ -143,6 +143,7 @@ class MigratorAppState:
         args.empty_vpreg = bool(options.get("empty_vpreg", False))
         args.no_split_parents = not bool(options.get("split_parents", True))
         args.parked_b2s = str(options.get("parked_b2s", "auto")).strip() or "auto"
+        args.profile = core.normalize_cabinet_profile(str(options.get("cabinet_profile") or "3-screen"))
         fulldmd_mode = core.normalize_fulldmd_mode(
             str(options.get("fulldmd_mode") or ""),
             generate_nix=bool(options.get("generate_nix", False)),
@@ -291,6 +292,7 @@ class MigratorAppState:
                 dmd_origin=str(self.options.get("dmd_origin", "") or ""),
                 html_report=bool(self.options.get("html_report", True)),
                 fulldmd_mode=str(self.options.get("fulldmd_mode", "pup-video")),
+                cabinet_profile=str(self.options.get("cabinet_profile", "3-screen")),
                 report=self.paths["report"],
                 exclude=self.exclude_entries or sorted(self.exclude),
                 rom_overrides=self.rom_overrides,
@@ -796,7 +798,9 @@ class MigratorAppState:
             self.last_report_paths = dict(out)
             return out
 
-    def check_vpx109_ini(self, ini_path_str: str = "") -> dict[str, Any]:
+    def check_vpx109_ini(
+        self, ini_path_str: str = "", cabinet_profile: str | None = None
+    ) -> dict[str, Any]:
         """Inspect VPX 10.9 global ``VPinballX.ini`` (auto-detected or explicit path)."""
 
         with self.lock:
@@ -807,6 +811,9 @@ class MigratorAppState:
             ini_path = core.find_vpx109_ini(explicit, dest_tables)
             vpx_root = Path(self.paths["source_vpx"]) if self.paths.get("source_vpx") else None
             is_backup = core._is_backup_source(vpx_root, self.scan_root) if explicit is None else False
+            prof = core.normalize_cabinet_profile(
+                cabinet_profile if cabinet_profile is not None else str(self.options.get("cabinet_profile", "3-screen"))
+            )
             check = core.inspect_vpx109_ini(
                 ini_path,
                 dest_tables=dest_tables,
@@ -814,6 +821,7 @@ class MigratorAppState:
                 default_dmd_monitor=self.last_dmd_monitor,
                 display_ids_by_origin=self.last_vpx109_display_ids,
                 off_cabinet=is_backup,
+                cabinet_profile=prof,
             )
             self.last_vpx109_ini_check = check
             return {"vpx109_ini_check": core.vpx109_ini_check_to_dict(check)}
@@ -838,12 +846,18 @@ class MigratorAppState:
             ) or core.find_vpx109_ini(None, dest_tables)
             if ini_path is None or not ini_path.is_file():
                 raise ValueError("VPinballX.ini not found. Specify its path first.")
+            prof = core.normalize_cabinet_profile(
+                self.last_vpx109_ini_check.cabinet_profile
+                if self.last_vpx109_ini_check is not None
+                else str(self.options.get("cabinet_profile", "3-screen"))
+            )
             current_check = core.inspect_vpx109_ini(
                 ini_path,
                 dest_tables=dest_tables,
                 dof_check=self.last_dof_check,
                 default_dmd_monitor=self.last_dmd_monitor,
                 display_ids_by_origin=self.last_vpx109_display_ids,
+                cabinet_profile=prof,
             )
             selected = [fx for fx in current_check.fixes if fx.id in wanted]
             if not selected:
@@ -855,6 +869,7 @@ class MigratorAppState:
                 dof_check=self.last_dof_check,
                 default_dmd_monitor=self.last_dmd_monitor,
                 display_ids_by_origin=self.last_vpx109_display_ids,
+                cabinet_profile=prof,
             )
             self.last_vpx109_ini_check = refreshed
             return {
@@ -1500,6 +1515,7 @@ class MigratorAppState:
         )
         return {
             "dest_tables": str(dest),
+            "cabinet_profile": ctx.cabinet_profile,
             "tables": [self._serialize_manage109_table(t) for t in tables],
             "counts": counts,
             "has_ffmpeg": bool(ctx.ffmpeg),
@@ -1517,6 +1533,7 @@ class MigratorAppState:
         popper_media: str | None = None,
         popper_db: str | None = None,
         dmd_origin: str | None = None,
+        cabinet_profile: str | None = None,
     ) -> dict[str, Any]:
         """Scan ``10.9/Tables`` directly (no 10.8 source tables required)."""
         with self.lock:
@@ -1526,6 +1543,11 @@ class MigratorAppState:
             vpx_raw = (self.paths.get("source_vpx") or "").strip()
             pup_raw = (self.paths.get("pupvideos") or "").strip()
             origin_raw = (dmd_origin if dmd_origin is not None else str(self.options.get("dmd_origin") or "")).strip()
+            prof = core.normalize_cabinet_profile(
+                cabinet_profile if cabinet_profile is not None else str(self.options.get("cabinet_profile", "3-screen"))
+            )
+            if cabinet_profile is not None:
+                self.options["cabinet_profile"] = prof
             if dest_tables is not None and dest_raw:
                 self.paths["dest_tables"] = dest_raw
             if popper_media is not None:
@@ -1549,12 +1571,13 @@ class MigratorAppState:
             pup_root=Path(pup_raw) if pup_raw else None,
             scan_root=scan_root_p,
             dmd_origin=dmd_orig,
+            cabinet_profile=prof,
         )
         tables = core.scan_109_tables(dest, ctx)
         ini_check: core.Vpx109IniCheckResult | None = None
         try:
             dof_chk = self.last_dof_check
-            if dof_chk is None:
+            if dof_chk is None and prof != "desktop":
                 try:
                     dof_chk = core.inspect_dof_config(
                         Path(vpx_raw) if vpx_raw else dest.parent,
@@ -1571,6 +1594,7 @@ class MigratorAppState:
                 default_dmd_monitor=ctx.dmd_mon,
                 display_ids_by_origin=disp_ids,
                 off_cabinet=(sys.platform != "win32") or bool(scan_root_p),
+                cabinet_profile=prof,
             )
         except Exception:
             ini_check = None

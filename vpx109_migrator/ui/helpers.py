@@ -245,6 +245,7 @@ def list_cabinet_fs(raw_path: str = "", kind: str = "dir") -> dict[str, Any]:
 def _default_options() -> dict[str, Any]:
     return {
         "mode": "copy",
+        "cabinet_profile": "3-screen",
         "recursive": False,
         "include_tests": False,
         "copy_media": True,
@@ -267,6 +268,8 @@ def _merge_options(base: dict[str, Any], incoming: dict[str, Any]) -> dict[str, 
     for opt_key in _default_options():
         if opt_key in incoming:
             opts[opt_key] = incoming[opt_key]
+    if "cabinet_profile" in opts:
+        opts["cabinet_profile"] = core.normalize_cabinet_profile(str(opts.get("cabinet_profile") or ""))
     if "fulldmd_mode" in incoming:
         opts["fulldmd_mode"] = core.normalize_fulldmd_mode(
             str(incoming.get("fulldmd_mode") or ""),

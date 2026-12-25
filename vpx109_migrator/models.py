@@ -55,6 +55,17 @@ DEFAULT_DEST_TABLES = r"C:\VisualPinball109\Tables"
 
 DEFAULT_CONFIG_NAME = "migrate_vpx109.ini"
 
+CABINET_PROFILES: tuple[str, ...] = ("3-screen", "desktop")
+
+
+def normalize_cabinet_profile(value: str | None) -> str:
+    """Normalize a setup profile name to ``'3-screen'`` or ``'desktop'``."""
+
+    low = (value or "").strip().casefold()
+    if low in {"desktop", "1-screen", "1screen", "dt", "single", "single-screen"}:
+        return "desktop"
+    return "3-screen"
+
 # Shipped with VPX. Referenced by GetTextFile, but they belong to the 10.9
 # install rather than to one table. Names are compared case-insensitively.
 CORE_VBS = {

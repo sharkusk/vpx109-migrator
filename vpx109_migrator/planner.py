@@ -114,6 +114,7 @@ from .models import (
     ignored_table,
     is_directb2s_file,
     media_folder_label,
+    normalize_cabinet_profile,
     parse_parked_b2s,
     read_text,
     resolve_under,
@@ -763,9 +764,14 @@ def _table_file_transfers(
                 b2s_rom_override = cabinet.b2s_settings[candidate.casefold()]
                 break
 
-    effective_fulldmd = normalize_fulldmd_mode(
-        cabinet.fulldmd_mode if cabinet.fulldmd_mode != "none" else None,
-        generate_nix=cabinet.generate_nix,
+    is_desktop = normalize_cabinet_profile(cabinet.cabinet_profile) == "desktop"
+    effective_fulldmd = (
+        "none"
+        if is_desktop
+        else normalize_fulldmd_mode(
+            cabinet.fulldmd_mode if cabinet.fulldmd_mode != "none" else None,
+            generate_nix=cabinet.generate_nix,
+        )
     )
     has_fulldmd = effective_fulldmd in {"nix", "pup-video"}
 
@@ -778,7 +784,8 @@ def _table_file_transfers(
     b2s_has_3rd_dmd, b2s_self_contained_dmd = (
         directb2s_dmd_info(b2s_tr.source)
         if (
-            (cabinet.migrate_dmd_positions or has_fulldmd)
+            (not is_desktop)
+            and (cabinet.migrate_dmd_positions or has_fulldmd)
             and b2s_tr is not None
             and b2s_tr.source is not None
             and not b2s_dmd_hidden
@@ -1005,7 +1012,7 @@ def _table_file_transfers(
         if matched_key is not None:
             matched_dmd_ov = cabinet.dmddevice_overrides.get(matched_key)
             summary = matched_dmd_ov.summary if matched_dmd_ov is not None else cabinet.dmddevice_settings[matched_key]
-            if (cabinet.migrate_dmd_positions or has_fulldmd) and matched_dmd_ov is not None:
+            if (not is_desktop) and (cabinet.migrate_dmd_positions or has_fulldmd) and matched_dmd_ov is not None:
                 matched_sv_plan = build_scoreview_override(
                     matched_dmd_ov,
                     global_override=cabinet.dmddevice_global_override,
@@ -1023,7 +1030,9 @@ def _table_file_transfers(
         plan.warnings.append(
             f"{pup_screens.custompos_issue}; review in VPX 10.9 (or report upstream to vpinball)"
         )
-    use_pup_scoreview = bool(pup_screens is not None and pup_screens.has_active_scoreview)
+    use_pup_scoreview = bool(
+        (not is_desktop) and pup_screens is not None and pup_screens.has_active_scoreview
+    )
 
     # B2S owns the ScoreView window for:
     # - Type A: self-contained 3-screen B2S (embedded <Score Parent="DMD"> or <DMD Target="ScoreView">)
@@ -1163,7 +1172,8 @@ def _table_file_transfers(
 
     # Patch existing backglass-only PuP-Packs (virtual Topper remap and/or FullDMD background injection)
     if (
-        not pup_video_planned
+        not is_desktop
+        and not pup_video_planned
         and plan.pup_dir is not None
         and pup_screens is not None
         and not use_pup_scoreview
@@ -1280,7 +1290,7 @@ def _table_file_transfers(
                 f"generated {plan.stem}.nix FullDMD layout (Priority.Nixie=40; static background; cutout {cut_x},{cut_y} {cut_w}x{cut_h})"
             )
 
-    if not use_pup_scoreview and not b2s_type_b_fullframe and (
+    if not is_desktop and not use_pup_scoreview and not b2s_type_b_fullframe and (
         matched_dmd_ov is not None
         or (
             cabinet.dmddevice_settings
@@ -2551,6 +2561,7 @@ class Cabinet:
     migrate_dmd_positions: bool = False
     force_dmd_ini: bool = False
     fulldmd_mode: str = "none"
+    cabinet_profile: str = "3-screen"
     generate_nix: bool = False
     ffmpeg_path: str | None = None
     default_dmd_cutout: tuple[int, int, int, int, int, int] = (1920, 1080, 72, 588, 1776, 444)
@@ -2593,9 +2604,15 @@ class Cabinet:
         copy_media = True if media_only else (not bool(getattr(args, "no_media", False)))
         force_dmd = bool(getattr(args, "force_dmd_ini", False))
         migrate_dmd = bool(getattr(args, "migrate_dmd_positions", False)) or force_dmd
-        fulldmd_mode = normalize_fulldmd_mode(
-            getattr(args, "fulldmd_mode", None),
-            generate_nix=bool(getattr(args, "generate_nix", False)),
+        cabinet_profile = normalize_cabinet_profile(getattr(args, "profile", None))
+        is_desktop = cabinet_profile == "desktop"
+        fulldmd_mode = (
+            "none"
+            if is_desktop
+            else normalize_fulldmd_mode(
+                getattr(args, "fulldmd_mode", None),
+                generate_nix=bool(getattr(args, "generate_nix", False)),
+            )
         )
         gen_nix = fulldmd_mode in {"nix", "pup-video"}
         raw_dmd_origin = getattr(args, "dmd_origin", None)
@@ -2686,6 +2703,7 @@ class Cabinet:
                 default_dmd_monitor=default_dmd_mon,
                 display_ids_by_origin=vpx_display_ids,
                 off_cabinet=is_backup,
+                cabinet_profile=cabinet_profile,
             )
         )
         raw_pac_key = getattr(args, "pac_key", None)
@@ -2741,6 +2759,7 @@ class Cabinet:
             migrate_dmd_positions=migrate_dmd,
             force_dmd_ini=force_dmd,
             fulldmd_mode=fulldmd_mode,
+            cabinet_profile=cabinet_profile,
             generate_nix=gen_nix,
             ffmpeg_path=ffmpeg_bin,
             default_dmd_cutout=default_cutout,
