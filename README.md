@@ -53,7 +53,7 @@ python3 migrate_vpx109.py         # Guided terminal wizard (or run_migrator.bat)
 ### 🚧 Coming Soon *(testing in [`v1.1.0` pre-release](https://github.com/sharkusk/vpx109-migrator/releases))*
 
 - **`Manage 10.9` Tab & `--switch-fulldmd` CLI:** Manage `10.9\Tables\` directly without 10.8 — switch FullDMD modes per table or in batches, set up brand-new 10.9 tables (3-screen B2S overlays, PuP-Pack patching, FullDMD), re-apply/remove B2S overlays, sync Popper media/`.info`, register tables in Popper 10.9, and run the `VPinballX.ini` Health Check.
-- **Encrypted `.pac` Conversion (`--pac-key` / `--convert-pac`):** Supply your own 32-char hex `vni.key` (in the Web UI, `--pac-key`, `VNI_KEY`, or `DmdDevice.ini`) to convert encrypted `.pac` colorizations into `.pal` + `.vni` during migration or in `Manage 10.9`.
+- **Encrypted `.pac` Conversion (`--pac-key` / `--convert-pac`):** Supply your own 32-char hex `vni.key` (in the Web UI, `--pac-key`, `VNI_KEY`, `vni.key` / `pac2vni.ini`, or `DmdDevice.ini`) to convert encrypted `.pac` colorizations into `.pal` + `.vni` during migration or in `Manage 10.9`.
 - **Scan-Time Windows Path-Length Check:** Flags destination paths at or over Windows' 260-character limit during Migrate and Manage 10.9 scans before copying starts.
 - **Web UI Info Buttons (`i`):** Inline help dialogs across Step 2, Step 3, and `Manage 10.9` explaining each option.
 
@@ -275,7 +275,7 @@ python3 migrate_vpx109.py --execute
 | `--list-retired` / `--restore-retired TABLE` | List staged retirement batches or restore a retired table back to 10.8. |
 | `--b2s-overlays {reapply,remove}` | Re-apply or remove 3-screen B2S ScoreView `<DMD>` overlays in `--dest-tables`. |
 | `--switch-fulldmd {pup-video,nix,none}` | *(v1.1.0 pre-release)* Switch FullDMD / ScoreView setup directly in `--dest-tables`. |
-| `--pac-key HEX32` / `--convert-pac` / `--remove-converted-pac` | *(v1.1.0 pre-release)* Convert encrypted `.pac` colorizations to `.pal` + `.vni` using your own 32-char hex `vni.key` (also reads `VNI_KEY` / `DmdDevice.ini`). |
+| `--pac-key HEX32` / `--convert-pac` / `--remove-converted-pac` | *(v1.1.0 pre-release)* Convert encrypted `.pac` colorizations to `.pal` + `.vni` using your own 32-char hex `vni.key` (also auto-reads `vni.key`, `pac2vni.ini`, `VNI_KEY`, or `DmdDevice.ini`). |
 | `--recursive` / `--include-ignored` | Scan subfolders under Tables, or include tables from Popper's `IgnoreFileScan` list (`--include-tests` alias kept). |
 | `--empty-vpreg` / `--no-split-parents` | Write empty `user/VPReg.stg` files, or skip split-set parent ROMs. |
 | `--parked-b2s MODE` | Restore parked backglasses (`auto`, `none`, or comma-separated suffixes). |

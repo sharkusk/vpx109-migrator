@@ -81,6 +81,7 @@ from ..manage109 import (
 )
 from ..pac_bridge import (
     find_pac_converter,
+    load_pac_key_from_file,
     load_vni_key_from_dmddevice,
     resolve_pac_key,
     validate_pac_key,
@@ -2580,6 +2581,25 @@ def run_self_test() -> int:
         assert load_vni_key_from_dmddevice(dmd_key_ini) == dummy_key
         rk, rsrc = resolve_pac_key(None, dmd_ini=dmd_key_ini)
         assert rk == dummy_key and rsrc == "DmdDevice.ini"
+
+        # Standalone vni.key (plain hex, key=value, raw 16-byte binary) & pac2vni.ini auto-detection
+        key_dir_txt = m109_root.parent / "key_dir_txt"
+        key_dir_txt.mkdir()
+        (key_dir_txt / "vni.key").write_text(f"# comment\n{dummy_key.upper()}\n", encoding="utf-8")
+        assert load_pac_key_from_file(key_dir_txt / "vni.key") == dummy_key
+        rk2, rsrc2 = resolve_pac_key(None, extra_search_dirs=(key_dir_txt,))
+        assert rk2 == dummy_key and rsrc2 == "vni.key", (rk2, rsrc2)
+
+        key_dir_bin = m109_root.parent / "key_dir_bin"
+        key_dir_bin.mkdir()
+        (key_dir_bin / "vni.key").write_bytes(bytes.fromhex(dummy_key))
+        assert load_pac_key_from_file(key_dir_bin / "vni.key") == dummy_key
+
+        key_dir_ini = m109_root.parent / "key_dir_ini"
+        key_dir_ini.mkdir()
+        (key_dir_ini / "pac2vni.ini").write_text(f"[pac2vni]\nvni.key = {dummy_key}\n", encoding="utf-8")
+        rk3, rsrc3 = resolve_pac_key(None, extra_search_dirs=(key_dir_ini,))
+        assert rk3 == dummy_key and rsrc3 == "pac2vni.ini", (rk3, rsrc3)
 
         # 1) Migrate flow with --pac-key converts 10.8 altcolor/<rom>/pin2dmd.pac -> 10.9 vni/<rom>/<rom>.pal+.vni
         pac_src_root = m109_root.parent / "pac_mig_src"

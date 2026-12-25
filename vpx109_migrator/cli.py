@@ -611,12 +611,13 @@ def run(args: argparse.Namespace) -> int:
             pac_key, _src = resolve_pac_key(
                 getattr(args, "pac_key", None),
                 dmd_ini=dmd_ini if dmd_ini.is_file() else None,
+                extra_search_dirs=(layout.vpinmame, layout.dest.parent),
             )
         except ValueError as exc:
             raise SystemExit(str(exc)) from exc
         if not pac_key:
             raise SystemExit(
-                "No PAC decryption key supplied. Pass --pac-key <32-hex-chars> or set VNI_KEY."
+                "No PAC decryption key supplied. Pass --pac-key <32-hex-chars>, set VNI_KEY, or place vni.key / pac2vni.ini next to the tool."
             )
         res = manage_109_convert_pac_action(
             layout.dest,

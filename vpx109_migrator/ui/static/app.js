@@ -1270,6 +1270,17 @@
     document.getElementById('confirm-modal').classList.add('open');
   }
 
+  function renderPacKeyBadge(hasKey, src) {
+    const b = document.getElementById('pac-key-badge');
+    if (!b) return;
+    if (hasKey) {
+      b.textContent = `Key ready (${src || 'session'})`;
+      b.style.display = 'inline-block';
+    } else {
+      b.style.display = 'none';
+    }
+  }
+
   async function init() {
     appState = await api('/api/state');
     document.getElementById('config-path').value = appState.config_path || 'migrate_vpx109.ini';
@@ -1277,6 +1288,7 @@
     document.getElementById('path-dest_tables').value = (appState.paths && appState.paths.dest_tables) || '';
     renderPathFields(appState.path_meta, appState.paths, appState.has_browse);
     applyOptionsToUI(appState.options);
+    renderPacKeyBadge(appState.has_pac_key, appState.pac_key_source);
     updateProgressUI(appState.job);
     if (appState.tables && appState.tables.length) {
       renderResults(appState.scan_summary, appState.tables, appState.checklist);
@@ -1407,6 +1419,7 @@
       document.getElementById('path-dest_tables').value = res.paths.dest_tables || '';
       renderPathFields(res.path_meta, res.paths, res.has_browse);
       applyOptionsToUI(res.options);
+      renderPacKeyBadge(res.has_pac_key, res.pac_key_source);
       showBanner('Loaded configuration from ' + res.config_path, 'ok');
     } catch (err) {
       showBanner(err.message, 'err');
@@ -1762,14 +1775,26 @@
       `,
     },
     pac_key: {
-      title: 'Encrypted .pac Colorization Conversion (vni.key)',
+      title: 'Encrypted .pac Colorization Key (vni.key)',
       body: `
-        <p>VPX 10.9's native VNI plugin reads unencrypted <code>.pal</code> + <code>.vni</code> pairs, not encrypted Pin2DMD <code>.pac</code> files.</p>
+        <p>VPX 10.9's native VNI plugin reads unencrypted <code>.pal</code> + <code>.vni</code> pairs, not encrypted Pin2DMD <code>.pac</code> files. Supply your own 32-character hexadecimal key using any of the methods below (checked in order):</p>
         <ul>
-          <li><strong>Bring your own key:</strong> Enter your 32-character hexadecimal <code>vni.key</code> (or set the <code>VNI_KEY</code> environment variable / <code>vni.key</code> in <code>DmdDevice.ini</code>). The migrator never bundles any key and never writes your key into reports, config files, or <code>migration_state.json</code>.</li>
-          <li><strong>Isolated conversion:</strong> Calls the standalone GPL-3.0 helper <code>tools/pac_convert.py</code> as an external subprocess (passing the key only via environment variable) to write <code>&lt;rom&gt;.pal</code> + <code>&lt;rom&gt;.vni</code> directly into the 10.9 table's <code>vni/&lt;rom&gt;/</code> folder.</li>
-          <li><strong>Non-destructive:</strong> Your 10.8 <code>altcolor/</code> files are never modified. Folders containing 2+ <code>.pac</code> files are skipped safely.</li>
+          <li><strong>Web UI / CLI / Environment:</strong> Paste into the key box (session memory only), pass <code>--pac-key &lt;32-hex&gt;</code>, or set the <code>VNI_KEY</code> environment variable.</li>
+          <li><strong><code>vni.key</code> file</strong> (place in the migrator folder next to <code>migrate_vpx109.py</code> / <code>.bat</code>, inside <code>VPinMAME\\</code>, or in your <code>10.9</code> root folder):
+            <ul>
+              <li>Plain text containing your 32-char hex key on one line (e.g. <code>0123456789abcdef0123456789abcdef</code>)</li>
+              <li>Or key-value text: <code>vni.key = 0123456789abcdef0123456789abcdef</code></li>
+              <li>Or a raw 16-byte binary <code>vni.key</code> file</li>
+            </ul>
+          </li>
+          <li><strong><code>pac2vni.ini</code> file</strong> (place in the migrator folder or <code>VPinMAME\\</code>):
+            <pre style="margin:4px 0; padding:6px 8px; background:var(--card2); border-radius:4px; font-size:12px;">[pac2vni]
+vni.key = 0123456789abcdef0123456789abcdef</pre>
+          </li>
+          <li><strong><code>VPinMAME\\DmdDevice.ini</code>:</strong> Auto-reads <code>vni.key = &lt;32-hex&gt;</code> (or <code>key = &lt;32-hex&gt;</code> under <code>[vni]</code> / <code>[pin2dmd]</code>).</li>
+          <li><strong><code>migrate_vpx109.ini</code>:</strong> Optional <code>pac_key = &lt;32-hex&gt;</code> under <code>[options]</code> or <code>vni.key = &lt;32-hex&gt;</code> under <code>[pac]</code> (never written automatically by Save Config).</li>
         </ul>
+        <div class="info-tip"><strong>Privacy &amp; Safety:</strong> Your key is never bundled, logged, or written to reports or <code>migration_state.json</code>. Conversion runs via the standalone GPL-3.0 helper <code>tools/pac_convert.py</code> into 10.9's <code>vni/&lt;rom&gt;/</code> folder without modifying your 10.8 <code>altcolor/</code> files.</div>
       `,
     },
   };

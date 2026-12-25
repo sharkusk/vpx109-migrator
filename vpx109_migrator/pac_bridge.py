@@ -20,8 +20,9 @@ from .models import read_text
 
 _HEX32_RE = re.compile(r"^[0-9a-fA-F]{32}$")
 _VNI_KEY_LINE_RE = re.compile(
-    r"^\s*(?:vni\.key|key)\s*=\s*([^\r\n;#]+)", re.IGNORECASE
+    r"^\s*(?:vni\.key|pac_key|key)\s*=\s*([^\r\n;#]+)", re.IGNORECASE
 )
+PAC_KEY_FILENAMES: tuple[str, ...] = ("vni.key", "pac2vni.ini")
 
 
 def validate_pac_key(raw: str | None) -> str:
@@ -73,15 +74,64 @@ def load_vni_key_from_dmddevice(dmd_ini: Path | None) -> str:
     return ""
 
 
+def load_pac_key_from_file(path: Path | None) -> str:
+    """Read a valid 32-char hex PAC key from a standalone ``vni.key`` or ``pac2vni.ini`` file.
+
+    Supports three formats:
+      1. Raw 16-byte binary key file (exact length 16 bytes)
+      2. Plain text containing a 32-character hex key (optional ``0x`` prefix / spaces / dashes)
+      3. INI / key-value file with ``vni.key = <32-hex>``, ``pac_key = <32-hex>``, or ``key = <32-hex>``
+    """
+
+    if path is None or not path.is_file():
+        return ""
+    try:
+        raw_bytes = path.read_bytes()
+    except OSError:
+        return ""
+    if len(raw_bytes) == 16:
+        try:
+            return validate_pac_key(raw_bytes.hex())
+        except ValueError:
+            pass
+    try:
+        text = raw_bytes.decode("utf-8", errors="ignore")
+    except Exception:
+        return ""
+    for line in text.splitlines():
+        stripped = line.strip()
+        if not stripped or stripped.startswith((";", "#")):
+            continue
+        if stripped.startswith("[") and stripped.endswith("]"):
+            continue
+        m = _VNI_KEY_LINE_RE.match(line)
+        candidate = (
+            m.group(1).strip().strip('"').strip("'")
+            if m
+            else stripped.split("#", 1)[0].split(";", 1)[0].strip().strip('"').strip("'")
+        )
+        try:
+            return validate_pac_key(candidate)
+        except ValueError:
+            continue
+    return ""
+
+
 def resolve_pac_key(
     explicit: str | None = None,
     *,
     config_key: str | None = None,
     dmd_ini: Path | None = None,
+    extra_search_dirs: tuple[Path, ...] | list[Path] = (),
 ) -> tuple[str, str]:
     """Resolve user-supplied PAC key and return ``(normalized_hex, source_label)``.
 
-    Priority: explicit CLI/UI input -> ``VNI_KEY`` env var -> config file -> ``DmdDevice.ini``.
+    Priority:
+      1. Explicit CLI/UI input
+      2. ``VNI_KEY`` environment variable
+      3. Config file (``migrate_vpx109.ini``)
+      4. Standalone ``vni.key`` or ``pac2vni.ini`` in migrator dir, CWD, ``VPinMAME``, or 10.9 root
+      5. ``DmdDevice.ini`` (``vni.key = ...`` or ``[vni] key = ...``)
     Never hardcodes or persists a key. Raises ``ValueError`` only when ``explicit`` is malformed.
     """
 
@@ -98,6 +148,30 @@ def resolve_pac_key(
             return validate_pac_key(config_key), "config"
         except ValueError:
             pass
+    pkg_parent = Path(__file__).resolve().parent.parent
+    raw_dirs: list[Path] = [pkg_parent, Path.cwd()]
+    if dmd_ini is not None:
+        raw_dirs.append(dmd_ini.parent)
+    for d in extra_search_dirs:
+        if d is not None:
+            raw_dirs.append(Path(d))
+    seen_dirs: set[str] = set()
+    for sdir in raw_dirs:
+        try:
+            key_str = str(sdir.resolve()).casefold()
+        except OSError:
+            key_str = str(sdir).casefold()
+        if key_str in seen_dirs:
+            continue
+        seen_dirs.add(key_str)
+        if not sdir.is_dir():
+            continue
+        for fname in PAC_KEY_FILENAMES:
+            cand = sdir / fname
+            if cand.is_file():
+                fval = load_pac_key_from_file(cand)
+                if fval:
+                    return fval, fname
     dmd_val = load_vni_key_from_dmddevice(dmd_ini)
     if dmd_val:
         return dmd_val, "DmdDevice.ini"

@@ -167,12 +167,12 @@
     </div>
 
     <div class="opt-group">
-      <div class="opt-group-title">Encrypted <code>.pac</code> Colorizations <button type="button" class="info-btn" data-info="pac_key" title="Details about converting encrypted .pac colorizations" aria-label="Details about converting encrypted .pac colorizations">i</button></div>
+      <div class="opt-group-title">Encrypted <code>.pac</code> Colorizations <button type="button" class="info-btn" data-info="pac_key" title="Details about converting encrypted .pac colorizations and key file formats" aria-label="Details about converting encrypted .pac colorizations and key file formats">i</button> <span id="pac-key-badge" class="badge b-ok" style="display:none; margin-left:6px;"></span></div>
       <div class="row" style="gap:8px; flex-wrap:wrap; align-items:center;">
         <label for="opt-pac_key" class="muted" style="font-size:12px;">PAC decryption key (<code>vni.key</code>, optional):</label>
-        <input id="opt-pac_key" type="password" autocomplete="off" spellcheck="false" placeholder="32-char hex key (or auto-reads DmdDevice.ini / VNI_KEY)" style="flex:1; min-width:260px; max-width:400px;">
+        <input id="opt-pac_key" type="password" autocomplete="off" spellcheck="false" placeholder="32-char hex key (or auto-reads vni.key / pac2vni.ini / DmdDevice.ini / VNI_KEY)" style="flex:1; min-width:260px; max-width:460px;">
       </div>
-      <div class="muted" style="font-size:12px; margin-top:4px;">When supplied, converts encrypted Pin2DMD <code>.pac</code> files to VPX 10.9-compatible <code>.pal</code> + <code>.vni</code>. Kept in memory only &mdash; never saved to reports or state files.</div>
+      <div class="muted" style="font-size:12px; margin-top:4px;">When supplied, converts encrypted Pin2DMD <code>.pac</code> files to VPX 10.9-compatible <code>.pal</code> + <code>.vni</code>. Click <strong>i</strong> for supported key file locations and formats.</div>
     </div>
 
     <details class="adv" id="adv-scan-opts" style="margin-top:4px; margin-bottom:10px;">

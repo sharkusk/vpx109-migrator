@@ -445,6 +445,17 @@ class MigratorAppState:
                 self._refresh_transition_meta()
             est = self.last_size_estimate
             mode_label = est.mode_label if est is not None else str(self.options.get("mode", "copy"))
+            vpm_raw = (self.paths.get("source_vpinmame") or "").strip()
+            dest_raw = (self.paths.get("dest_tables") or "").strip()
+            dmd_ini_p = (Path(vpm_raw) / "DmdDevice.ini") if vpm_raw else None
+            extra_dirs = tuple(
+                p for p in (Path(vpm_raw) if vpm_raw else None, Path(dest_raw).parent if dest_raw else None) if p is not None
+            )
+            resolved_pk, resolved_pk_src = core.resolve_pac_key(
+                self.pac_key or None,
+                dmd_ini=dmd_ini_p if (dmd_ini_p and dmd_ini_p.is_file()) else None,
+                extra_search_dirs=extra_dirs,
+            )
             payload: dict[str, Any] = {
                 "config_path": self.config_path,
                 "scan_root": self.scan_root,
@@ -452,6 +463,8 @@ class MigratorAppState:
                 "path_meta": _describe_paths(self.paths, self.provenance),
                 "options": dict(self.options),
                 "has_browse": self.has_browse,
+                "has_pac_key": bool(resolved_pk),
+                "pac_key_source": resolved_pk_src,
                 "job": dict(self.job),
                 "scan_summary": self._summary_payload(),
                 "resume_hint": self._resume_hint(),
@@ -1457,14 +1470,13 @@ class MigratorAppState:
                 counts["not_in_popper"] += 1
             if t.has_pac_only:
                 counts["pac_only"] += 1
-        dmd_ini_p = (
-            Path(self.paths["source_vpinmame"]) / "DmdDevice.ini"
-            if self.paths.get("source_vpinmame")
-            else None
-        )
+        vpm_raw = (self.paths.get("source_vpinmame") or "").strip()
+        dmd_ini_p = (Path(vpm_raw) / "DmdDevice.ini") if vpm_raw else None
+        extra_dirs = tuple(p for p in (Path(vpm_raw) if vpm_raw else None, dest.parent) if p is not None)
         resolved_pk, resolved_pk_src = core.resolve_pac_key(
             self.pac_key or None,
             dmd_ini=dmd_ini_p if (dmd_ini_p and dmd_ini_p.is_file()) else None,
+            extra_search_dirs=extra_dirs,
         )
         return {
             "dest_tables": str(dest),
@@ -1678,10 +1690,12 @@ class MigratorAppState:
             raise ValueError("Scan your 10.9 Tables folder first.")
 
         dmd_ini_p = (Path(vpm_raw) / "DmdDevice.ini") if vpm_raw else None
+        extra_dirs = tuple(p for p in (Path(vpm_raw) if vpm_raw else None, ctx.dest_tables.parent) if p is not None)
         raw_explicit = (pac_key or "").strip() or mem_key or None
         resolved_key, _src = core.resolve_pac_key(
             raw_explicit,
             dmd_ini=dmd_ini_p if (dmd_ini_p and dmd_ini_p.is_file()) else None,
+            extra_search_dirs=extra_dirs,
         )
         if not resolved_key:
             raise ValueError(

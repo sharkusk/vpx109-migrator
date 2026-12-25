@@ -2694,6 +2694,7 @@ class Cabinet:
             resolved_pac_key, resolved_pac_source = resolve_pac_key(
                 str(raw_pac_key) if raw_pac_key else None,
                 dmd_ini=dmd_ini_path if dmd_ini_path.is_file() else None,
+                extra_search_dirs=(layout.vpinmame, layout.dest.parent),
             )
         except ValueError as exc:
             raise SystemExit(str(exc)) from exc

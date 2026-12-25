@@ -384,6 +384,7 @@ from .manage109 import (
 from .pac_bridge import (
     convert_pac_via_subprocess,
     find_pac_converter,
+    load_pac_key_from_file,
     load_vni_key_from_dmddevice,
     resolve_pac_key,
     validate_pac_key,
