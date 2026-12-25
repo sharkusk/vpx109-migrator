@@ -6,7 +6,7 @@ import csv
 import io
 import json
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Sequence
 
@@ -27,6 +27,7 @@ class PupScreensInfo:
     injected_bg_file: str = ""
     injected_bg_screen: int | None = None
     injected_bg_invalid: bool = False
+    retarget_s5_children_to_s1: list[int] = field(default_factory=list)
 
 
 FULLDMD_MODES = ("none", "nix", "pup-video")
@@ -194,23 +195,31 @@ def inspect_pup_screens(pup_dir: Path) -> PupScreensInfo:
         if info.custompos_issue:
             break
 
-    # 2. Detect Screen 5 remapped onto Backglass (2/6) while active child screens target Screen 5
+    # 2. Detect Screen 5 remapped onto Backglass (2/6) while active child screens target Screen 5 (e.g. bttf_a27).
+    #    If Screen 1 is free (not remapped away), we can auto-fix the 10.9 copy by retargeting those children
+    #    from Screen 5 -> Screen 1 (VPX 10.9 PUPManager's ScoreView fallback root).
     if not info.custompos_issue and 5 in screens and screens[5][1] in {2, 6}:
-        children_on_5 = [
+        children_on_5 = sorted(
             sn
             for sn, (act, parent) in screens.items()
             if sn != 5 and parent == 5 and _is_visual_active(act)
-        ]
+        )
         if children_on_5:
-            info.custompos_issue = (
-                f"pupvideos/{pup_dir.name}/screens.pup positions Screen 5 onto Backglass while "
-                f"active FullDMD child screen(s) ({', '.join(str(s) for s in sorted(children_on_5))}) "
-                "target Screen 5; VPX 10.9's PUP plugin will not render ScoreView"
-            )
+            s1_remapped_away = 1 in screens and screens[1][1] is not None
+            if not s1_remapped_away:
+                info.retarget_s5_children_to_s1 = children_on_5
+                info.has_active_scoreview = True
+                info.scoreview_screen_num = 1
+            else:
+                info.custompos_issue = (
+                    f"pupvideos/{pup_dir.name}/screens.pup positions Screen 5 onto Backglass while "
+                    f"active FullDMD child screen(s) ({', '.join(str(s) for s in children_on_5)}) "
+                    "target Screen 5 and Screen 1 is also remapped; VPX 10.9's PUP plugin will not render ScoreView"
+                )
 
     # 3. Check whether PUP has a valid active ScoreView root (Screen 5 preferred, else Screen 1),
     # including packs whose Screen 5 row is 'off' while active child screens target Screen 5 (e.g. taf_L7_bw).
-    if not info.custompos_issue:
+    if not info.custompos_issue and not info.has_active_scoreview:
         for sv_id in (5, 1):
             direct_active = False
             remapped_away = False
@@ -287,6 +296,7 @@ def patch_pup_pack_for_scoreview(
     bg_video_filename: str | None = None,
     cutout: tuple[int, int, int, int],
     include_displays_pup: bool = True,
+    retarget_s5_children_to_s1: bool = False,
 ) -> tuple[dict[str, bytes], int | None]:
     """Build patched PuP-Pack CSVs (and ``displays.pup``) for a migrated 10.9 PuP-Pack copy.
 
@@ -406,6 +416,14 @@ def patch_pup_pack_for_scoreview(
                         break
 
     modified_screens = False
+    if retarget_s5_children_to_s1 and s5_remapped and not s1_remapped:
+        for sn_k, r in row_by_sn.items():
+            if sn_k == 5 or len(r) <= 7:
+                continue
+            if _is_vis(r[5]) and _parent_of(r, sn_k) == 5:
+                rest = r[7].strip().split(",", 1)[1] if "," in r[7] else ""
+                r[7] = f"1,{rest}" if rest else "1"
+                modified_screens = True
     if topper_custompos and 0 in row_by_sn:
         eff_topper_cpos = topper_custompos
         if s5_remapped and not s1_remapped and eff_topper_cpos.startswith("5,"):

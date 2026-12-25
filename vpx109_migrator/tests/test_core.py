@@ -73,9 +73,11 @@ from ..executor import (
 )
 from ..manage109 import (
     build_manage109_context,
+    collect_cabinet_dmd_presets,
     execute_109_plans,
     manage_109_b2s_overlays_action,
     manage_109_convert_pac_action,
+    manage_109_update_dmd_position_action,
     plan_109_display_actions,
     scan_109_tables,
 )
@@ -2977,5 +2979,77 @@ def run_self_test() -> int:
         assert not (top_pup / "FullDMD_VPX109" / "bg.png").exists()
         top_trigs_txt = (top_pup / "triggers.pup").read_text(encoding="utf-8")
         assert top_trigs_txt.count("FullDMD_VPX109") == 1, top_trigs_txt
+
+        # 7) bttf_a27-style auto-fix (Screen 5 remapped to Backglass with child Screen 13 -> Screen 5)
+        bttf_dest = sv_dest / "BttfAutoFix"
+        bttf_pup = bttf_dest / "pupvideos" / "bttf_a27"
+        bttf_pup.mkdir(parents=True)
+        (bttf_dest / "BttfAutoFix.vpx").write_bytes(
+            build_compound_file({"GameStg": {"GameData": b'Const cGameName = "bttf_a27"\n'}})
+        )
+        (bttf_pup / "screens.pup").write_text(
+            "ScreenNum,ScreenDes,PlayList,PlayFile,Loopit,Active,Priority,CustomPos\r\n"
+            "1,DMD,,,0,off,,\r\n"
+            "2,Backglass,BackToGlass,,0,show,,\"2,6,9,89,75\"\r\n"
+            "5,Overlay,PuPOverlays,OVERSTART.png,0,ForcePop,,\"2,0,0,100,100\"\r\n"
+            "13,FullDmds,FullDmds,delorean.mp4,0,show,,\"5,0,0,100,100\"\r\n",
+            encoding="utf-8",
+        )
+        ps_bttf = inspect_pup_screens(bttf_pup)
+        assert not ps_bttf.custompos_issue and ps_bttf.retarget_s5_children_to_s1 == [13], ps_bttf
+        assert ps_bttf.has_active_scoreview and ps_bttf.scoreview_screen_num == 1
+        bttf_ctx = build_manage109_context(sv_dest, dmd_origin=(6400, 0))
+        bttf_scanned = scan_109_tables(sv_dest, bttf_ctx, only=["BttfAutoFix"])
+        assert bttf_scanned[0].needs_attention and "remapped Screen 5" in bttf_scanned[0].attention_reason
+        bttf_plans = plan_109_display_actions(bttf_scanned, bttf_ctx, fulldmd_mode="pup-video", stems=["BttfAutoFix"])
+        for pl in bttf_plans:
+            for tr in pl.transfers:
+                execute_transfer(tr, dry_run=False)
+        bttf_scr_fixed = (bttf_pup / "screens.pup").read_text(encoding="utf-8")
+        assert "\"1,0,0,100,100\"" in bttf_scr_fixed and "\"2,0,0,100,100\"" in bttf_scr_fixed, bttf_scr_fixed
+        assert (bttf_pup / "displays.pup").is_file()
+        assert not inspect_pup_screens(bttf_pup).retarget_s5_children_to_s1
+
+        # 8) Manage 10.9 DMD position targets, cabinet presets, and independent PuP vs B2S updates
+        # Add a full-frame 800x300 3-screen .directb2s onto BttfAutoFix (PuP + B2S table like TAF_L7)
+        b2s_800x300_hdr = (
+            b"\x89PNG\r\n\x1a\n"
+            + struct.pack(">I", 13)
+            + b"IHDR"
+            + struct.pack(">IIBBBBB", 800, 300, 8, 2, 0, 0, 0)
+            + b"\x00\x00\x00\x00"
+        )
+        (bttf_dest / "BttfAutoFix.directb2s").write_text(
+            f'<DirectB2SData><Images><DMDImage Value="{base64.b64encode(b2s_800x300_hdr).decode("ascii")}"/></Images></DirectB2SData>\n',
+            encoding="utf-8",
+        )
+        all_sv = scan_109_tables(sv_dest, bttf_ctx)
+        bttf_st = next(t for t in all_sv if t.stem == "BttfAutoFix")
+        assert "pup" in bttf_st.dmd_targets and "b2s" in bttf_st.dmd_targets and "nix" not in bttf_st.dmd_targets, bttf_st.dmd_targets
+        assert bttf_st.dmd_targets["b2s"]["is_pup_fallback"] is True
+        assert bttf_st.dmd_targets["b2s"]["canvas"] == [800, 300]
+        taf_st_cur = next(t for t in all_sv if t.stem == "TafTest")
+        assert "nix" in taf_st_cur.dmd_targets and "b2s" not in taf_st_cur.dmd_targets, taf_st_cur.dmd_targets
+        presets = collect_cabinet_dmd_presets(all_sv, bttf_ctx)
+        assert presets["detected_scoreview"] and presets["builtin_b2s"] and presets["builtin_scoreview"], presets
+
+        # Update B2S DMD position on PuP+B2S table: embeds <DMD Target="ScoreView"> without clobbering Priority.PUP or displays.pup
+        orig_pup_disp = (bttf_pup / "displays.pup").read_text(encoding="utf-8")
+        res_b2s_pos = manage_109_update_dmd_position_action(
+            sv_dest, bttf_ctx, "BttfAutoFix", "b2s", (160, 84, 480, 132), dry_run=False
+        )
+        assert res_b2s_pos["counts"]["failed"] == 0
+        bttf_b2s_txt = (bttf_dest / "BttfAutoFix.directb2s").read_text(encoding="utf-8")
+        assert 'X="160" Y="84" W="480" H="132"' in bttf_b2s_txt, bttf_b2s_txt
+        assert (bttf_pup / "displays.pup").read_text(encoding="utf-8") == orig_pup_disp
+        assert "Priority.PUP = 40" in (bttf_dest / "BttfAutoFix.ini").read_text(encoding="utf-8")
+
+        # Update .nix DMD position on TafTest
+        res_nix_pos = manage_109_update_dmd_position_action(
+            sv_dest, bttf_ctx, "TafTest", "nix", (128, 340, 1664, 416), dry_run=False
+        )
+        assert res_nix_pos["counts"]["failed"] == 0
+        assert "[128, 340, 1664, 416]" in (taf_dest_dir / "TafTest.nix").read_text(encoding="utf-8")
+        assert "Priority.Nixie = 40" in (taf_dest_dir / "TafTest.ini").read_text(encoding="utf-8")
     print("self-test passed")
     return 0

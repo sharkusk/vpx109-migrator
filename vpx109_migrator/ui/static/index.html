@@ -505,6 +505,32 @@
   </div>
 </div>
 
+<div id="m109-dmd-pos-modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="dmd-pos-title">
+  <div class="modal modal-wide">
+    <h3 id="dmd-pos-title">Update ScoreView DMD Position</h3>
+    <div id="dmd-pos-sub" class="muted" style="font-size:12.5px; margin-bottom:10px;"></div>
+    <div id="dmd-pos-target-tabs" class="row" style="gap:6px; flex-wrap:wrap; margin-bottom:10px;"></div>
+    <div class="dmd-pos-preview-wrap">
+      <div id="dmd-pos-preview-box" class="dmd-pos-preview-box">
+        <div id="dmd-pos-preview-rect" class="dmd-pos-preview-rect"></div>
+      </div>
+      <div id="dmd-pos-preview-meta" class="muted" style="font-size:11.5px; margin-top:5px;"></div>
+    </div>
+    <div id="dmd-pos-presets-wrap" style="margin-top:10px;"></div>
+    <div class="dmd-pos-coords" style="margin-top:10px;">
+      <label><span>X</span><input id="dmd-pos-x" type="number" min="0" step="1"></label>
+      <label><span>Y</span><input id="dmd-pos-y" type="number" min="0" step="1"></label>
+      <label><span>Width</span><input id="dmd-pos-w" type="number" min="1" step="1"></label>
+      <label><span>Height</span><input id="dmd-pos-h" type="number" min="1" step="1"></label>
+    </div>
+    <div id="dmd-pos-note" class="muted" style="font-size:12px; margin-top:8px;"></div>
+    <div class="modal-actions">
+      <button id="btn-dmd-pos-cancel" type="button">Cancel</button>
+      <button id="btn-dmd-pos-apply" type="button" class="btn-ok">Apply DMD Position</button>
+    </div>
+  </div>
+</div>
+
 <div id="confirm-modal" class="modal-backdrop">
   <div class="modal modal-wide">
     <h3>Confirm VPX 10.9 Migration</h3>

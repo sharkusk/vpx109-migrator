@@ -457,6 +457,26 @@ def run_ui_self_test() -> int:
             )
             assert "result" in m_med, m_med
 
+            # 8g2. Manage 10.9 DMD position presets & per-table update via HTTP API
+            assert "dmd_presets" in m_scan_pac and m_scan_pac["dmd_presets"]["builtin_scoreview"], m_scan_pac
+            afm_row = next(r for r in m_scan_pac["tables"] if r["stem"] == "Attack from Mars (Bally 1995)")
+            assert "pup" in afm_row["dmd_targets"], afm_row
+            m_dmd_pos = post_json(
+                "/api/manage109/dmd-position",
+                {
+                    "stem": "Attack from Mars (Bally 1995)",
+                    "target": "pup",
+                    "x": 100,
+                    "y": 500,
+                    "w": 1720,
+                    "h": 430,
+                    "dry_run": False,
+                },
+            )
+            assert m_dmd_pos["result"]["counts"]["failed"] == 0, m_dmd_pos
+            afm_row2 = next(r for r in m_dmd_pos["scan"]["tables"] if r["stem"] == "Attack from Mars (Bally 1995)")
+            assert afm_row2["dmd_targets"]["pup"]["rect"] == [100, 500, 1720, 430], afm_row2["dmd_targets"]
+
             # 8h. Issue #2 Bug 1 & Bug 4: Web UI honors [exclude] from INI even when include_tests=True
             excl_ini = root / "exclude_test.ini"
             excl_ini.write_text(

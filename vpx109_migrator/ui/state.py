@@ -1456,6 +1456,7 @@ class MigratorAppState:
             "needs_attention": bool(t.needs_attention),
             "attention_reason": t.attention_reason,
             "notes": list(t.notes),
+            "dmd_targets": dict(t.dmd_targets),
         }
 
     def _manage109_summary(
@@ -1504,6 +1505,7 @@ class MigratorAppState:
             "has_pac_converter": core.find_pac_converter() is not None,
             "has_pac_key": bool(resolved_pk),
             "pac_key_source": resolved_pk_src,
+            "dmd_presets": core.collect_cabinet_dmd_presets(tables, ctx),
             "vpx109_ini_check": core.vpx109_ini_check_to_dict(ini_check) if ini_check is not None else None,
         }
 
@@ -1728,6 +1730,38 @@ class MigratorAppState:
             resolved_key,
             stems=stems or (),
             remove_pac=bool(remove_pac),
+            dry_run=dry_run,
+        )
+        payload: dict[str, Any] = {"dry_run": dry_run, "result": res}
+        if not dry_run:
+            fresh = core.scan_109_tables(ctx.dest_tables, ctx)
+            with self.lock:
+                self.manage109_tables = fresh
+            payload["scan"] = self._manage109_summary(ctx.dest_tables, fresh, ctx, self.last_vpx109_ini_check)
+        return payload
+
+    def manage109_update_dmd_position(
+        self,
+        *,
+        stem: str,
+        target: str,
+        x: int,
+        y: int,
+        w: int,
+        h: int,
+        dry_run: bool = False,
+    ) -> dict[str, Any]:
+        """Preview or apply a per-table ScoreView DMD position update (``nix``, ``b2s``, or ``pup``)."""
+        with self.lock:
+            ctx = self.manage109_ctx
+        if ctx is None:
+            raise ValueError("Scan your 10.9 Tables folder first.")
+        res = core.manage_109_update_dmd_position_action(
+            ctx.dest_tables,
+            ctx,
+            stem,
+            target,
+            (int(x), int(y), int(w), int(h)),
             dry_run=dry_run,
         )
         payload: dict[str, Any] = {"dry_run": dry_run, "result": res}

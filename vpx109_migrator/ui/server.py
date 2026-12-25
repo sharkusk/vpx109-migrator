@@ -480,6 +480,22 @@ def make_handler(state: MigratorAppState, shutdown_fn: Any) -> type[BaseHTTPRequ
                     )
                     self._send_json(res)
                     return
+                if path == "/api/manage109/dmd-position":
+                    stem = str(body.get("stem") or "").strip()
+                    target = str(body.get("target") or "").strip()
+                    if not stem or not target:
+                        raise ValueError("stem and target are required.")
+                    res = state.manage109_update_dmd_position(
+                        stem=stem,
+                        target=target,
+                        x=int(body.get("x", 0)),
+                        y=int(body.get("y", 0)),
+                        w=int(body.get("w", 0)),
+                        h=int(body.get("h", 0)),
+                        dry_run=bool(body.get("dry_run", False)),
+                    )
+                    self._send_json(res)
+                    return
                 if path == "/api/open-file":
                     target_raw = (body.get("path") or "").strip()
                     if not target_raw:

@@ -494,7 +494,8 @@ def build_real_pup_scoreview_transfers(
             patch_note = "; removed injected FullDMD background"
             return transfers, displays_note, patch_note, True
 
-        if want_topper_sv or sv_media_spec is not None:
+        want_retarget_s5 = bool(pup_screens.retarget_s5_children_to_s1 and not pup_screens.custompos_issue)
+        if want_topper_sv or sv_media_spec is not None or want_retarget_s5:
             media_name = sv_media_spec[2] if sv_media_spec is not None else None
             patched, bg_sn = patch_pup_pack_for_scoreview(
                 source_pup_dir,
@@ -502,6 +503,7 @@ def build_real_pup_scoreview_transfers(
                 bg_video_filename=media_name,
                 cutout=(0, 0, 0, 0),
                 include_displays_pup=False,
+                retarget_s5_children_to_s1=want_retarget_s5,
             )
             did_bg = bg_sn is not None and sv_media_spec is not None
             if did_bg and sv_media_spec is not None:
@@ -527,6 +529,9 @@ def build_real_pup_scoreview_transfers(
                     )
                 )
             bits: list[str] = []
+            if want_retarget_s5 and patched:
+                ch_str = ", ".join(str(s) for s in pup_screens.retarget_s5_children_to_s1)
+                bits.append(f"retargeted ScoreView child screen(s) {ch_str} from remapped Screen 5 -> Screen 1")
             if want_topper_sv and topper_custompos and patched:
                 bits.append(f"remapped Screen 0 Topper onto ScoreView ({topper_custompos})")
             if did_bg and sv_media_spec is not None:

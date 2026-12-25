@@ -151,7 +151,7 @@ Expanding a table lists every planned or completed file transfer (`COPY`, `LINK`
 
 Manage tables directly inside `10.9\Tables\` — whether migrated earlier or added brand new to 10.9:
 
-- **Per-Table &amp; Batch FullDMD Switching:** Change individual tables or batches between **Animated Video**, **Static PNG (`.nix`)**, and **Off**.
+- **Per-Table &amp; Batch FullDMD Switching:** Change individual tables or batches between **Animated Video**, **Static PNG (`.nix`)**, and **Off**, or adjust per-table ScoreView DMD positions (`.nix`, 3-screen `.directb2s`, `displays.pup`) using presets detected from your cabinet.
 - **New Tables, B2S, PuP &amp; `.pac` Maintenance:** Apply/re-apply/remove 3-screen B2S overlays, patch real PuP-Packs, and convert encrypted `.pac` colorizations.
 - **Media, Popper &amp; `VPinballX.ini`:** Sync Popper media/`.info`, register new 10.9 tables in Popper, and run the `VPinballX.ini` Health Check.
 

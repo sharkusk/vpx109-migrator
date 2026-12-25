@@ -228,9 +228,15 @@ When animated `.mp4` decoding isn't wanted (or on non-ROM tables / static PNG ba
 
 Real community PuP-Packs exhibit several patterns in `screens.pup` that require careful handling on VPX 10.9:
 
-### 1. `screens.pup` Configurations VPX 10.9 Rejects
+### 1. `screens.pup` Configurations VPX 10.9 Rejects (and Auto-Fix)
 - **`CustomPos` cycles:** e.g., Screen 5 targeting Screen 2 while Screen 2 targets Screen 5. VPX 10.9's PUP plugin rejects cyclic `CustomPos` chains and may fail to render ScoreView.
-- **Screen 5 remapped to Backglass (`2` or `6`) with active child screens targeting Screen 5:** VPX 10.9 will not render those ScoreView children.
+- **Screen 5 remapped to Backglass (`2` or `6`) with active child screens targeting Screen 5:** e.g., *Back to the Future* (`bttf_a27`, where Screen 5 is an overlay on Backglass `2,0,0,100,100` while Screen 13 `FullDmds` targets `5,0,0,100,100`). Because VPX 10.9's `PUPManager::Render` rejects Screen 5 when its ancestor is Backglass and automatically falls back to **Screen 1** for ScoreView, retargeting those active child rows from `5,...` → `1,...` in the 10.9 copy restores ScoreView playback while keeping Screen 5 intact on Backglass. (If Screen 1 is also remapped onto Backglass, ScoreView cannot be rooted on either screen.)
+
+### 2. Independent DMD Positions for PuP Mode vs. B2S Mode
+On tables that have **both** a PuP-Pack and a restored 3-screen `.directb2s` speaker panel (e.g., *Addams Family* `TAF_L7` + `800×300` `.directb2s`), VPX 10.9 reads two independent DMD rectangles:
+- **PuP mode** uses `pupvideos\<pack>\displays.pup` (ScoreView canvas coordinates).
+- **B2S mode** uses `<Displays><DMD Target="ScoreView" .../>` inside `<TableName>.directb2s` (`<DMDImage>` native pixel coordinates).
+Both can coexist in the same 10.9 table folder without interfering with each other.
 
 ### 2. Non-Obvious Active ScoreView Patterns
 - **Child-screen ScoreView (`Screen 5 = off`):** Many packs disable Screen 5 itself (`Active = off`) while active child screens use `CustomPos = "5,x,y,w,h"` (e.g., *Addams Family [BW]*, *Thundercats*, *South Park*). Detection must inspect both Screen 5/1 directly **and** active child rows targeting Screen 5/1.

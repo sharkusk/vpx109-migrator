@@ -41,6 +41,7 @@ from .displays import (
     load_vpx109_display_origins,
     manage_b2s_overlays,
     merge_ini_section,
+    render_nix_layout,
     resolve_cabinet_monitors,
     resolve_default_dmd_cutout,
 )
@@ -62,6 +63,7 @@ from .pup import (
     _dir_has_real_files,
     inspect_pup_screens,
     normalize_fulldmd_mode,
+    render_pup_displays_json,
 )
 from .scoreview import (
     B2S_SCOREVIEW_INI_SETTINGS,
@@ -83,6 +85,95 @@ from .script_parser import extract_script, parse_script
 _NIX_CANVAS_RE = re.compile(
     r"(?is)\bScoreView:\s.*?Width:\s*(\d+)\s+Height:\s*(\d+).*?DMD:\s.*?X:\s*(\d+)\s+Y:\s*(\d+)\s+Width:\s*(\d+)\s+Height:\s*(\d+)"
 )
+_NIX_YAML_BLOCK_RE = re.compile(r"(?m)^\s*-\s*ScoreView\b")
+_NIX_WIDTH_RE = re.compile(r"(?m)^\s*Width:\s*(\d+)\b")
+_NIX_HEIGHT_RE = re.compile(r"(?m)^\s*Height:\s*(\d+)\b")
+_NIX_IMAGE_RE = re.compile(r"(?m)^\s*Image:\s*(.+?)\s*$")
+_NIX_DMD_RECT_RE = re.compile(r"(?is)-\s*DMD\s*:\s*.*?Rect\s*:\s*\[\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*\]")
+_B2S_DMD_TAG_RE = re.compile(r"(?is)<DMD\b[^>]*Target\s*=\s*[\"']ScoreView[\"'][^>]*/?>")
+_XML_ATTR_INT_RE = re.compile(r"(?i)\b([XYWH])\s*=\s*[\"'](\d+)[\"']")
+
+
+def _read_nix_dmd_info(nix_path: Path) -> tuple[int, int, int, int, int, int, str] | None:
+    """Parse ``(canvas_w, canvas_h, x, y, w, h, bg_rel)`` from a Nixie ``.nix`` layout."""
+    if not nix_path.is_file():
+        return None
+    try:
+        text = read_text(nix_path)
+    except OSError:
+        return None
+    starts = [m.start() for m in _NIX_YAML_BLOCK_RE.finditer(text)]
+    if starts:
+        starts.append(len(text))
+        for i in range(len(starts) - 1):
+            block = text[starts[i] : starts[i + 1]]
+            mw = _NIX_WIDTH_RE.search(block)
+            mh = _NIX_HEIGHT_RE.search(block)
+            mr = _NIX_DMD_RECT_RE.search(block)
+            if not (mw and mh and mr):
+                continue
+            cw, ch = int(mw.group(1)), int(mh.group(1))
+            rx, ry, rw, rh = int(mr.group(1)), int(mr.group(2)), int(mr.group(3)), int(mr.group(4))
+            if cw >= 400 and ch >= 200 and rw > 0 and rh > 0:
+                mi = _NIX_IMAGE_RE.search(block)
+                bg_rel = mi.group(1).strip() if mi else ""
+                return (cw, ch, rx, ry, rw, rh, bg_rel)
+    m_old = _NIX_CANVAS_RE.search(text)
+    if m_old:
+        vals = tuple(int(m_old.group(i)) for i in range(1, 7))
+        if vals[0] > 0 and vals[1] > 0 and vals[4] > 0 and vals[5] > 0:
+            mi = _NIX_IMAGE_RE.search(text)
+            return (vals[0], vals[1], vals[2], vals[3], vals[4], vals[5], mi.group(1).strip() if mi else "")
+    return None
+
+
+def _read_b2s_dmd_rect(b2s_path: Path) -> tuple[int, int, int, int] | None:
+    """Read ``(X, Y, W, H)`` from ``<DMD Target="ScoreView" .../>`` near the tail of ``.directb2s``."""
+    if not b2s_path.is_file():
+        return None
+    try:
+        size = b2s_path.stat().st_size
+        with b2s_path.open("rb") as fh:
+            if size > 16384:
+                fh.seek(size - 16384)
+            tail = fh.read().decode("utf-8", errors="ignore")
+    except OSError:
+        return None
+    m = _B2S_DMD_TAG_RE.search(tail)
+    if not m:
+        return None
+    attrs = {k.upper(): int(v) for k, v in _XML_ATTR_INT_RE.findall(m.group(0))}
+    if all(k in attrs for k in ("X", "Y", "W", "H")) and attrs["W"] > 0 and attrs["H"] > 0:
+        return (attrs["X"], attrs["Y"], attrs["W"], attrs["H"])
+    return None
+
+
+def _read_pup_dmd_rect(pup_dir: Path, cw: int, ch: int) -> tuple[int, int, int, int] | None:
+    """Read ``(x, y, w, h)`` in canvas pixel coordinates from ``pup_dir/displays.pup``."""
+    dp = pup_dir / "displays.pup"
+    if not dp.is_file():
+        return None
+    try:
+        data = json.loads(dp.read_text(encoding="utf-8"))
+        displays = (data.get("Displays") or data.get("displays")) if isinstance(data, dict) else None
+        if isinstance(displays, list) and displays:
+            first = displays[0]
+            if all(k in first for k in ("X", "Y", "W", "H")):
+                ix, iy, iw, ih = int(first["X"]), int(first["Y"]), int(first["W"]), int(first["H"])
+                if iw > 0 and ih > 0:
+                    return (ix, iy, iw, ih)
+            if all(k in first for k in ("x", "y", "w", "h")):
+                fx, fy, fw, fh = float(first["x"]), float(first["y"]), float(first["w"]), float(first["h"])
+                if fw > 0 and fh > 0 and fw <= 100.0 and fh <= 100.0:
+                    return (
+                        round(fx / 100.0 * cw),
+                        round(fy / 100.0 * ch),
+                        round(fw / 100.0 * cw),
+                        round(fh / 100.0 * ch),
+                    )
+    except Exception:
+        pass
+    return None
 
 
 @dataclass
@@ -115,6 +206,7 @@ class Table109Status:
     needs_attention: bool = False
     attention_reason: str = ""
     notes: list[str] = field(default_factory=list)
+    dmd_targets: dict[str, dict[str, Any]] = field(default_factory=dict)
 
 
 @dataclass
@@ -346,41 +438,15 @@ def _read_existing_cutout(
 
     # 2. Existing displays.pup
     if pup_dir is not None:
-        dp = pup_dir / "displays.pup"
-        if dp.is_file():
-            try:
-                data = json.loads(dp.read_text(encoding="utf-8"))
-                displays = (data.get("Displays") or data.get("displays")) if isinstance(data, dict) else None
-                if isinstance(displays, list) and displays:
-                    first = displays[0]
-                    if all(k in first for k in ("X", "Y", "W", "H")):
-                        ix, iy, iw, ih = int(first["X"]), int(first["Y"]), int(first["W"]), int(first["H"])
-                        if iw > 0 and ih > 0:
-                            return (cw, ch, ix, iy, iw, ih)
-                    if all(k in first for k in ("x", "y", "w", "h")):
-                        fx, fy, fw, fh = float(first["x"]), float(first["y"]), float(first["w"]), float(first["h"])
-                        if fw > 0 and fh > 0 and fw <= 100.0 and fh <= 100.0:
-                            return (
-                                cw, ch,
-                                round(fx / 100.0 * cw),
-                                round(fy / 100.0 * ch),
-                                round(fw / 100.0 * cw),
-                                round(fh / 100.0 * ch),
-                            )
-            except Exception:
-                pass
+        pup_rect = _read_pup_dmd_rect(pup_dir, cw, ch)
+        if pup_rect is not None:
+            return (cw, ch, pup_rect[0], pup_rect[1], pup_rect[2], pup_rect[3])
 
     # 3. Existing .nix layout
     nix_path = table_dir / f"{stem}.nix"
-    if nix_path.is_file():
-        try:
-            m = _NIX_CANVAS_RE.search(read_text(nix_path))
-            if m:
-                vals = tuple(int(m.group(i)) for i in range(1, 7))
-                if vals[0] > 0 and vals[1] > 0 and vals[4] > 0 and vals[5] > 0:
-                    return vals  # type: ignore[return-value]
-        except Exception:
-            pass
+    nix_info = _read_nix_dmd_info(nix_path)
+    if nix_info is not None:
+        return (nix_info[0], nix_info[1], nix_info[2], nix_info[3], nix_info[4], nix_info[5])
 
     # 4. DmdDevice.ini per-ROM override (if still available)
     if ctx.dmd_overrides and rom:
@@ -451,23 +517,24 @@ def scan_109_tables(
 
         b2s_overlay_state = "none"
         b2s_dmd_img_size: tuple[int, int] | None = None
+        b2s_dmd_rect: tuple[int, int, int, int] | None = None
         is_b2s_self_contained = False
         if b2s_path is not None:
             has_dmd_img, has_dmd_scores = directb2s_dmd_info(b2s_path)
             has_tail_ov = _directb2s_tail_has_overlay(b2s_path)
             sidecar_exists = (table_dir / f"{stem}{B2S_OVERLAY_SIDECAR_SUFFIX}").is_file()
+            if has_dmd_img and not has_dmd_scores:
+                b2s_dmd_img_size = directb2s_dmd_image_size(b2s_path)
             if has_tail_ov:
                 b2s_overlay_state = "active" if sidecar_exists else "native"
+                b2s_dmd_rect = _read_b2s_dmd_rect(b2s_path)
             elif has_dmd_scores:
                 is_b2s_self_contained = True
                 b2s_overlay_state = "native"
             elif sidecar_exists:
-                b2s_dmd_img_size = directb2s_dmd_image_size(b2s_path)
                 b2s_overlay_state = "needs_reapply"
             elif has_dmd_img:
-                img_sz = directb2s_dmd_image_size(b2s_path)
-                b2s_dmd_img_size = img_sz
-                if is_fullframe_b2s_dmd_image(img_sz) and not (pup_dir is not None and not pup_is_generated):
+                if is_fullframe_b2s_dmd_image(b2s_dmd_img_size) and not (pup_dir is not None and not pup_is_generated):
                     b2s_overlay_state = "eligible"
 
         # Check for unconverted encrypted .pac colorizations inside 10.9 vni/
@@ -525,6 +592,10 @@ def scan_109_tables(
                 if is_native_pupdmd and is_migrator_generated_displays_pup(pup_dir / "displays.pup"):
                     needs_attention = True
                     attention_reason = "Native PuPDMD original has stale generated displays.pup (click Patch)"
+                elif ps.retarget_s5_children_to_s1:
+                    needs_attention = True
+                    ch_s = ", ".join(str(s) for s in ps.retarget_s5_children_to_s1)
+                    attention_reason = f"PuP-Pack child screen(s) ({ch_s}) target remapped Screen 5 (click Patch to move to Screen 1)"
                 elif not is_native_pupdmd and not (pup_dir / "displays.pup").is_file():
                     needs_attention = True
                     attention_reason = "Real PuP-Pack missing displays.pup"
@@ -573,6 +644,37 @@ def scan_109_tables(
         if ctx.popper_109_stems is not None:
             in_popper_109 = stem.casefold() in ctx.popper_109_stems
 
+        # Populate editable DMD position targets ONLY for renderers that make sense on this table
+        dmd_targets: dict[str, dict[str, Any]] = {}
+        cw_def, ch_def, dx_def, dy_def, dw_def, dh_def = ctx.default_cutout
+        if has_nix:
+            nix_info = _read_nix_dmd_info(nix_path)
+            if nix_info is not None:
+                dmd_targets["nix"] = {
+                    "canvas": [nix_info[0], nix_info[1]],
+                    "rect": [nix_info[2], nix_info[3], nix_info[4], nix_info[5]],
+                    "bg_rel": nix_info[6],
+                }
+        if b2s_path is not None and not is_b2s_self_contained and is_fullframe_b2s_dmd_image(b2s_dmd_img_size) and b2s_dmd_img_size is not None:
+            iw, ih = b2s_dmd_img_size
+            cur_b2s_rect = b2s_dmd_rect
+            if cur_b2s_rect is None:
+                # Default to a centered speaker-panel cutout in <DMDImage> pixel space
+                cur_b2s_rect = (round(iw * 0.20), round(ih * 0.28), round(iw * 0.60), round(ih * 0.44))
+            dmd_targets["b2s"] = {
+                "canvas": [iw, ih],
+                "rect": [cur_b2s_rect[0], cur_b2s_rect[1], cur_b2s_rect[2], cur_b2s_rect[3]],
+                "has_overlay": b2s_dmd_rect is not None,
+                "is_pup_fallback": bool(pup_dir is not None and not pup_is_generated),
+            }
+        if pup_dir is not None and not is_native_pupdmd:
+            pup_rect = _read_pup_dmd_rect(pup_dir, cw_def, ch_def)
+            if pup_rect is not None:
+                dmd_targets["pup"] = {
+                    "canvas": [cw_def, ch_def],
+                    "rect": [pup_rect[0], pup_rect[1], pup_rect[2], pup_rect[3]],
+                }
+
         results.append(
             Table109Status(
                 stem=stem,
@@ -601,6 +703,7 @@ def scan_109_tables(
                 needs_attention=needs_attention,
                 attention_reason=attention_reason,
                 notes=notes,
+                dmd_targets=dmd_targets,
             )
         )
 
@@ -1011,3 +1114,243 @@ def manage_109_convert_pac_action(
     scanned = scan_109_tables(dest_tables, ctx, only=stems)
     plans = plan_109_pac_conversion(scanned, remove_pac=remove_pac)
     return execute_109_plans(plans, dry_run=dry_run, pac_key=norm_key)
+
+
+def _describe_vertical_zone(cy_frac: float) -> str:
+    if cy_frac < 0.34:
+        return "Top"
+    if cy_frac < 0.44:
+        return "Upper"
+    if cy_frac <= 0.58:
+        return "Center"
+    if cy_frac <= 0.68:
+        return "Lower"
+    return "Bottom"
+
+
+def collect_cabinet_dmd_presets(
+    tables: Sequence[Table109Status], ctx: Manage109Context
+) -> dict[str, Any]:
+    """Detect common DMD positions/sizes used across scanned 10.9 tables plus built-in presets."""
+
+    cw, ch, _dx, _dy, _dw, _dh = ctx.default_cutout
+
+    # Cluster ScoreView (.nix + displays.pup) rects within +/-4px
+    sv_clusters: list[dict[str, Any]] = []
+    for tbl in tables:
+        for key in ("nix", "pup"):
+            info = tbl.dmd_targets.get(key)
+            if not info:
+                continue
+            tc = info.get("canvas") or [cw, ch]
+            tr = info.get("rect") or []
+            if len(tc) != 2 or len(tr) != 4 or tc[0] <= 0 or tc[1] <= 0 or tr[2] <= 0 or tr[3] <= 0:
+                continue
+            # Scale onto cabinet ScoreView canvas if table used another canvas size
+            rx = round(tr[0] * cw / tc[0])
+            ry = round(tr[1] * ch / tc[1])
+            rw = round(tr[2] * cw / tc[0])
+            rh = round(tr[3] * ch / tc[1])
+            matched = None
+            for cl in sv_clusters:
+                cx, cy, cw0, ch0 = cl["rect"]
+                if abs(rx - cx) <= 4 and abs(ry - cy) <= 4 and abs(rw - cw0) <= 4 and abs(rh - ch0) <= 4:
+                    matched = cl
+                    break
+            if matched is not None:
+                matched["count"] += 1
+            else:
+                sv_clusters.append({"rect": [rx, ry, rw, rh], "count": 1})
+
+    sv_clusters.sort(key=lambda item: (-item["count"], item["rect"][1], item["rect"][0]))
+    detected_sv: list[dict[str, Any]] = []
+    for idx, cl in enumerate(sv_clusters[:6], start=1):
+        rx, ry, rw, rh = cl["rect"]
+        zone = _describe_vertical_zone((ry + rh / 2.0) / float(ch))
+        cnt = cl["count"]
+        detected_sv.append(
+            {
+                "id": f"cab-sv-{idx}",
+                "label": f"Cabinet {zone} ({cnt} table{'s' if cnt != 1 else ''})",
+                "rect": [rx, ry, rw, rh],
+                "norm": [
+                    round(rx / float(cw), 4),
+                    round(ry / float(ch), 4),
+                    round(rw / float(cw), 4),
+                    round(rh / float(ch), 4),
+                ],
+                "count": cnt,
+            }
+        )
+
+    # Cluster active 3-screen B2S overlays by normalized fractions (since <DMDImage> dimensions vary)
+    b2s_clusters: list[dict[str, Any]] = []
+    for tbl in tables:
+        binfo = tbl.dmd_targets.get("b2s")
+        if not binfo or not binfo.get("has_overlay"):
+            continue
+        tc = binfo.get("canvas") or []
+        tr = binfo.get("rect") or []
+        if len(tc) != 2 or len(tr) != 4 or tc[0] <= 0 or tc[1] <= 0 or tr[2] <= 0 or tr[3] <= 0:
+            continue
+        fx, fy, fw, fh = tr[0] / float(tc[0]), tr[1] / float(tc[1]), tr[2] / float(tc[0]), tr[3] / float(tc[1])
+        matched = None
+        for cl in b2s_clusters:
+            ox, oy, ow, oh = cl["norm"]
+            if abs(fx - ox) <= 0.02 and abs(fy - oy) <= 0.02 and abs(fw - ow) <= 0.02 and abs(fh - oh) <= 0.02:
+                matched = cl
+                break
+        if matched is not None:
+            matched["count"] += 1
+        else:
+            b2s_clusters.append({"norm": [round(fx, 4), round(fy, 4), round(fw, 4), round(fh, 4)], "count": 1})
+
+    b2s_clusters.sort(key=lambda item: (-item["count"], item["norm"][1]))
+    detected_b2s: list[dict[str, Any]] = []
+    for idx, cl in enumerate(b2s_clusters[:4], start=1):
+        fx, fy, fw, fh = cl["norm"]
+        zone = _describe_vertical_zone(fy + fh / 2.0)
+        cnt = cl["count"]
+        detected_b2s.append(
+            {
+                "id": f"cab-b2s-{idx}",
+                "label": f"B2S {zone} ({cnt} table{'s' if cnt != 1 else ''})",
+                "norm": [fx, fy, fw, fh],
+                "count": cnt,
+            }
+        )
+
+    # Built-in ScoreView 4:1 presets scaled to cabinet canvas
+    w_std = round(cw * 0.866)
+    h_std = round(w_std / 4.0)
+    x_std = round((cw - w_std) / 2.0)
+    w_wide = round(cw * 0.925)
+    h_wide = round(w_wide / 4.0)
+    x_wide = round((cw - w_wide) / 2.0)
+
+    def _sv_preset(pid: str, label: str, rx: int, ry: int, rw: int, rh: int) -> dict[str, Any]:
+        ry = max(0, min(ry, max(0, ch - rh)))
+        return {
+            "id": pid,
+            "label": label,
+            "rect": [rx, ry, rw, rh],
+            "norm": [
+                round(rx / float(cw), 4),
+                round(ry / float(ch), 4),
+                round(rw / float(cw), 4),
+                round(rh / float(ch), 4),
+            ],
+        }
+
+    builtin_sv = [
+        _sv_preset("std-center", "Center (4:1)", x_std, round((ch - h_std) / 2.0), w_std, h_std),
+        _sv_preset("std-bottom", "Bottom (4:1)", x_wide, round(ch - h_wide - ch * 0.045), w_wide, h_wide),
+        _sv_preset("std-top", "Top (4:1)", x_std, round(ch * 0.06), w_std, h_std),
+        _sv_preset("std-wide-center", "Wide Center (4:1)", x_wide, round((ch - h_wide) / 2.0), w_wide, h_wide),
+    ]
+    builtin_b2s = [
+        {"id": "b2s-speaker-center", "label": "Speaker Panel Center (60% × 44%)", "norm": [0.20, 0.28, 0.60, 0.44]},
+        {"id": "b2s-wide-center", "label": "Wide Center (86% × 38%)", "norm": [0.07, 0.31, 0.86, 0.38]},
+        {"id": "b2s-bottom", "label": "Lower Panel (86% × 38%)", "norm": [0.07, 0.54, 0.86, 0.38]},
+        {"id": "b2s-top", "label": "Upper Panel (86% × 38%)", "norm": [0.07, 0.10, 0.86, 0.38]},
+    ]
+    return {
+        "canvas": [cw, ch],
+        "detected_scoreview": detected_sv,
+        "detected_b2s": detected_b2s,
+        "builtin_scoreview": builtin_sv,
+        "builtin_b2s": builtin_b2s,
+    }
+
+
+def manage_109_update_dmd_position_action(
+    dest_tables: Path,
+    ctx: Manage109Context,
+    stem: str,
+    target: str,
+    rect: tuple[int, int, int, int],
+    *,
+    dry_run: bool = False,
+) -> dict[str, Any]:
+    """Update the ScoreView DMD rectangle for one table's ``nix``, ``b2s``, or ``pup`` target."""
+
+    tgt = (target or "").strip().casefold()
+    if tgt not in {"nix", "b2s", "pup"}:
+        raise ValueError(f"Unsupported DMD target: {target!r} (expected 'nix', 'b2s', or 'pup')")
+    x, y, w, h = (int(rect[0]), int(rect[1]), int(rect[2]), int(rect[3]))
+    if x < 0 or y < 0 or w <= 0 or h <= 0:
+        raise ValueError("DMD coordinates must satisfy X >= 0, Y >= 0, W > 0, H > 0.")
+
+    scanned = scan_109_tables(dest_tables, ctx, only=[stem])
+    tbl = next((t for t in scanned if t.stem.casefold() == stem.casefold()), None)
+    if tbl is None:
+        raise ValueError(f"Table '{stem}' was not found in {dest_tables}.")
+    tinfo = tbl.dmd_targets.get(tgt)
+    if tinfo is None:
+        raise ValueError(f"Target '{tgt}' is not applicable to '{tbl.stem}'.")
+
+    tdir = tbl.table_dir
+    plan = TablePlan(stem=tbl.stem, vpx=tbl.vpx, dest_dir=tdir, rom=tbl.rom or None)
+
+    if tgt == "nix":
+        cw, ch = int(tinfo["canvas"][0]), int(tinfo["canvas"][1])
+        bg_rel = str(tinfo.get("bg_rel") or "").strip() or f"./medias/(Nixie) {tbl.stem}.png"
+        nix_text = render_nix_layout(cw, ch, bg_rel, (x, y, w, h), table_stem=tbl.stem)
+        nix_dest = tdir / f"{tbl.stem}.nix"
+        plan.transfers.append(
+            Transfer(
+                "UPDATE",
+                None,
+                nix_dest,
+                "nix",
+                f"update .nix DMD position ({x},{y} {w}x{h})",
+                payload=nix_text.encode("utf-8"),
+                already_exists=nix_dest.is_file(),
+            )
+        )
+        ini_tr = _plan_ini_merge(
+            tdir, tbl.stem, "ScoreView", NIXIE_SCOREVIEW_INI_SETTINGS, "Prioritize Nixie static FullDMD layout on ScoreView"
+        )
+        if ini_tr is not None:
+            plan.transfers.append(ini_tr)
+
+    elif tgt == "b2s":
+        if tbl.b2s_path is None or tbl.b2s_dmd_img_size is None:
+            raise ValueError(f"Table '{tbl.stem}' has no full-frame 3-screen .directb2s.")
+        img_sz = tbl.b2s_dmd_img_size
+        sidecar_dest = tdir / f"{tbl.stem}{B2S_OVERLAY_SIDECAR_SUFFIX}"
+        ov_trs, _scaled, _dots = build_b2s_overlay_transfers(
+            tbl.b2s_path,
+            sidecar_dest,
+            img_sz,
+            (x, y, w, h),
+            img_sz,
+            force_update=True,
+            skip_unchanged=False,
+        )
+        plan.transfers.extend(ov_trs)
+        # Preserve Priority.PUP on PuP+B2S tables (e.g. TAF_L7) so PuP mode stays default while B2S mode gets the new DMD rect
+        if not tinfo.get("is_pup_fallback"):
+            ini_tr = _plan_ini_merge(
+                tdir, tbl.stem, "ScoreView", B2S_SCOREVIEW_INI_SETTINGS, "3-screen B2S ScoreView priority"
+            )
+            if ini_tr is not None:
+                plan.transfers.append(ini_tr)
+
+    elif tgt == "pup":
+        if tbl.pup_dir is None:
+            raise ValueError(f"Table '{tbl.stem}' has no PuP-Pack folder.")
+        disp_dest = tbl.pup_dir / "displays.pup"
+        plan.transfers.append(
+            Transfer(
+                "UPDATE",
+                None,
+                disp_dest,
+                "pup_displays",
+                f"update displays.pup DMD position ({x},{y} {w}x{h})",
+                payload=render_pup_displays_json((x, y, w, h)).encode("utf-8"),
+                already_exists=disp_dest.is_file(),
+            )
+        )
+
+    return execute_109_plans([plan], dry_run=dry_run)

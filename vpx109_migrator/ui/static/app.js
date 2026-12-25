@@ -1856,6 +1856,8 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
   let m109PendingModes = {}; // { stem: 'pup-video' | 'nix' | 'none' }
   let m109Filter = 'all';
   let m109PendingAction = null;
+  let m109DmdPresets = null;
+  let m109DmdPosCtx = null; // { tbl, target }
 
   function syncManageInputsFromState() {
     const destEl = document.getElementById('path-dest_tables');
@@ -1993,6 +1995,7 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
 
   function renderM109Table(data) {
     m109Tables = data.tables || [];
+    m109DmdPresets = data.dmd_presets || null;
     const valid = new Set(m109Tables.map((t) => t.stem));
     m109Selected = new Set(Array.from(m109Selected).filter((s) => valid.has(s)));
     // Drop pending mode overrides that no longer exist or now match disk state
@@ -2093,6 +2096,10 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
       const pendingVal = m109PendingModes[t.stem];
       const isDirty = Boolean(pendingVal && pendingVal !== curEdit);
       let svCell = '';
+      const dmdTargetKeys = Object.keys(t.dmd_targets || {});
+      const dmdPosBtn = dmdTargetKeys.length
+        ? `<button type="button" class="btn-sm m109-row-dmdpos" data-stem="${esc(t.stem)}" title="Adjust ScoreView DMD position (${esc(dmdTargetKeys.join(', '))})">DMD Pos&hellip;</button>`
+        : '';
       if (curEdit !== null) {
         const chosen = pendingVal || curEdit;
         const canVideo = Boolean(t.rom && t.bg_media_kind === 'video');
@@ -2110,10 +2117,12 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
             <option value="nix" ${chosen === 'nix' ? 'selected' : ''} ${nixDis}>Static PNG (.nix)${nixTitle}</option>
             <option value="none" ${chosen === 'none' ? 'selected' : ''}>Off (Plain DMD)</option>
           </select>
-          ${applyBtn}
+          ${applyBtn}${dmdPosBtn}
         </div>`;
       } else if (t.scoreview_mode === 'pup-real' && t.needs_attention) {
-        svCell = `<div class="m109-row-ctrl">${m109ModeBadge(t.scoreview_mode)} <button type="button" class="btn-primary btn-sm m109-row-patch" data-stem="${esc(t.stem)}">Patch</button></div>`;
+        svCell = `<div class="m109-row-ctrl">${m109ModeBadge(t.scoreview_mode)} <button type="button" class="btn-primary btn-sm m109-row-patch" data-stem="${esc(t.stem)}">Patch</button>${dmdPosBtn}</div>`;
+      } else if (dmdPosBtn) {
+        svCell = `<div class="m109-row-ctrl">${m109ModeBadge(t.scoreview_mode)} ${dmdPosBtn}</div>`;
       } else {
         svCell = m109ModeBadge(t.scoreview_mode);
       }
@@ -2217,6 +2226,12 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
           { pac_key: pk, stems: [stem], remove_pac: rmPac },
           false
         );
+      });
+    });
+    tbody.querySelectorAll('.m109-row-dmdpos').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const tbl = m109Tables.find((x) => x.stem === btn.dataset.stem);
+        if (tbl) openDmdPosModal(tbl);
       });
     });
     updateM109SelectionSummary();
@@ -2395,6 +2410,177 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
       false
     );
   });
+  function dmdPosTargetLabel(key) {
+    if (key === 'nix') return 'Nixie (.nix)';
+    if (key === 'b2s') return '3-Screen B2S (.directb2s)';
+    if (key === 'pup') return 'PuP (displays.pup)';
+    return key;
+  }
+
+  function updateDmdPosPreview() {
+    if (!m109DmdPosCtx) return;
+    const info = (m109DmdPosCtx.tbl.dmd_targets || {})[m109DmdPosCtx.target];
+    if (!info) return;
+    const cw = Math.max(1, Number(info.canvas[0]) || 1920);
+    const ch = Math.max(1, Number(info.canvas[1]) || 1080);
+    const x = Math.max(0, parseInt(document.getElementById('dmd-pos-x').value, 10) || 0);
+    const y = Math.max(0, parseInt(document.getElementById('dmd-pos-y').value, 10) || 0);
+    const w = Math.max(1, parseInt(document.getElementById('dmd-pos-w').value, 10) || 1);
+    const h = Math.max(1, parseInt(document.getElementById('dmd-pos-h').value, 10) || 1);
+    const box = document.getElementById('dmd-pos-preview-box');
+    const rectEl = document.getElementById('dmd-pos-preview-rect');
+    const metaEl = document.getElementById('dmd-pos-preview-meta');
+    const boxW = 360;
+    const boxH = Math.max(100, Math.min(240, Math.round(boxW * ch / cw)));
+    box.style.width = boxW + 'px';
+    box.style.height = boxH + 'px';
+    rectEl.style.left = Math.min(100, (x / cw) * 100).toFixed(2) + '%';
+    rectEl.style.top = Math.min(100, (y / ch) * 100).toFixed(2) + '%';
+    rectEl.style.width = Math.min(100, (w / cw) * 100).toFixed(2) + '%';
+    rectEl.style.height = Math.min(100, (h / ch) * 100).toFixed(2) + '%';
+    rectEl.textContent = `${w}×${h}`;
+    const spaceLbl = m109DmdPosCtx.target === 'b2s' ? '<DMDImage> pixel space' : 'ScoreView canvas';
+    metaEl.textContent = `Canvas: ${cw}×${ch} (${spaceLbl}) · DMD: X=${x}, Y=${y}, W=${w}, H=${h}`;
+  }
+
+  function renderDmdPosTarget(targetKey) {
+    if (!m109DmdPosCtx) return;
+    const tbl = m109DmdPosCtx.tbl;
+    const targets = tbl.dmd_targets || {};
+    if (!targets[targetKey]) return;
+    m109DmdPosCtx.target = targetKey;
+    const info = targets[targetKey];
+    const cw = Math.max(1, Number(info.canvas[0]) || 1920);
+    const ch = Math.max(1, Number(info.canvas[1]) || 1080);
+
+    const tabsWrap = document.getElementById('dmd-pos-target-tabs');
+    const keys = Object.keys(targets);
+    tabsWrap.innerHTML = keys.map((k) =>
+      `<button type="button" class="pill ${k === targetKey ? 'active' : ''}" data-dmd-tgt="${esc(k)}">${esc(dmdPosTargetLabel(k))}</button>`
+    ).join('');
+    tabsWrap.querySelectorAll('[data-dmd-tgt]').forEach((b) => {
+      b.addEventListener('click', () => renderDmdPosTarget(b.dataset.dmdTgt));
+    });
+
+    document.getElementById('dmd-pos-x').value = info.rect[0];
+    document.getElementById('dmd-pos-y').value = info.rect[1];
+    document.getElementById('dmd-pos-w').value = info.rect[2];
+    document.getElementById('dmd-pos-h').value = info.rect[3];
+
+    const presetsWrap = document.getElementById('dmd-pos-presets-wrap');
+    const p = m109DmdPresets || {};
+    const groups = [];
+    const scaleNorm = (norm) => [
+      Math.round(norm[0] * cw),
+      Math.round(norm[1] * ch),
+      Math.max(1, Math.round(norm[2] * cw)),
+      Math.max(1, Math.round(norm[3] * ch)),
+    ];
+
+    if (targetKey === 'b2s') {
+      const detB2s = (p.detected_b2s || []).map((pr) => ({ label: pr.label, rect: scaleNorm(pr.norm) }));
+      const detSv = (p.detected_scoreview || []).slice(0, 3).map((pr) => ({ label: `${pr.label} (scaled)`, rect: scaleNorm(pr.norm) }));
+      if (detB2s.length || detSv.length) {
+        groups.push({ title: 'Detected from Your Cabinet', items: detB2s.concat(detSv) });
+      }
+      groups.push({
+        title: 'Common 3-Screen B2S Presets',
+        items: (p.builtin_b2s || []).map((pr) => ({ label: pr.label, rect: scaleNorm(pr.norm) })),
+      });
+    } else {
+      const detSv = (p.detected_scoreview || []).map((pr) => ({
+        label: pr.label,
+        rect: (p.canvas && p.canvas[0] === cw && p.canvas[1] === ch) ? pr.rect : scaleNorm(pr.norm),
+      }));
+      if (detSv.length) {
+        groups.push({ title: 'Detected from Your Cabinet', items: detSv });
+      }
+      groups.push({
+        title: 'Common ScoreView Presets',
+        items: (p.builtin_scoreview || []).map((pr) => ({
+          label: pr.label,
+          rect: (p.canvas && p.canvas[0] === cw && p.canvas[1] === ch) ? pr.rect : scaleNorm(pr.norm),
+        })),
+      });
+    }
+
+    presetsWrap.innerHTML = groups.map((g, gi) => `
+      <div class="dmd-pos-preset-group">
+        <div class="dmd-pos-preset-title">${esc(g.title)}</div>
+        <div class="dmd-pos-presets">
+          ${g.items.map((it, ii) => `<button type="button" class="dmd-pos-preset-btn" data-pg="${gi}" data-pi="${ii}" title="X=${it.rect[0]}, Y=${it.rect[1]}, W=${it.rect[2]}, H=${it.rect[3]}">${esc(it.label)} <span class="muted">(${it.rect[2]}×${it.rect[3]})</span></button>`).join('')}
+        </div>
+      </div>
+    `).join('');
+    presetsWrap.querySelectorAll('.dmd-pos-preset-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const it = groups[Number(btn.dataset.pg)].items[Number(btn.dataset.pi)];
+        document.getElementById('dmd-pos-x').value = it.rect[0];
+        document.getElementById('dmd-pos-y').value = it.rect[1];
+        document.getElementById('dmd-pos-w').value = it.rect[2];
+        document.getElementById('dmd-pos-h').value = it.rect[3];
+        updateDmdPosPreview();
+      });
+    });
+
+    const noteEl = document.getElementById('dmd-pos-note');
+    if (targetKey === 'b2s' && info.is_pup_fallback) {
+      noteEl.innerHTML = '<strong>PuP + B2S table:</strong> Updates <code>&lt;Displays&gt;&lt;DMD Target="ScoreView"&gt;</code> in this table&#39;s 10.9 <code>.directb2s</code> (plus a reversible <code>.b2s-overlay.json</code> sidecar) for B2S mode without changing PuP priority or <code>displays.pup</code>.';
+    } else if (targetKey === 'b2s') {
+      noteEl.innerHTML = 'Embeds <code>&lt;Displays&gt;&lt;DMD Target="ScoreView"&gt;</code> in <code>.directb2s</code> and updates <code>.b2s-overlay.json</code> so future <code>.directb2s</code> downloads can re-apply this exact position.';
+    } else if (targetKey === 'nix') {
+      noteEl.innerHTML = 'Updates <code>&lt;Table&gt;.nix</code> and sets <code>Priority.Nixie = 40</code> in <code>&lt;Table&gt;.ini</code>.';
+    } else {
+      noteEl.innerHTML = 'Updates <code>displays.pup</code> inside this table&#39;s 10.9 <code>pupvideos/</code> folder.';
+    }
+    updateDmdPosPreview();
+  }
+
+  function openDmdPosModal(tbl) {
+    const keys = Object.keys(tbl.dmd_targets || {});
+    if (!keys.length) return;
+    m109DmdPosCtx = { tbl, target: keys[0] };
+    document.getElementById('dmd-pos-title').textContent = `DMD Position — ${tbl.stem}`;
+    document.getElementById('dmd-pos-sub').textContent =
+      keys.length > 1
+        ? 'Pick a renderer target below to position its ScoreView DMD independently.'
+        : `Adjust ScoreView DMD placement for ${dmdPosTargetLabel(keys[0])}.`;
+    document.getElementById('btn-dmd-pos-apply').disabled = false;
+    renderDmdPosTarget(keys[0]);
+    document.getElementById('m109-dmd-pos-modal').classList.add('open');
+  }
+
+  ['dmd-pos-x', 'dmd-pos-y', 'dmd-pos-w', 'dmd-pos-h'].forEach((id) => {
+    const el = document.getElementById(id);
+    if (el) el.addEventListener('input', updateDmdPosPreview);
+  });
+  document.getElementById('btn-dmd-pos-cancel').addEventListener('click', () => {
+    document.getElementById('m109-dmd-pos-modal').classList.remove('open');
+  });
+  document.getElementById('btn-dmd-pos-apply').addEventListener('click', async () => {
+    if (!m109DmdPosCtx) return;
+    const applyBtn = document.getElementById('btn-dmd-pos-apply');
+    applyBtn.disabled = true;
+    try {
+      const payload = {
+        stem: m109DmdPosCtx.tbl.stem,
+        target: m109DmdPosCtx.target,
+        x: parseInt(document.getElementById('dmd-pos-x').value, 10) || 0,
+        y: parseInt(document.getElementById('dmd-pos-y').value, 10) || 0,
+        w: parseInt(document.getElementById('dmd-pos-w').value, 10) || 0,
+        h: parseInt(document.getElementById('dmd-pos-h').value, 10) || 0,
+        dry_run: false,
+      };
+      const res = await api('/api/manage109/dmd-position', { method: 'POST', body: JSON.stringify(payload) });
+      document.getElementById('m109-dmd-pos-modal').classList.remove('open');
+      if (res.scan) renderM109Table(res.scan);
+      showBanner(`Updated ${dmdPosTargetLabel(payload.target)} DMD position for "${payload.stem}" (${payload.x},${payload.y} ${payload.w}×${payload.h}).`, 'ok');
+    } catch (err) {
+      showBanner(err.message, 'err');
+      applyBtn.disabled = false;
+    }
+  });
+
   document.getElementById('btn-m109-modal-cancel').addEventListener('click', () => {
     document.getElementById('manage-preview-modal').classList.remove('open');
   });
