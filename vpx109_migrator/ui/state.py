@@ -1009,6 +1009,7 @@ class MigratorAppState:
         *,
         stems: list[str] | None = None,
         retire_popper_db: bool = True,
+        retire_pupvideos: bool = True,
         merge_stats: bool = True,
     ) -> dict[str, Any]:
         """Preview retiring verified tables from 10.8 into the reversible staging folder."""
@@ -1034,6 +1035,7 @@ class MigratorAppState:
                 self.last_cabinet,
                 popper_db=db,
                 retire_popper_db=bool(retire_popper_db),
+                retire_pupvideos=bool(retire_pupvideos),
             )
             eligible = [it for it in rplan.items if it.eligible]
             ineligible = [it for it in rplan.items if not it.eligible]
@@ -1089,6 +1091,7 @@ class MigratorAppState:
         *,
         stems: list[str] | None = None,
         retire_popper_db: bool = True,
+        retire_pupvideos: bool = True,
         merge_stats: bool = True,
     ) -> dict[str, Any]:
         """Move verified 10.8 files to staging and remove their 10.8 Popper DB entries."""
@@ -1116,6 +1119,7 @@ class MigratorAppState:
                     self.last_cabinet,
                     popper_db=db,
                     retire_popper_db=bool(retire_popper_db),
+                    retire_pupvideos=bool(retire_pupvideos),
                     merge_stats=bool(merge_stats),
                     dry_run=False,
                 )

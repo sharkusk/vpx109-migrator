@@ -552,8 +552,9 @@
   <div class="modal modal-wide">
     <h3>Retire Verified Tables from VPX 10.8</h3>
     <div class="muted" style="font-size:13px;">Moves verified 10.8 table files &amp; unshared resources to a reversible staging folder (<code>_retired_to_109/</code>). Existing <code>POPMedia</code> and assets shared by remaining 10.8 tables are never moved.</div>
-    <div class="row" style="margin-top:10px; gap:12px;">
+    <div class="row" style="margin-top:10px; gap:12px; flex-wrap:wrap;">
       <label class="toggle"><input id="retire-popper-db" type="checkbox" checked><span>Remove 10.8 entries from <code>PUPDatabase.db</code> (backs up DB first)</span></label>
+      <label class="toggle"><input id="retire-pupvideos" type="checkbox" checked><span>Retire unshared <code>PUPVideos</code> folders already copied to 10.9</span></label>
       <label class="toggle"><input id="retire-merge-stats" type="checkbox" checked><span>Merge 10.8 play count &amp; time into 10.9</span></label>
     </div>
     <div id="retire-preview-details" class="modal-meta">Loading preview&hellip;</div>

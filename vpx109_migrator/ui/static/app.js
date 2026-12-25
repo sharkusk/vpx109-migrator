@@ -1028,10 +1028,11 @@
     btnGo.disabled = true;
     try {
       const retPop = document.getElementById('retire-popper-db').checked;
+      const retPup = document.getElementById('retire-pupvideos').checked;
       const mergeSt = document.getElementById('retire-merge-stats').checked;
       const res = await api('/api/retire-plan', {
         method: 'POST',
-        body: JSON.stringify({ retire_popper_db: retPop, merge_stats: mergeSt }),
+        body: JSON.stringify({ retire_popper_db: retPop, retire_pupvideos: retPup, merge_stats: mergeSt }),
       });
       const runningWarn = (retPop && res.popper_running && res.popper_running.length)
         ? `<div style="color:var(--err); font-weight:600;">PinUP Popper is currently running (${esc(res.popper_running.join(', '))}). Close Popper before retiring DB rows.</div>`
@@ -1591,6 +1592,7 @@
   });
   document.getElementById('btn-retire-refresh').addEventListener('click', loadRetirePreview);
   document.getElementById('retire-popper-db').addEventListener('change', loadRetirePreview);
+  document.getElementById('retire-pupvideos').addEventListener('change', loadRetirePreview);
   document.getElementById('retire-merge-stats').addEventListener('change', loadRetirePreview);
   document.getElementById('btn-retire-cancel').addEventListener('click', () => {
     document.getElementById('retire-modal').classList.remove('open');
@@ -1601,10 +1603,11 @@
     btnGo.disabled = true;
     try {
       const retPop = document.getElementById('retire-popper-db').checked;
+      const retPup = document.getElementById('retire-pupvideos').checked;
       const mergeSt = document.getElementById('retire-merge-stats').checked;
       const res = await api('/api/retire-execute', {
         method: 'POST',
-        body: JSON.stringify({ retire_popper_db: retPop, merge_stats: mergeSt }),
+        body: JSON.stringify({ retire_popper_db: retPop, retire_pupvideos: retPup, merge_stats: mergeSt }),
       });
       document.getElementById('retire-modal').classList.remove('open');
       if (res.scan_summary) appState.scan_summary = res.scan_summary;

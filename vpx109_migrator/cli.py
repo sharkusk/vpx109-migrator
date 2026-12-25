@@ -176,6 +176,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--retire-staging", default=None, help=f"Staging folder root for --retire-from-108 / --list-retired / --restore-retired (default: <source-vpx>/{DEFAULT_RETIRE_STAGING_DIRNAME})")
     parser.add_argument("--no-merge-stats", action="store_true", help="With --retire-from-108, do not merge 10.8 play count/time into the 10.9 Popper entry before removing the 10.8 row")
     parser.add_argument("--no-retire-popper", action="store_true", help="With --retire-from-108, only move 10.8 files to staging and leave PUPDatabase.db untouched")
+    parser.add_argument("--no-retire-pupvideos", action="store_true", help="With --retire-from-108, leave PinUPSystem\\PUPVideos folders in place instead of moving unshared PuP-Packs to staging")
     parser.add_argument("--list-retired", action="store_true", help="List tables currently staged in _retired_to_109/ and exit")
     parser.add_argument("--restore-retired", default=None, metavar="TABLE_OR_BATCH::TABLE", help="Restore a previously retired table (files + Popper 10.8 rows) from staging (pass --execute to apply)")
     parser.add_argument(
@@ -855,6 +856,7 @@ def run(args: argparse.Namespace) -> int:
             popper_db=database,
             staging_root=staging_root,
             retire_popper_db=not bool(getattr(args, "no_retire_popper", False)),
+            retire_pupvideos=not bool(getattr(args, "no_retire_pupvideos", False)),
             merge_stats=not bool(getattr(args, "no_merge_stats", False)),
             dry_run=dry_run,
         )

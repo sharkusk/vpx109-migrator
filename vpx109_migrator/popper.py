@@ -1254,6 +1254,7 @@ def plan_retire_tables(
     popper_db: Path | None = None,
     staging_root: Path | None = None,
     retire_popper_db: bool = True,
+    retire_pupvideos: bool = True,
     require_popper_109: bool = True,
 ) -> RetirePlan:
     """Plan safe retirement of verified tables from 10.8 into a reversible staging folder.
@@ -1343,6 +1344,11 @@ def plan_retire_tables(
         for tr in plan.transfers:
             if tr.source is None or tr.kind in _NEVER_RETIRE_KINDS:
                 continue
+            if tr.kind == "pup":
+                if not retire_pupvideos:
+                    continue
+                if not tr.dest.is_dir() or not any(p.is_file() for p in tr.dest.rglob("*")):
+                    continue
             skey = source_key(tr.source)
             if skey in seen_local:
                 continue
@@ -1395,6 +1401,7 @@ def execute_retire_tables(
     popper_db: Path | None = None,
     staging_root: Path | None = None,
     retire_popper_db: bool = True,
+    retire_pupvideos: bool = True,
     merge_stats: bool = True,
     require_popper_109: bool = True,
     dry_run: bool = False,
@@ -1408,6 +1415,7 @@ def execute_retire_tables(
         popper_db=popper_db,
         staging_root=staging_root,
         retire_popper_db=retire_popper_db,
+        retire_pupvideos=retire_pupvideos,
         require_popper_109=require_popper_109,
     )
     eligible = [it for it in retire_plan.items if it.eligible]

@@ -387,6 +387,7 @@ def make_handler(state: MigratorAppState, shutdown_fn: Any) -> type[BaseHTTPRequ
                     res = state.plan_retire(
                         stems=[str(s) for s in stems_arg] if isinstance(stems_arg, list) else None,
                         retire_popper_db=bool(body.get("retire_popper_db", True)),
+                        retire_pupvideos=bool(body.get("retire_pupvideos", True)),
                         merge_stats=bool(body.get("merge_stats", True)),
                     )
                     self._send_json(res)
@@ -396,6 +397,7 @@ def make_handler(state: MigratorAppState, shutdown_fn: Any) -> type[BaseHTTPRequ
                     res = state.execute_retire(
                         stems=[str(s) for s in stems_arg] if isinstance(stems_arg, list) else None,
                         retire_popper_db=bool(body.get("retire_popper_db", True)),
+                        retire_pupvideos=bool(body.get("retire_pupvideos", True)),
                         merge_stats=bool(body.get("merge_stats", True)),
                     )
                     self._send_json(res)

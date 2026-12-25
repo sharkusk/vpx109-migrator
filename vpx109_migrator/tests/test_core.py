@@ -2058,6 +2058,46 @@ def run_self_test() -> int:
         assert ret_both.retired_count == 2
         assert not (tr_roms / "shared_rom.zip").exists(), "Shared ROM should retire once no 10.8 table remains"
 
+        # 7b. Retiring PUPVideos option: respects retire_pupvideos=False vs True (and restores cleanly)
+        rp_root = cabinet_path / "retire_pup_test"
+        rp_vpx = rp_root / "Visual Pinball"
+        rp_tables = rp_vpx / "Tables"
+        rp_pup = rp_root / "PinUPSystem" / "PUPVideos" / "afm_pup"
+        rp_dest = rp_root / "VPX109" / "Tables"
+        for d in (rp_tables, rp_pup, rp_dest):
+            d.mkdir(parents=True, exist_ok=True)
+        (rp_pup / "screens.pup").write_text("ScreenNum,ScreenDes,PlayList,PlayFile,Loopit,Active,Priority,CustomPos\n2,Backglass,BG,bg.mp4,1,Show,,\n", encoding="utf-8")
+        (rp_pup / "bg.mp4").write_bytes(b"MP4")
+        (rp_tables / "PupRetire.vpx").write_bytes(
+            build_compound_file({"GameStg": {"GameData": b'Option Explicit\nConst cPuPPack = "afm_pup"\n'}})
+        )
+        rp_args = build_parser().parse_args(
+            [
+                "--source-vpx", str(rp_vpx),
+                "--source-tables", str(rp_tables),
+                "--source-pupvideos", str(rp_pup.parent),
+                "--dest-tables", str(rp_dest),
+                "--no-media",
+            ]
+        )
+        rp_cab = Cabinet.open(rp_args)
+        rp_plan = analyze_table(rp_tables / "PupRetire.vpx", rp_cab, {})
+        for tr in rp_plan.transfers:
+            execute_transfer(tr, dry_run=False)
+        assert (rp_dest / "PupRetire" / "pupvideos" / "afm_pup" / "bg.mp4").is_file()
+        # With retire_pupvideos=False, PinUPSystem\PUPVideos\afm_pup is NOT staged
+        rp_keep = execute_retire_tables(
+            ["PupRetire"], [rp_plan], rp_cab, retire_popper_db=False, retire_pupvideos=False, dry_run=True
+        )
+        assert all(kind != "pup" for _p, kind in rp_keep.items[0].retire_paths), rp_keep.items[0].retire_paths
+        # With retire_pupvideos=True, PinUPSystem\PUPVideos\afm_pup IS moved to staging & restored cleanly
+        rp_move = execute_retire_tables(
+            ["PupRetire"], [rp_plan], rp_cab, retire_popper_db=False, retire_pupvideos=True, dry_run=False
+        )
+        assert rp_move.retired_count == 1 and not rp_pup.exists() and rp_move.batch_dir is not None
+        restore_retired_table(rp_move.batch_dir, "PupRetire", popper_db=None, dest_tables=rp_dest)
+        assert (rp_pup / "bg.mp4").is_file()
+
         # 8. FullDMD pup-video mode: ROM + Menu .mp4 -> PuP-Pack + displays.pup + Priority.PUP=40;
         #    non-ROM / static PNG -> .nix fallback; never touches real PuP-Pack; marker-only cleanup
         assert normalize_fulldmd_mode(None, generate_nix=False) == "none"
