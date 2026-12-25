@@ -326,7 +326,9 @@ def _serialize_plan(
         tags.append("missing-rom")
     if "directb2s" in plan.missing:
         tags.append("missing-b2s")
-    if any(".pac" in w and core.classify_warning(w) == "action" for w in plan.warnings):
+    if any(".pac" in w and core.classify_warning(w) == "action" for w in plan.warnings) or any(
+        tr.kind == "pac_convert" for tr in plan.transfers
+    ):
         tags.append("pac")
     if any("exceeds Windows 260-char limit" in w for w in plan.warnings):
         tags.append("long-path")

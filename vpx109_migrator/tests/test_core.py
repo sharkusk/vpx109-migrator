@@ -2614,6 +2614,11 @@ def run_self_test() -> int:
         pac_trs = [tr for tr in pac_plan.transfers if tr.kind == "pac_convert"]
         assert len(pac_trs) == 1, pac_plan.transfers
         assert not any(classify_warning(w) == "action" and ".pac" in w for w in pac_plan.warnings), pac_plan.warnings
+        pac_html_path = m109_root.parent / "pac_report_check.html"
+        write_html_report([pac_plan], pac_html_path, True, compute_size_estimates([pac_plan]))
+        pac_html = pac_html_path.read_text(encoding="utf-8")
+        assert ".pac Colorization (1)" in pac_html, "Option B: .pac pill includes planned .pac conversions"
+        assert '<div class="num">0</div><div class="lbl">.pac Warnings</div>' in pac_html
         assert execute_transfer(pac_trs[0], dry_run=False, pac_key=pac_cab.pac_key) == "created"
         assert (pac_dest_tables / "Getaway" / "vni" / "gw_l5" / "gw_l5.pal").is_file()
         assert (pac_dest_tables / "Getaway" / "vni" / "gw_l5" / "gw_l5.vni").is_file()

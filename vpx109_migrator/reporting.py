@@ -150,6 +150,7 @@ def write_html_report(
     missing_rom_tables = 0
     missing_b2s_tables = 0
     pac_tables = 0
+    pac_pill_tables = 0
     long_path_tables = 0
     vpinspa_tables = 0
     dyn_music_tables = 0
@@ -199,9 +200,13 @@ def write_html_report(
         if "directb2s" in plan.missing:
             tags.append("missing-b2s")
             missing_b2s_tables += 1
-        if any(".pac" in w and classify_warning(w) == "action" for w in plan.warnings):
-            tags.append("pac")
+        has_pac_warn = any(".pac" in w and classify_warning(w) == "action" for w in plan.warnings)
+        has_pac_conv = any(tr.kind == "pac_convert" for tr in plan.transfers)
+        if has_pac_warn:
             pac_tables += 1
+        if has_pac_warn or has_pac_conv:
+            tags.append("pac")
+            pac_pill_tables += 1
         if any("exceeds Windows 260-char limit" in w for w in plan.warnings):
             tags.append("long-path")
             long_path_tables += 1
@@ -621,7 +626,7 @@ def write_html_report(
   <button class="pill" data-filter="config-override">Config Overrides ({config_override_tables})</button>
   <button class="pill" data-filter="missing-rom">Missing ROM ({missing_rom_tables})</button>
   <button class="pill" data-filter="missing-b2s">Missing Backglass ({missing_b2s_tables})</button>
-  <button class="pill" data-filter="pac">.pac Colorization ({pac_tables})</button>
+  <button class="pill" data-filter="pac">.pac Colorization ({pac_pill_tables})</button>
   {f'<button class="pill" data-filter="long-path">Long Path 260+ ({long_path_tables})</button>' if long_path_tables else ''}
   {f'<button class="pill" data-filter="vpinspa">VPinSPA ({vpinspa_tables})</button>' if vpinspa_tables else ''}
   <button class="pill" data-filter="dyn-music">Dynamic Music ({dyn_music_tables})</button>
