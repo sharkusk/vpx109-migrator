@@ -196,6 +196,16 @@ class MigratorAppState:
                 if saved_opts:
                     self.options = _merge_options(self.options, saved_opts)
                     restored_options = True
+            vpm_raw = (self.paths.get("source_vpinmame") or "").strip()
+            dmd_ini_p = (Path(vpm_raw) / "DmdDevice.ini") if vpm_raw else None
+            extra_dirs = tuple(
+                p for p in (Path(vpm_raw) if vpm_raw else None, dest_path.parent if dest_path else None) if p is not None
+            )
+            resolved_pk, resolved_pk_src = core.resolve_pac_key(
+                self.pac_key or None,
+                dmd_ini=dmd_ini_p if (dmd_ini_p and dmd_ini_p.is_file()) else None,
+                extra_search_dirs=extra_dirs,
+            )
             return {
                 "paths": dict(self.paths),
                 "path_meta": _describe_paths(self.paths, self.provenance),
@@ -203,6 +213,8 @@ class MigratorAppState:
                 "options": dict(self.options),
                 "restored_options": restored_options,
                 "resume_hint": self._resume_hint(),
+                "has_pac_key": bool(resolved_pk),
+                "pac_key_source": resolved_pk_src,
             }
 
     def load_config(self, cfg_path: Path) -> dict[str, Any]:
@@ -217,6 +229,12 @@ class MigratorAppState:
                 self.paths["dest_tables"] = loaded.paths["dest_tables"]
             self.paths["report"] = loaded.paths.get("report", "")
             self.options = _merge_options(_default_options(), loaded.options)
+            cfg_pk = str(loaded.options.get("pac_key") or "").strip()
+            if cfg_pk:
+                try:
+                    self.pac_key = core.validate_pac_key(cfg_pk)
+                except ValueError:
+                    pass
             self.exclude = set(loaded.exclude)
             self.exclude_entries = list(loaded.exclude_entries)
             self.rom_overrides = dict(loaded.rom_overrides)

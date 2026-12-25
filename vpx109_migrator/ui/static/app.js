@@ -1199,15 +1199,22 @@
     try {
       const pacKeyEl = document.getElementById('opt-pac_key');
       const pacKeyVal = pacKeyEl ? pacKeyEl.value.trim() : '';
+      const reqBody = {
+        paths: collectPaths(),
+        options: collectOptions(),
+        media_only: mediaOnly,
+      };
+      if (pacKeyVal) {
+        reqBody.pac_key = pacKeyVal;
+      }
       await api('/api/scan', {
         method: 'POST',
-        body: JSON.stringify({
-          paths: collectPaths(),
-          options: collectOptions(),
-          media_only: mediaOnly,
-          pac_key: pacKeyVal,
-        }),
+        body: JSON.stringify(reqBody),
       });
+      if (pacKeyVal) {
+        if (pacKeyEl) pacKeyEl.value = '';
+        renderPacKeyBadge(true, 'session');
+      }
       if (pollTimer) clearTimeout(pollTimer);
       pollJob();
     } catch (err) {
@@ -1272,12 +1279,23 @@
 
   function renderPacKeyBadge(hasKey, src) {
     const b = document.getElementById('pac-key-badge');
-    if (!b) return;
-    if (hasKey) {
-      b.textContent = `Key ready (${src || 'session'})`;
-      b.style.display = 'inline-block';
-    } else {
-      b.style.display = 'none';
+    const row = document.getElementById('pac-key-input-row');
+    const hint = document.getElementById('pac-key-hint');
+    if (b) {
+      if (hasKey) {
+        b.textContent = `Key ready (${src || 'session'})`;
+        b.style.display = 'inline-block';
+      } else {
+        b.style.display = 'none';
+      }
+    }
+    if (row) {
+      row.style.display = hasKey ? 'none' : 'flex';
+    }
+    if (hint) {
+      hint.innerHTML = hasKey
+        ? 'Encrypted Pin2DMD <code>.pac</code> colorizations will automatically be converted to native <code>.pal</code> + <code>.vni</code>.'
+        : 'When supplied, converts encrypted Pin2DMD <code>.pac</code> files to VPX 10.9-compatible <code>.pal</code> + <code>.vni</code>. Click <strong>i</strong> for supported key file locations and formats.';
     }
   }
 
@@ -1402,6 +1420,9 @@
         renderResumeBanner(res.resume_hint || null);
       }
       renderPathFields(res.path_meta, appState.paths, appState.has_browse);
+      if ('has_pac_key' in res) {
+        renderPacKeyBadge(res.has_pac_key, res.pac_key_source);
+      }
       showBanner('Auto-discovery complete. Review detected paths below and click Scan Cabinet.', 'ok');
     } catch (err) {
       showBanner(err.message, 'err');
@@ -2012,12 +2033,25 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
       pills.push(['pac_only', `.pac (${c.pac_only})`]);
     }
     const pacCardDesc = document.getElementById('m109-pac-desc');
-    if (pacCardDesc) {
-      const srcNote = data.has_pac_key
-        ? ` <strong>(Key ready from ${esc(data.pac_key_source || 'session')})</strong>`
-        : '';
-      pacCardDesc.innerHTML = `Convert encrypted Pin2DMD <code>.pac</code> files in 10.9 <code>vni/</code> folders into native <code>.pal</code> + <code>.vni</code> using your own 32-char hex key.${srcNote}`;
+    const m109PacBadge = document.getElementById('m109-pac-badge');
+    const m109PacInp = document.getElementById('m109-pac-key');
+    if (m109PacBadge) {
+      if (data.has_pac_key) {
+        m109PacBadge.textContent = `Key ready (${data.pac_key_source || 'session'})`;
+        m109PacBadge.style.display = 'inline-block';
+      } else {
+        m109PacBadge.style.display = 'none';
+      }
     }
+    if (m109PacInp) {
+      m109PacInp.style.display = data.has_pac_key ? 'none' : '';
+    }
+    if (pacCardDesc) {
+      pacCardDesc.innerHTML = data.has_pac_key
+        ? 'Convert encrypted Pin2DMD <code>.pac</code> files in 10.9 <code>vni/</code> folders into native <code>.pal</code> + <code>.vni</code>.'
+        : 'Convert encrypted Pin2DMD <code>.pac</code> files in 10.9 <code>vni/</code> folders into native <code>.pal</code> + <code>.vni</code> using your own 32-char hex key.';
+    }
+    renderPacKeyBadge(data.has_pac_key, data.pac_key_source);
     const pillsWrap = document.getElementById('m109-filter-pills');
     pillsWrap.innerHTML = pills.map(([id, label]) =>
       `<button type="button" class="pill ${m109Filter === id ? 'active' : ''}" data-m109-filter="${esc(id)}">${esc(label)}</button>`

@@ -124,6 +124,8 @@
   .tag-miss { background:rgba(255,155,113,.22); color:#ffb190; }
   .tag-err { background:rgba(248,81,73,.3); color:#ffa198; }
   .badge { display:inline-block; padding:2px 7px; border-radius:999px; font-size:11px; font-weight:600; }
+  .b-ok { background:rgba(63,185,80,.18); color:var(--ok); }
+  .b-warn { background:rgba(227,179,65,.18); color:var(--warn); }
   .b-split { background:rgba(63,185,80,.18); color:var(--ok); }
   .b-shared { background:rgba(227,179,65,.18); color:var(--warn); }
   .b-empty { background:rgba(139,151,168,.15); color:var(--muted); }
