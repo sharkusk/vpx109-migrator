@@ -498,6 +498,25 @@ def run_ui_self_test() -> int:
             except urllib.error.HTTPError as he:
                 assert he.code == 404, he.code
 
+            # 8g4. Save & delete user-defined custom DMD presets via HTTP API
+            pr_save = post_json(
+                "/api/manage109/dmd-presets",
+                {
+                    "action": "save",
+                    "label": "My Custom Bottom",
+                    "scope": "scoreview",
+                    "canvas": [1920, 1080],
+                    "rect": [80, 600, 1760, 440],
+                },
+            )
+            custom_items = pr_save["dmd_presets"]["custom"]
+            assert len(custom_items) == 1 and custom_items[0]["label"] == "My Custom Bottom", custom_items
+            pr_del = post_json(
+                "/api/manage109/dmd-presets",
+                {"action": "delete", "id": custom_items[0]["id"]},
+            )
+            assert pr_del["dmd_presets"]["custom"] == [], pr_del["dmd_presets"]
+
             # 8h. Issue #2 Bug 1 & Bug 4: Web UI honors [exclude] from INI even when include_tests=True
             excl_ini = root / "exclude_test.ini"
             excl_ini.write_text(

@@ -1835,3 +1835,77 @@ class MigratorAppState:
                 return None
             return {"file": path, "mime": str(desc["mime"]), "label": str(desc.get("label") or path.name)}
         return None
+
+    def manage109_custom_dmd_preset(
+        self,
+        *,
+        action: str,
+        label: str = "",
+        scope: str = "scoreview",
+        canvas: list[int] | None = None,
+        rect: list[int] | None = None,
+        preset_id: str = "",
+    ) -> dict[str, Any]:
+        """Save or delete a user-defined custom DMD preset in ``migration_state.json``."""
+        with self.lock:
+            ctx = self.manage109_ctx
+            tables = list(self.manage109_tables)
+        if ctx is None:
+            raise ValueError("Scan your 10.9 Tables folder first.")
+        act = (action or "").strip().casefold()
+        existing = core.load_custom_dmd_presets(ctx.dest_tables)
+        if act == "save":
+            clean_lbl = label.strip()
+            if not clean_lbl:
+                raise ValueError("Enter a preset name.")
+            if not (isinstance(rect, list) and len(rect) == 4):
+                raise ValueError("rect must have 4 integers [x, y, w, h].")
+            rx, ry, rw, rh = int(rect[0]), int(rect[1]), int(rect[2]), int(rect[3])
+            if rx < 0 or ry < 0 or rw <= 0 or rh <= 0:
+                raise ValueError("DMD coordinates must satisfy X >= 0, Y >= 0, W > 0, H > 0.")
+            if isinstance(canvas, list) and len(canvas) == 2 and int(canvas[0]) > 0 and int(canvas[1]) > 0:
+                cw, ch = int(canvas[0]), int(canvas[1])
+            else:
+                cw, ch = ctx.default_cutout[0], ctx.default_cutout[1]
+            sc = scope.strip().casefold()
+            if sc not in {"scoreview", "b2s"}:
+                sc = "scoreview"
+            norm = [
+                round(rx / float(cw), 4),
+                round(ry / float(ch), 4),
+                round(rw / float(cw), 4),
+                round(rh / float(ch), 4),
+            ]
+            # Overwrite existing preset with same label+scope, else append
+            updated = False
+            for item in existing:
+                if item["label"].casefold() == clean_lbl.casefold() and item["scope"] == sc:
+                    item["label"] = clean_lbl
+                    item["canvas"] = [cw, ch]
+                    item["rect"] = [rx, ry, rw, rh]
+                    item["norm"] = norm
+                    updated = True
+                    break
+            if not updated:
+                used_ids = {str(it.get("id") or "") for it in existing}
+                n = len(existing) + 1
+                while f"custom-{n}" in used_ids:
+                    n += 1
+                existing.append(
+                    {
+                        "id": f"custom-{n}",
+                        "label": clean_lbl,
+                        "scope": sc,
+                        "canvas": [cw, ch],
+                        "rect": [rx, ry, rw, rh],
+                        "norm": norm,
+                    }
+                )
+            core.save_custom_dmd_presets(ctx.dest_tables, existing)
+        elif act == "delete":
+            pid = preset_id.strip()
+            existing = [it for it in existing if str(it.get("id") or "") != pid]
+            core.save_custom_dmd_presets(ctx.dest_tables, existing)
+        else:
+            raise ValueError(f"Unsupported preset action: {action!r}")
+        return {"dmd_presets": core.collect_cabinet_dmd_presets(tables, ctx)}

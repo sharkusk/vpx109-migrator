@@ -568,6 +568,17 @@ def make_handler(state: MigratorAppState, shutdown_fn: Any) -> type[BaseHTTPRequ
                     )
                     self._send_json(res)
                     return
+                if path == "/api/manage109/dmd-presets":
+                    res = state.manage109_custom_dmd_preset(
+                        action=str(body.get("action") or ""),
+                        label=str(body.get("label") or ""),
+                        scope=str(body.get("scope") or "scoreview"),
+                        canvas=body.get("canvas") if isinstance(body.get("canvas"), list) else None,
+                        rect=body.get("rect") if isinstance(body.get("rect"), list) else None,
+                        preset_id=str(body.get("id") or ""),
+                    )
+                    self._send_json(res)
+                    return
                 if path == "/api/open-file":
                     target_raw = (body.get("path") or "").strip()
                     if not target_raw:

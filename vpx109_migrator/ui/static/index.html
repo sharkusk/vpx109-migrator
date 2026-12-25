@@ -538,19 +538,39 @@
             <option value="3">3:1 (192&times;64)</option>
           </select>
         </label>
-        <button id="btn-dmd-center-h" type="button" class="btn-sm">Center H</button>
-        <button id="btn-dmd-center-v" type="button" class="btn-sm">Center V</button>
         <label class="toggle" style="font-size:11.5px;"><input id="chk-dmd-dots" type="checkbox" checked><span>Dot Grid</span></label>
         <button id="btn-dmd-vid-toggle" type="button" class="btn-sm" style="display:none;">Pause</button>
+      </div>
+      <div class="dmd-pos-quick-rows">
+        <div class="dmd-pos-quick-row">
+          <span class="dmd-pos-quick-lbl">Position:</span>
+          <button type="button" class="btn-sm dmd-quick-pos" data-qpos="top">Top</button>
+          <button type="button" class="btn-sm dmd-quick-pos" data-qpos="upper">Upper</button>
+          <button type="button" class="btn-sm dmd-quick-pos" data-qpos="center-v">Center V</button>
+          <button type="button" class="btn-sm dmd-quick-pos" data-qpos="lower">Lower</button>
+          <button type="button" class="btn-sm dmd-quick-pos" data-qpos="bottom">Bottom</button>
+          <button type="button" class="btn-sm dmd-quick-pos" data-qpos="center-h">Center H</button>
+        </div>
+        <div class="dmd-pos-quick-row">
+          <span class="dmd-pos-quick-lbl">Size:</span>
+          <button type="button" class="btn-sm dmd-quick-size" data-qsize="0.60">Small (60%)</button>
+          <button type="button" class="btn-sm dmd-quick-size" data-qsize="0.75">Medium (75%)</button>
+          <button type="button" class="btn-sm dmd-quick-size" data-qsize="0.86">Large (86%)</button>
+          <button type="button" class="btn-sm dmd-quick-size" data-qsize="0.925">Wide (92%)</button>
+        </div>
       </div>
       <div id="dmd-pos-preview-meta" class="muted" style="font-size:11.5px; margin-top:4px;"></div>
     </div>
     <div id="dmd-pos-presets-wrap" style="margin-top:10px;"></div>
     <div class="dmd-pos-coords" style="margin-top:10px;">
-      <label><span>X</span><input id="dmd-pos-x" type="number" min="0" step="1"></label>
-      <label><span>Y</span><input id="dmd-pos-y" type="number" min="0" step="1"></label>
-      <label><span>Width</span><input id="dmd-pos-w" type="number" min="1" step="1"></label>
-      <label><span>Height</span><input id="dmd-pos-h" type="number" min="1" step="1"></label>
+      <label><span>X (px)</span><input id="dmd-pos-x" type="number" min="0" step="1"></label>
+      <label><span>Y (px)</span><input id="dmd-pos-y" type="number" min="0" step="1"></label>
+      <label><span>Width (px)</span><input id="dmd-pos-w" type="number" min="1" step="1"></label>
+      <label><span>Height (px)</span><input id="dmd-pos-h" type="number" min="1" step="1"></label>
+    </div>
+    <div class="row" style="gap:6px; margin-top:8px; flex-wrap:wrap;">
+      <input id="dmd-pos-preset-name" type="text" placeholder="Save current X/Y/W/H as reusable preset (e.g. Stern Speaker Panel)..." style="flex:1; min-width:210px; font-size:12px;">
+      <button id="btn-dmd-save-preset" type="button" class="btn-sm">+ Save Preset</button>
     </div>
     <div id="dmd-pos-note" class="muted" style="font-size:12px; margin-top:8px;"></div>
     <div class="modal-actions">

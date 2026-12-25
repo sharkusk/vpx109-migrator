@@ -1142,14 +1142,67 @@ def load_last_scan_options(dest_tables: Path | None) -> dict[str, Any]:
     return dict(opts) if isinstance(opts, dict) else {}
 
 
+def load_custom_dmd_presets(dest_tables: Path | None) -> list[dict[str, Any]]:
+    """Load user-saved custom DMD presets stored in ``migration_state.json``."""
+
+    if dest_tables is None:
+        return []
+    path = migration_state_path(dest_tables)
+    if not path.is_file():
+        return []
+    try:
+        raw = json.loads(read_text(path))
+    except (OSError, ValueError):
+        return []
+    items = raw.get("custom_dmd_presets") if isinstance(raw, dict) else None
+    if not isinstance(items, list):
+        return []
+    out: list[dict[str, Any]] = []
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        label = str(item.get("label") or "").strip()
+        rect = item.get("rect")
+        canvas = item.get("canvas")
+        norm = item.get("norm")
+        if not label or not (isinstance(rect, list) and len(rect) == 4):
+            continue
+        if not (isinstance(canvas, list) and len(canvas) == 2 and int(canvas[0]) > 0 and int(canvas[1]) > 0):
+            canvas = [1920, 1080]
+        if not (isinstance(norm, list) and len(norm) == 4):
+            cw, ch = float(canvas[0]), float(canvas[1])
+            norm = [
+                round(int(rect[0]) / cw, 4),
+                round(int(rect[1]) / ch, 4),
+                round(int(rect[2]) / cw, 4),
+                round(int(rect[3]) / ch, 4),
+            ]
+        scope = str(item.get("scope") or "scoreview").strip().casefold()
+        if scope not in {"scoreview", "b2s"}:
+            scope = "scoreview"
+        out.append(
+            {
+                "id": str(item.get("id") or f"custom-{len(out) + 1}"),
+                "label": label,
+                "scope": scope,
+                "canvas": [int(canvas[0]), int(canvas[1])],
+                "rect": [int(rect[0]), int(rect[1]), int(rect[2]), int(rect[3])],
+                "norm": [float(norm[0]), float(norm[1]), float(norm[2]), float(norm[3])],
+            }
+        )
+    return out
+
+
 def save_migration_state(
     dest_tables: Path,
     state: dict[str, dict[str, str]],
     *,
     last_options: dict[str, Any] | None = None,
+    custom_dmd_presets: list[dict[str, Any]] | None = None,
 ) -> Path:
     path = migration_state_path(dest_tables)
     opts = load_last_scan_options(dest_tables) if last_options is None else dict(last_options)
+    presets = load_custom_dmd_presets(dest_tables) if custom_dmd_presets is None else list(custom_dmd_presets)
     # Never persist sensitive keys (e.g. user-supplied PAC key) into migration_state.json
     for secret_k in ("pac_key", "vni.key", "vni_key"):
         opts.pop(secret_k, None)
@@ -1160,8 +1213,17 @@ def save_migration_state(
     }
     if opts:
         payload["last_options"] = opts
+    if presets:
+        payload["custom_dmd_presets"] = presets
     _atomic_write_bytes(path, (json.dumps(payload, indent=2, ensure_ascii=False) + "\n").encode("utf-8"))
     return path
+
+
+def save_custom_dmd_presets(dest_tables: Path, presets: list[dict[str, Any]]) -> Path:
+    """Persist user-saved custom DMD presets in ``migration_state.json``."""
+
+    state = load_migration_state(dest_tables)
+    return save_migration_state(dest_tables, state, custom_dmd_presets=presets)
 
 
 def save_last_scan_options(dest_tables: Path, options: dict[str, Any]) -> Path:

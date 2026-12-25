@@ -2541,6 +2541,20 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
       Math.max(1, Math.round(norm[3] * ch)),
     ];
 
+    const wantScope = targetKey === 'b2s' ? 'b2s' : 'scoreview';
+    const customList = (p.custom || []).filter((pr) => (pr.scope || 'scoreview') === wantScope);
+    if (customList.length) {
+      groups.push({
+        title: 'Your Saved Presets',
+        isCustom: true,
+        items: customList.map((pr) => ({
+          id: pr.id,
+          label: pr.label,
+          rect: (pr.canvas && pr.canvas[0] === cw && pr.canvas[1] === ch) ? pr.rect : scaleNorm(pr.norm),
+        })),
+      });
+    }
+
     if (targetKey === 'b2s') {
       const detB2s = (p.detected_b2s || []).map((pr) => ({ label: pr.label, rect: scaleNorm(pr.norm) }));
       const detSv = (p.detected_scoreview || []).slice(0, 3).map((pr) => ({ label: `${pr.label} (scaled)`, rect: scaleNorm(pr.norm) }));
@@ -2572,7 +2586,12 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
       <div class="dmd-pos-preset-group">
         <div class="dmd-pos-preset-title">${esc(g.title)}</div>
         <div class="dmd-pos-presets">
-          ${g.items.map((it, ii) => `<button type="button" class="dmd-pos-preset-btn" data-pg="${gi}" data-pi="${ii}" title="X=${it.rect[0]}, Y=${it.rect[1]}, W=${it.rect[2]}, H=${it.rect[3]}">${esc(it.label)} <span class="muted">(${it.rect[2]}×${it.rect[3]})</span></button>`).join('')}
+          ${g.items.map((it, ii) => {
+            const delBtn = g.isCustom && it.id
+              ? `<button type="button" class="dmd-preset-del" data-del-preset="${esc(it.id)}" title="Delete saved preset" aria-label="Delete saved preset">&times;</button>`
+              : '';
+            return `<span class="dmd-preset-chip"><button type="button" class="dmd-pos-preset-btn" data-pg="${gi}" data-pi="${ii}" title="X=${it.rect[0]}, Y=${it.rect[1]}, W=${it.rect[2]}, H=${it.rect[3]}">${esc(it.label)} <span class="muted">(${it.rect[2]}×${it.rect[3]})</span></button>${delBtn}</span>`;
+          }).join('')}
         </div>
       </div>
     `).join('');
@@ -2584,6 +2603,24 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
         document.getElementById('dmd-pos-w').value = it.rect[2];
         document.getElementById('dmd-pos-h').value = it.rect[3];
         updateDmdPosPreview(false, false);
+      });
+    });
+    presetsWrap.querySelectorAll('.dmd-preset-del').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const pid = btn.dataset.delPreset;
+        if (!pid) return;
+        try {
+          const res = await api('/api/manage109/dmd-presets', {
+            method: 'POST',
+            body: JSON.stringify({ action: 'delete', id: pid }),
+          });
+          if (res.dmd_presets) {
+            m109DmdPresets = res.dmd_presets;
+            renderDmdPosTarget(m109DmdPosCtx.target);
+          }
+        } catch (err) {
+          showBanner(err.message, 'err');
+        }
       });
     });
 
@@ -2728,23 +2765,106 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
     document.getElementById('dmd-pos-h').value = nh;
     updateDmdPosPreview(false, false);
   });
-  document.getElementById('btn-dmd-center-h').addEventListener('click', () => {
-    if (!m109DmdPosCtx) return;
-    const info = (m109DmdPosCtx.tbl.dmd_targets || {})[m109DmdPosCtx.target];
-    if (!info) return;
-    const cw = Math.max(1, Number(info.canvas[0]) || 1920);
-    const w = Math.max(1, parseInt(document.getElementById('dmd-pos-w').value, 10) || 1);
-    document.getElementById('dmd-pos-x').value = Math.max(0, Math.round((cw - w) / 2));
-    updateDmdPosPreview(false, false);
+  document.querySelectorAll('.dmd-quick-pos').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      if (!m109DmdPosCtx) return;
+      const info = (m109DmdPosCtx.tbl.dmd_targets || {})[m109DmdPosCtx.target];
+      if (!info) return;
+      const cw = Math.max(1, Number(info.canvas[0]) || 1920);
+      const ch = Math.max(1, Number(info.canvas[1]) || 1080);
+      const w = Math.max(1, parseInt(document.getElementById('dmd-pos-w').value, 10) || 1);
+      const h = Math.max(1, parseInt(document.getElementById('dmd-pos-h').value, 10) || 1);
+      const kind = btn.dataset.qpos;
+      const padY = Math.round(ch * 0.045);
+      if (kind === 'center-h') {
+        document.getElementById('dmd-pos-x').value = Math.max(0, Math.round((cw - w) / 2));
+      } else if (kind === 'center-v') {
+        document.getElementById('dmd-pos-y').value = Math.max(0, Math.round((ch - h) / 2));
+      } else if (kind === 'top') {
+        document.getElementById('dmd-pos-y').value = Math.max(0, Math.min(ch - h, padY));
+      } else if (kind === 'upper') {
+        document.getElementById('dmd-pos-y').value = Math.max(0, Math.min(ch - h, Math.round((ch - h) * 0.25)));
+      } else if (kind === 'lower') {
+        document.getElementById('dmd-pos-y').value = Math.max(0, Math.min(ch - h, Math.round((ch - h) * 0.75)));
+      } else if (kind === 'bottom') {
+        document.getElementById('dmd-pos-y').value = Math.max(0, ch - h - padY);
+      }
+      updateDmdPosPreview(false, false);
+    });
   });
-  document.getElementById('btn-dmd-center-v').addEventListener('click', () => {
+  document.querySelectorAll('.dmd-quick-size').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      if (!m109DmdPosCtx) return;
+      const info = (m109DmdPosCtx.tbl.dmd_targets || {})[m109DmdPosCtx.target];
+      if (!info) return;
+      const cw = Math.max(1, Number(info.canvas[0]) || 1920);
+      const ch = Math.max(1, Number(info.canvas[1]) || 1080);
+      const curX = Math.max(0, parseInt(document.getElementById('dmd-pos-x').value, 10) || 0);
+      const curY = Math.max(0, parseInt(document.getElementById('dmd-pos-y').value, 10) || 0);
+      const curW = Math.max(1, parseInt(document.getElementById('dmd-pos-w').value, 10) || 1);
+      const curH = Math.max(1, parseInt(document.getElementById('dmd-pos-h').value, 10) || 1);
+      const frac = Number(btn.dataset.qsize) || 0.86;
+      const aspectRaw = (document.getElementById('dmd-pos-aspect') || {}).value || 'free';
+      const ratio = aspectRaw === 'free' ? 4 : Number(aspectRaw);
+      let nw = Math.max(16, Math.min(cw, Math.round(cw * frac)));
+      let nh = Math.max(8, Math.round(nw / ratio));
+      if (nh > ch) {
+        nh = ch;
+        nw = Math.max(16, Math.min(cw, Math.round(nh * ratio)));
+      }
+      // Preserve current center point when resizing
+      const cx = curX + curW / 2;
+      const cy = curY + curH / 2;
+      const nx = Math.max(0, Math.min(cw - nw, Math.round(cx - nw / 2)));
+      const ny = Math.max(0, Math.min(ch - nh, Math.round(cy - nh / 2)));
+      document.getElementById('dmd-pos-x').value = nx;
+      document.getElementById('dmd-pos-y').value = ny;
+      document.getElementById('dmd-pos-w').value = nw;
+      document.getElementById('dmd-pos-h').value = nh;
+      updateDmdPosPreview(false, false);
+    });
+  });
+  document.getElementById('btn-dmd-save-preset').addEventListener('click', async () => {
     if (!m109DmdPosCtx) return;
+    const nameEl = document.getElementById('dmd-pos-preset-name');
+    const lbl = (nameEl && nameEl.value || '').trim();
+    if (!lbl) {
+      showBanner('Enter a name before saving a custom DMD preset.', 'warn');
+      if (nameEl) nameEl.focus();
+      return;
+    }
     const info = (m109DmdPosCtx.tbl.dmd_targets || {})[m109DmdPosCtx.target];
     if (!info) return;
-    const ch = Math.max(1, Number(info.canvas[1]) || 1080);
-    const h = Math.max(1, parseInt(document.getElementById('dmd-pos-h').value, 10) || 1);
-    document.getElementById('dmd-pos-y').value = Math.max(0, Math.round((ch - h) / 2));
-    updateDmdPosPreview(false, false);
+    const x = parseInt(document.getElementById('dmd-pos-x').value, 10) || 0;
+    const y = parseInt(document.getElementById('dmd-pos-y').value, 10) || 0;
+    const w = parseInt(document.getElementById('dmd-pos-w').value, 10) || 0;
+    const h = parseInt(document.getElementById('dmd-pos-h').value, 10) || 0;
+    try {
+      const res = await api('/api/manage109/dmd-presets', {
+        method: 'POST',
+        body: JSON.stringify({
+          action: 'save',
+          label: lbl,
+          scope: m109DmdPosCtx.target === 'b2s' ? 'b2s' : 'scoreview',
+          canvas: [Number(info.canvas[0]) || 1920, Number(info.canvas[1]) || 1080],
+          rect: [x, y, w, h],
+        }),
+      });
+      if (nameEl) nameEl.value = '';
+      if (res.dmd_presets) {
+        m109DmdPresets = res.dmd_presets;
+        // Preserve current x/y/w/h inputs while refreshing preset chips
+        renderDmdPosTarget(m109DmdPosCtx.target);
+        document.getElementById('dmd-pos-x').value = x;
+        document.getElementById('dmd-pos-y').value = y;
+        document.getElementById('dmd-pos-w').value = w;
+        document.getElementById('dmd-pos-h').value = h;
+        updateDmdPosPreview(false, false);
+      }
+      showBanner(`Saved custom DMD preset "${lbl}".`, 'ok');
+    } catch (err) {
+      showBanner(err.message, 'err');
+    }
   });
   document.getElementById('chk-dmd-dots').addEventListener('change', (ev) => {
     document.getElementById('dmd-pos-preview-rect').classList.toggle('is-dots', ev.target.checked);

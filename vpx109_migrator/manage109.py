@@ -60,7 +60,7 @@ from .models import (
     read_text,
 )
 from .planner import discover_dest_tables, index_media
-from .popper import load_popper_109_status
+from .popper import load_custom_dmd_presets, load_popper_109_status
 from .pup import (
     FULLDMD_PUP_MARKER,
     _dir_has_real_files,
@@ -1266,6 +1266,7 @@ def collect_cabinet_dmd_presets(
     ]
     return {
         "canvas": [cw, ch],
+        "custom": load_custom_dmd_presets(ctx.dest_tables),
         "detected_scoreview": detected_sv,
         "detected_b2s": detected_b2s,
         "builtin_scoreview": builtin_sv,
