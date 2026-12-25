@@ -28,6 +28,8 @@ class PupScreensInfo:
     injected_bg_screen: int | None = None
     injected_bg_invalid: bool = False
     retarget_s5_children_to_s1: list[int] = field(default_factory=list)
+    backglass_claims_empty: bool = False
+    backglass_popup_child_count: int = 0
 
 
 FULLDMD_MODES = ("none", "nix", "pup-video")
@@ -111,6 +113,7 @@ def inspect_pup_screens(pup_dir: Path) -> PupScreensInfo:
     info.has_screens_pup = True
     # sn -> (active_cf, parent_sn_or_None) for native PuP-Pack screens (excluding migrator FullDMD_VPX109)
     screens: dict[int, tuple[str, int | None]] = {}
+    playlist_by_sn: dict[int, str] = {}
     playfile_by_sn: dict[int, str] = {}
     cpos_by_sn: dict[int, str] = {}
     injected_parent: int | None = None
@@ -140,6 +143,7 @@ def inspect_pup_screens(pup_dir: Path) -> PupScreensInfo:
             injected_parent = parent
             continue
         screens[sn] = (active, parent)
+        playlist_by_sn[sn] = pl
         playfile_by_sn[sn] = pf
         cpos_by_sn[sn] = cpos
 
@@ -149,8 +153,9 @@ def inspect_pup_screens(pup_dir: Path) -> PupScreensInfo:
         if injected_parent in screens and screens[injected_parent][1] is not None:
             info.injected_bg_invalid = True
 
-    # Inspect triggers.pup (excluding migrator FullDMD_VPX109) for ScoreView background/startup triggers
+    # Inspect triggers.pup (excluding migrator FullDMD_VPX109) for ScoreView & Backglass background triggers
     bg_trigger_screens: set[int] = set()
+    bg_startup_trigger_screens: set[int] = set()
     any_trigger_screens: set[int] = set()
     triggers_path = _find_child_ci(pup_dir, "triggers.pup", want_dir=False)
     if triggers_path is not None:
@@ -173,6 +178,8 @@ def inspect_pup_screens(pup_dir: Path) -> PupScreensInfo:
             trig_loop = tr[12].strip().casefold() if len(tr) > 12 else ""
             if trig_code == "D0" or trig_loop in {"setbg", "loop"}:
                 bg_trigger_screens.add(tsn)
+            if trig_code == "D0" or trig_loop == "setbg":
+                bg_startup_trigger_screens.add(tsn)
 
     def _is_visual_active(act: str) -> bool:
         return act not in {"", "off", "musiconly"}
@@ -278,6 +285,37 @@ def inspect_pup_screens(pup_dir: Path) -> PupScreensInfo:
         t_act, t_parent = screens[0]
         if t_parent is None and _is_visual_active(t_act):
             info.has_active_topper = True
+
+    # 5. Detect Backglass Screen 2 that claims VPX 10.9's exclusive Backglass window with NO persistent
+    #    background (e.g. Wizard of OZ "Backglass-No Videos!" ForceBack + ForcePop overlays over .directb2s,
+    #    or Megadeth empty ForceBack Screen 2 with 0 triggers alongside .directb2s).
+    if 2 in screens:
+        s2_act, s2_parent = screens[2]
+        if (
+            s2_parent is None
+            and _is_visual_active(s2_act)
+            and not playlist_by_sn.get(2)
+            and not playfile_by_sn.get(2)
+            and 2 not in any_trigger_screens
+        ):
+            c2_active = [
+                sn
+                for sn, (act, parent) in screens.items()
+                if sn != 2 and parent == 2 and _is_visual_active(act)
+            ]
+            c2_has_startup_bg = any(
+                bool(playlist_by_sn.get(csn))
+                or bool(playfile_by_sn.get(csn))
+                or (csn in bg_startup_trigger_screens)
+                for csn in c2_active
+            )
+            c2_all_popup = all(
+                screens[csn][0].replace(" ", "") in {"forcepop", "forcepopback"}
+                for csn in c2_active
+            )
+            if not c2_has_startup_bg and c2_all_popup:
+                info.backglass_claims_empty = True
+                info.backglass_popup_child_count = len(c2_active)
     return info
 
 

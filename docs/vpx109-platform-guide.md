@@ -238,7 +238,14 @@ On tables that have **both** a PuP-Pack and a restored 3-screen `.directb2s` spe
 - **B2S mode** uses `<Displays><DMD Target="ScoreView" .../>` inside `<TableName>.directb2s` (`<DMDImage>` native pixel coordinates).
 Both can coexist in the same 10.9 table folder without interfering with each other.
 
-### 2. Non-Obvious Active ScoreView Patterns
+### 3. Hybrid `.directb2s` + Empty/Popup-Only Backglass PuP-Packs
+In **Visual Pinball X 10.9.0 RC2**, ancillary window renderers (`PUP`, `B2S`, `Nixie`) are **mutually exclusive** on a given window (`plugins/pup/PUPManager.cpp` `PUPManager::Render`): the first renderer returning `true` claims the entire Backglass window, and lower-priority renderers are not called.
+- **The Problem:** With global `[Backglass] Priority.PUP = 30` and `Priority.B2S = 20`, any PuP-Pack whose `screens.pup` defines `Screen 2` as `ForceBack` (not `Off`) with no background media or Screen 2 triggers causes `PUPManager::Render` (`isUsableRoot(Screen 2)`) to claim the Backglass window and draw **solid black**, starving the table's `.directb2s` backglass:
+  - **Hybrid B2S + `ForcePop` overlays** (e.g., *Wizard of OZ (Original 2015)* `woz_original`, where Screen 2 is `"Backglass-No Videos!"` `ForceBack` and Screens 5–10 are `ForcePop` movie clips that floated over the 219 MB animated `.directb2s` in VPX 10.8).
+  - **Empty `ForceBack` Screen 2** (e.g., *Megadeth (Original 2023)*, where Screen 2 is `ForceBack` with zero triggers and zero children alongside a `.directb2s` backglass).
+- **Fix:** When a PuP-Pack's `Screen 2` is active/unparented with no `PlayList`/`PlayFile`, zero triggers on Screen 2, and all active Screen 2 children (if any) are `ForcePop`/`ForcePopBack` with no static media or `D0`/`SetBG` startup trigger — **and** a `.directb2s` backglass is present — set **`[Backglass] Priority.B2S = 40`** (deleting any `Priority.PUP` in `[Backglass]`) in `<TableName>.ini`. This restores the animated `.directb2s` backglass on Screen 2 while still allowing `[ScoreView] Priority.PUP = 40` to render PuP Topper/FullDMD content on Screen 3. *(Note: VPX 10.9.0 RC2 cannot composite PuP `ForcePop` video clips on top of a live `.directb2s` on the same Backglass window.)*
+
+### 4. Non-Obvious Active ScoreView Patterns
 - **Child-screen ScoreView (`Screen 5 = off`):** Many packs disable Screen 5 itself (`Active = off`) while active child screens use `CustomPos = "5,x,y,w,h"` (e.g., *Addams Family [BW]*, *Thundercats*, *South Park*). Detection must inspect both Screen 5/1 directly **and** active child rows targeting Screen 5/1.
 - **Popup-only / empty-background ScoreView packs:** Packs whose only ScoreView activity is `ForcePop` / `ForcePopBack` on Screen 1 or Screen 5 (e.g., *Iron Maiden Virtual Time* `lwar_a83`), or `show` with an empty `PlayFile` and no `triggers.pup` background trigger (e.g., *Voodoos Carnival Pinball* `voodoo`), leave ScoreView black between popups. Because VPX 10.9's single-renderer rule prevents Nixie from rendering behind PUP, inject a FullDMD background onto Screen 5 (`ForceBack`) — either a looping `.mp4` (`Loopit=1`) or a static `.png` (`Loopit=0`) — inside the isolated 10.9 PuP-Pack copy.
 - **Backglass-only PuP-Packs with a Popper FullDMD background:**
@@ -246,7 +253,7 @@ Both can coexist in the same 10.9 table folder without interfering with each oth
   - **Without a 3-screen virtual Topper** (e.g., color *Addams Family* `TAF_L7`, *Medieval Madness* `mm_109c`): for animated video, inject `bg.mp4` + `displays.pup` + `Priority.PUP = 40`; for static PNG mode, leave the PuP-Pack untouched and use `<TableName>.nix` with `Priority.Nixie = 40` (Backglass still uses `Priority.PUP = 30`).
   - **With a 3-screen virtual Topper** (Screen 0 remapped onto ScoreView): PUP must own ScoreView to display the Topper, so inject either `bg.mp4` (`Loopit=1`) or static `bg.png` (`Loopit=0`) onto Screen 5 (or Screen 1 if Screen 5 is remapped) `ForceBack` inside the 10.9 PuP-Pack rather than using `.nix`.
 
-### 3. Virtual Topper-on-ScoreView (3-Screen Cabinets)
+### 5. Virtual Topper-on-ScoreView (3-Screen Cabinets)
 Many 3-screen cabinets configure PinUP Player's **Topper (Screen 0, `[INFO]`)** rectangle strictly inside the **FullDMD (Screen 5 `[INFO5]` or `[INFO4]`)** monitor rectangle in `PinUpPlayer.ini` so Topper videos play above the DMD.
 
 VPX 10.9's PUP plugin routes Screen 0 to the **Topper** window (disabled on 3-screen cabs) rather than compositing it onto ScoreView. To preserve 3-screen virtual toppers:
@@ -258,7 +265,7 @@ VPX 10.9's PUP plugin routes Screen 0 to the **Topper** window (disabled on 3-sc
 2. Patch Screen 0's `CustomPos` column in the 10.9 copy of `screens.pup` — **only** when the pack does not already drive full-screen Screen 5 natively (so full-screen PuPDMD packs like *Iron Maiden LOTB* or *Batman 66* are never stamped with a Topper box).
 3. If a FullDMD background (`ForceBack`) is also injected on Screen 5, upgrade Screen 0's `Active` value from `Show`/`ForceBack` to `ForceOn` so the Topper stays in front of the background.
 
-### 4. Native PuPDMD Originals vs Standard DMDs
+### 6. Native PuPDMD Originals vs Standard DMDs
 Non-VPinMAME original tables that draw their own PuPDMD labels in VBScript — identifiable by patterns such as:
 ```regex
 (?i)\b(?:LabelNew|LabelSet|LabelShowPage|PuPDMDDriverType|pDMD\s*\.\s*Init|PuPDMD)\b

@@ -3051,5 +3051,85 @@ def run_self_test() -> int:
         assert res_nix_pos["counts"]["failed"] == 0
         assert "[128, 340, 1664, 416]" in (taf_dest_dir / "TafTest.nix").read_text(encoding="utf-8")
         assert "Priority.Nixie = 40" in (taf_dest_dir / "TafTest.ini").read_text(encoding="utf-8")
+
+        # 9) Hybrid .directb2s + empty/ForcePop-only Screen 2 PuP-Pack (e.g. Wizard of OZ, Megadeth):
+        #    Must detect backglass_claims_empty, set [Backglass] Priority.B2S=40 (preserving [ScoreView] Priority.PUP=40),
+        #    emit a clear table note, and flag/patch in Manage 10.9 — without false-positiving real PuP backglasses!
+        woz_root = sv_root / "woz_hybrid_test"
+        woz_tables = woz_root / "Tables"
+        woz_pup_root = woz_root / "PUPVideos"
+        woz_dest = woz_root / "dest109"
+        woz_tables.mkdir(parents=True)
+        woz_pup = woz_pup_root / "woz_test"
+        woz_pup.mkdir(parents=True)
+        (woz_pup / "screens.pup").write_text(
+            "ScreenNum,ScreenDes,PlayList,PlayFile,Loopit,Active,Priority,CustomPos\r\n"
+            "0,Topper,,,1,ForceOn,,\r\n"
+            '2,"Backglass-No Videos!","","",,ForceBack,,""\r\n'
+            '5,"Fullscreen Videos","","",,ForcePop,,"2,0,0,100,100"\r\n'
+            '7,"Top Left","","",,ForcePop,,"2,0,0,50,45.7"\r\n',
+            encoding="utf-8",
+        )
+        (woz_pup / "triggers.pup").write_text(
+            "ID,Active,Descript,Trigger,ScreenNum,PlayList,PlayFile,Volume,Priority,Length,Counter,RestSeconds,Loop,Defaults\r\n"
+            "1,1,Attract,E100,5,Attract,Attract.mp4,,1,,,3,normal,0\r\n"
+            "2,1,Mode,E28,5,TNPLH,TNPLH.mp4,,1,,,3,Loop,0\r\n",
+            encoding="utf-8",
+        )
+        woz_ps = inspect_pup_screens(woz_pup)
+        assert woz_ps.backglass_claims_empty is True and woz_ps.backglass_popup_child_count == 2, woz_ps
+        # Real PuP backglass with ForceBack child overlay (like Barbwire) must NOT trigger backglass_claims_empty
+        real_bg_pup = woz_pup_root / "real_bg_test"
+        real_bg_pup.mkdir()
+        (real_bg_pup / "screens.pup").write_text(
+            "ScreenNum,ScreenDes,PlayList,PlayFile,Loopit,Active,Priority,CustomPos\r\n"
+            "2,Backglass,,,0,ForceBack,,\r\n"
+            '13,Overlays,,,0,ForceBack,,"2,0,0,100,100"\r\n',
+            encoding="utf-8",
+        )
+        assert inspect_pup_screens(real_bg_pup).backglass_claims_empty is False
+        # End-to-end Migrate check for Wizard of OZ pattern (including ScoreView Topper remap + Backglass B2S priority)
+        (woz_tables / "WozHybrid.vpx").write_bytes(
+            build_compound_file({"GameStg": {"GameData": b'Const cGameName = "woz_test"\n'}})
+        )
+        (woz_tables / "WozHybrid.directb2s").write_text(
+            "<DirectB2SData><Images><BackglassImage Value=\"AA==\"/></Images></DirectB2SData>\n",
+            encoding="utf-8",
+        )
+        woz_args = build_parser().parse_args(
+            [
+                "--no-config",
+                "--source-vpx", str(woz_root),
+                "--source-tables", str(woz_tables),
+                "--source-pupvideos", str(woz_pup_root),
+                "--dest-tables", str(woz_dest),
+                "--fulldmd-mode", "pup-video",
+                "--migrate-dmd-positions",
+            ]
+        )
+        woz_cab = Cabinet.open(woz_args)
+        woz_cab.pinup_topper_custompos = "5,10,2,80,35"
+        woz_plan = analyze_table(woz_tables / "WozHybrid.vpx", woz_cab, {})
+        assert any("[Backglass] Priority.B2S=40" in w and "ForcePop" in w for w in woz_plan.warnings), woz_plan.warnings
+        for tr in woz_plan.transfers:
+            execute_transfer(tr, dry_run=False)
+        woz_ini_vals = read_ini_values(woz_dest / "WozHybrid" / "WozHybrid.ini")
+        assert woz_ini_vals.get("backglass", {}).get("priority.b2s") == "40", woz_ini_vals
+        assert woz_ini_vals.get("scoreview", {}).get("priority.pup") == "40", woz_ini_vals
+        # Manage 10.9 detects already-migrated table missing [Backglass] Priority.B2S=40 and patches it cleanly
+        (woz_dest / "WozHybrid" / "WozHybrid.ini").write_text("[ScoreView]\nPriority.PUP = 40\n", encoding="utf-8")
+        woz_m_ctx = build_manage109_context(woz_dest, pup_root=woz_pup_root)
+        woz_m_ctx.topper_on_sv = "5,10,2,80,35"
+        woz_scan1 = scan_109_tables(woz_dest, woz_m_ctx, only=["WozHybrid"])
+        assert len(woz_scan1) == 1 and woz_scan1[0].needs_attention is True, woz_scan1
+        assert "Priority.B2S = 40" in woz_scan1[0].attention_reason, woz_scan1[0].attention_reason
+        woz_m_plans = plan_109_display_actions(woz_scan1, woz_m_ctx, fulldmd_mode="pup-video")
+        woz_m_exec = execute_109_plans(woz_m_plans, dry_run=False)
+        assert woz_m_exec["counts"]["failed"] == 0, woz_m_exec
+        woz_ini_fixed = read_ini_values(woz_dest / "WozHybrid" / "WozHybrid.ini")
+        assert woz_ini_fixed.get("backglass", {}).get("priority.b2s") == "40", woz_ini_fixed
+        assert woz_ini_fixed.get("scoreview", {}).get("priority.pup") == "40", woz_ini_fixed
+        woz_scan2 = scan_109_tables(woz_dest, woz_m_ctx, only=["WozHybrid"])
+        assert woz_scan2[0].needs_attention is False, woz_scan2[0]
     print("self-test passed")
     return 0

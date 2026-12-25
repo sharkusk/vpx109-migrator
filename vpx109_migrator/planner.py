@@ -54,6 +54,7 @@ from .displays import (
     resolve_default_dmd_cutout,
 )
 from .scoreview import (
+    B2S_BACKGLASS_INI_SETTINGS,
     B2S_SCOREVIEW_INI_SETTINGS,
     NIXIE_SCOREVIEW_INI_SETTINGS,
     PLAIN_SCOREVIEW_INI_CLEANUP,
@@ -63,6 +64,7 @@ from .scoreview import (
     build_fulldmd_pup_transfers,
     build_nix_layout_transfers,
     build_real_pup_scoreview_transfers,
+    ini_needs_b2s_backglass_fix,
     ini_needs_b2s_scoreview_fix,
     ini_needs_nixie_scoreview_fix,
     ini_needs_pup_scoreview_fix,
@@ -1023,6 +1025,31 @@ def _table_file_transfers(
         plan.warnings.append(
             f"{pup_screens.custompos_issue}; review in VPX 10.9 (or report upstream to vpinball)"
         )
+    if (
+        pup_screens is not None
+        and pup_screens.backglass_claims_empty
+        and b2s_tr is not None
+    ):
+        _apply_table_ini_section(
+            "Backglass",
+            B2S_BACKGLASS_INI_SETTINGS,
+            "Priority.B2S=40 (PuP Screen 2 has no background; prioritize .directb2s)",
+            "Prioritize .directb2s over empty/popup-only PuP-Pack Backglass",
+            "B2S Backglass",
+            force_update=bool(cabinet.force_dmd_ini) or ini_needs_b2s_backglass_fix(dest / f"{plan.stem}.ini"),
+        )
+        if pup_screens.backglass_popup_child_count > 0:
+            plan.warnings.append(
+                f"detected PuP-Pack Backglass Screen 2 with no background "
+                f"({pup_screens.backglass_popup_child_count} ForcePop overlay screen(s)) alongside {b2s_tr.dest.name}: "
+                f"set [Backglass] Priority.B2S=40 in {plan.stem}.ini so VPX 10.9 renders the .directb2s backglass "
+                "instead of black (VPX 10.9 RC2 cannot composite PuP ForcePop clips over live B2S)"
+            )
+        else:
+            plan.warnings.append(
+                f"detected PuP-Pack Backglass Screen 2 active/ForceBack with no media or triggers alongside {b2s_tr.dest.name}: "
+                f"set [Backglass] Priority.B2S=40 in {plan.stem}.ini so VPX 10.9 renders the .directb2s backglass instead of black"
+            )
     use_pup_scoreview = bool(pup_screens is not None and pup_screens.has_active_scoreview)
 
     # B2S owns the ScoreView window for:

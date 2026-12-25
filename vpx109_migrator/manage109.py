@@ -66,6 +66,7 @@ from .pup import (
     render_pup_displays_json,
 )
 from .scoreview import (
+    B2S_BACKGLASS_INI_SETTINGS,
     B2S_SCOREVIEW_INI_SETTINGS,
     NIXIE_SCOREVIEW_INI_SETTINGS,
     PLAIN_SCOREVIEW_INI_CLEANUP,
@@ -75,6 +76,7 @@ from .scoreview import (
     build_fulldmd_pup_transfers,
     build_nix_layout_transfers,
     build_real_pup_scoreview_transfers,
+    ini_needs_b2s_backglass_fix,
     is_fullframe_b2s_dmd_image,
     is_migrator_generated_displays_pup,
     is_migrator_generated_nix,
@@ -523,7 +525,7 @@ def scan_109_tables(
             has_dmd_img, has_dmd_scores = directb2s_dmd_info(b2s_path)
             has_tail_ov = _directb2s_tail_has_overlay(b2s_path)
             sidecar_exists = (table_dir / f"{stem}{B2S_OVERLAY_SIDECAR_SUFFIX}").is_file()
-            if has_dmd_img and not has_dmd_scores:
+            if has_dmd_img and (has_tail_ov or not has_dmd_scores):
                 b2s_dmd_img_size = directb2s_dmd_image_size(b2s_path)
             if has_tail_ov:
                 b2s_overlay_state = "active" if sidecar_exists else "native"
@@ -610,6 +612,18 @@ def scan_109_tables(
                 elif has_nix and is_migrator_generated_nix(table_dir / f"{stem}.nix"):
                     needs_attention = True
                     attention_reason = "Stale migrator .nix alongside PuP-Pack ScoreView (click Patch to clean up)"
+            if b2s_path is not None and ps.backglass_claims_empty:
+                if ini_needs_b2s_backglass_fix(table_dir / f"{stem}.ini"):
+                    if not needs_attention:
+                        needs_attention = True
+                        attention_reason = "PuP-Pack Screen 2 blanks .directb2s backglass (click Patch to set [Backglass] Priority.B2S = 40)"
+                if ps.backglass_popup_child_count > 0:
+                    notes.append(
+                        f"Hybrid PuP + .directb2s backglass ({ps.backglass_popup_child_count} ForcePop screen(s); "
+                        "uses [Backglass] Priority.B2S = 40 because VPX 10.9 RC2 cannot composite PuP over live B2S)"
+                    )
+                else:
+                    notes.append("Empty PuP Screen 2 alongside .directb2s (uses [Backglass] Priority.B2S = 40)")
         elif b2s_overlay_state == "active":
             scoreview_mode = "b2s-overlay"
         elif b2s_overlay_state == "native" or is_b2s_self_contained:
@@ -743,7 +757,56 @@ def _plan_ini_merge(
         kind="ini",
         note=note,
         payload=merged.encode("utf-8"),
+        merge_sections=[(section, dict(non_del), note)],
     )
+
+
+def _append_ini_merge(
+    plan: TablePlan,
+    table_dir: Path,
+    stem: str,
+    section: str,
+    values: dict[str, str],
+    note: str,
+) -> None:
+    """Append or combine an INI section merge into ``plan.transfers`` without clobbering prior sections."""
+    ini_tr = _plan_ini_merge(table_dir, stem, section, values, note)
+    if ini_tr is None:
+        return
+    for idx, existing in enumerate(plan.transfers):
+        if existing.kind == "ini" and existing.dest == ini_tr.dest:
+            prior_merges = list(existing.merge_sections or [])
+            new_merges = list(ini_tr.merge_sections or [(section, dict(values), note)])
+            combined_merges = prior_merges + new_merges
+            combined_note = f"{existing.note}; {note}" if existing.note else note
+            if existing.action == "CREATE" and existing.payload is not None:
+                merged_txt = merge_ini_section(
+                    existing.payload.decode("utf-8", errors="replace"),
+                    section,
+                    values,
+                    header_comment=note,
+                )
+                plan.transfers[idx] = Transfer(
+                    action="CREATE",
+                    source=None,
+                    dest=existing.dest,
+                    kind="ini",
+                    note=combined_note,
+                    payload=merged_txt.encode("utf-8"),
+                    merge_sections=combined_merges,
+                )
+            else:
+                plan.transfers[idx] = Transfer(
+                    action="UPDATE",
+                    source=None,
+                    dest=existing.dest,
+                    kind="ini",
+                    note=combined_note,
+                    merge_sections=combined_merges,
+                    already_exists=True,
+                )
+            return
+    plan.transfers.append(ini_tr)
 
 
 def plan_109_display_actions(
@@ -817,11 +880,20 @@ def plan_109_display_actions(
                 force_update=True,
                 skip_unchanged=True,
             )
+            if tbl.b2s_path is not None and ps.backglass_claims_empty:
+                _append_ini_merge(
+                    plan,
+                    tdir,
+                    tbl.stem,
+                    "Backglass",
+                    B2S_BACKGLASS_INI_SETTINGS,
+                    "Prioritize .directb2s over empty/popup-only PuP-Pack Backglass",
+                )
             if did_sv:
                 plan.transfers.extend(pup_trs)
-                ini_tr = _plan_ini_merge(tdir, tbl.stem, "ScoreView", PUP_SCOREVIEW_INI_SETTINGS, "VPX 10.9 PuP ScoreView priority")
-                if ini_tr is not None:
-                    plan.transfers.append(ini_tr)
+                _append_ini_merge(
+                    plan, tdir, tbl.stem, "ScoreView", PUP_SCOREVIEW_INI_SETTINGS, "VPX 10.9 PuP ScoreView priority"
+                )
                 plan.transfers.extend(
                     build_fulldmd_cleanup_transfers(
                         tdir,
@@ -852,9 +924,7 @@ def plan_109_display_actions(
                 skip_unchanged=True,
             )
             plan.transfers.extend(ov_trs)
-            ini_tr = _plan_ini_merge(tdir, tbl.stem, "ScoreView", B2S_SCOREVIEW_INI_SETTINGS, "3-screen B2S ScoreView priority")
-            if ini_tr is not None:
-                plan.transfers.append(ini_tr)
+            _append_ini_merge(plan, tdir, tbl.stem, "ScoreView", B2S_SCOREVIEW_INI_SETTINGS, "3-screen B2S ScoreView priority")
             plan.transfers.extend(
                 build_fulldmd_cleanup_transfers(
                     tdir,
@@ -895,9 +965,7 @@ def plan_109_display_actions(
                     skip_unchanged=True,
                 )
             )
-            ini_tr = _plan_ini_merge(tdir, tbl.stem, "ScoreView", PUP_SCOREVIEW_INI_SETTINGS, "VPX 10.9 FullDMD PuP ScoreView priority")
-            if ini_tr is not None:
-                plan.transfers.append(ini_tr)
+            _append_ini_merge(plan, tdir, tbl.stem, "ScoreView", PUP_SCOREVIEW_INI_SETTINGS, "VPX 10.9 FullDMD PuP ScoreView priority")
             plan.transfers.extend(
                 build_fulldmd_cleanup_transfers(
                     tdir,
@@ -943,9 +1011,7 @@ def plan_109_display_actions(
                         reason_suffix=" (switched to Static PNG)",
                     )
                 )
-                ini_tr = _plan_ini_merge(tdir, tbl.stem, "ScoreView", NIXIE_SCOREVIEW_INI_SETTINGS, "Prioritize Nixie static FullDMD layout on ScoreView")
-                if ini_tr is not None:
-                    plan.transfers.append(ini_tr)
+                _append_ini_merge(plan, tdir, tbl.stem, "ScoreView", NIXIE_SCOREVIEW_INI_SETTINGS, "Prioritize Nixie static FullDMD layout on ScoreView")
 
         else:
             plan.transfers.extend(
@@ -959,9 +1025,7 @@ def plan_109_display_actions(
                     reason_suffix=" (FullDMD set to Off)",
                 )
             )
-            ini_tr = _plan_ini_merge(tdir, tbl.stem, "ScoreView", PLAIN_SCOREVIEW_INI_CLEANUP, "Clear Priority.PUP / Priority.Nixie (FullDMD set to Off)")
-            if ini_tr is not None:
-                plan.transfers.append(ini_tr)
+            _append_ini_merge(plan, tdir, tbl.stem, "ScoreView", PLAIN_SCOREVIEW_INI_CLEANUP, "Clear Priority.PUP / Priority.Nixie (FullDMD set to Off)")
 
         if deferred_unpatch_trs:
             plan.transfers.extend(deferred_unpatch_trs)

@@ -57,6 +57,11 @@ B2S_SCOREVIEW_INI_SETTINGS: dict[str, str] = {
     **_STALE_WINDOWED_SV_KEYS,
 }
 
+B2S_BACKGLASS_INI_SETTINGS: dict[str, str] = {
+    "Priority.B2S": "40",
+    "Priority.PUP": INI_DELETE_KEY,
+}
+
 NIXIE_SCOREVIEW_INI_SETTINGS: dict[str, str] = {
     "Priority.Nixie": "40",
     "Priority.PUP": INI_DELETE_KEY,
@@ -187,6 +192,17 @@ def ini_needs_nixie_scoreview_fix(ini_path: Path) -> bool:
             or bool(cur_sv.get("scoreviewwndx", ""))
             or bool(cur_sv.get("scoreviewwndy", ""))
         )
+    except OSError:
+        return True
+
+
+def ini_needs_b2s_backglass_fix(ini_path: Path) -> bool:
+    """Return True when ``<TableName>.ini`` does not set ``[Backglass] Priority.B2S = 40``."""
+    if not ini_path.is_file():
+        return True
+    try:
+        cur_bg = read_ini_values(ini_path).get("backglass", {})
+        return cur_bg.get("priority.b2s", "") != "40" or bool(cur_bg.get("priority.pup", ""))
     except OSError:
         return True
 
