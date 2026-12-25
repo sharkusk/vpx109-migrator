@@ -23,6 +23,9 @@ class PupScreensInfo:
     has_active_topper: bool = False
     custompos_issue: str = ""
     has_displays_pup: bool = False
+    has_injected_bg: bool = False
+    injected_bg_file: str = ""
+    injected_bg_screen: int | None = None
 
 
 FULLDMD_MODES = ("none", "nix", "pup-video")
@@ -104,8 +107,10 @@ def inspect_pup_screens(pup_dir: Path) -> PupScreensInfo:
     if screens_path is None:
         return info
     info.has_screens_pup = True
-    # sn -> (active_cf, parent_sn_or_None)
+    # sn -> (active_cf, parent_sn_or_None) for native PuP-Pack screens (excluding migrator FullDMD_VPX109)
     screens: dict[int, tuple[str, int | None]] = {}
+    playfile_by_sn: dict[int, str] = {}
+    cpos_by_sn: dict[int, str] = {}
     try:
         text = read_text(screens_path)
     except OSError:
@@ -118,12 +123,46 @@ def inspect_pup_screens(pup_dir: Path) -> PupScreensInfo:
         if not raw_num.isdigit():
             continue
         sn = int(raw_num)
+        pl = row[2].strip()
+        pf = row[3].strip()
         active = row[5].strip().casefold()
         cpos = row[7].strip() if len(row) > 7 else ""
+        if pl.casefold() == "fulldmd_vpx109" and active not in {"", "off", "musiconly"}:
+            info.has_injected_bg = True
+            info.injected_bg_file = pf
+            info.injected_bg_screen = sn
+            continue
         src_tok = cpos.split(",", 1)[0].strip() if cpos else ""
         src = int(src_tok) if src_tok.isdigit() else None
         parent = src if (src is not None and src != sn) else None
         screens[sn] = (active, parent)
+        playfile_by_sn[sn] = pf
+        cpos_by_sn[sn] = cpos
+
+    # Inspect triggers.pup (excluding migrator FullDMD_VPX109) for ScoreView background/startup triggers
+    bg_trigger_screens: set[int] = set()
+    any_trigger_screens: set[int] = set()
+    triggers_path = _find_child_ci(pup_dir, "triggers.pup", want_dir=False)
+    if triggers_path is not None:
+        try:
+            t_rows = list(csv.reader(read_text(triggers_path).splitlines()))
+        except OSError:
+            t_rows = []
+        for tr in t_rows[1:]:
+            if len(tr) < 6:
+                continue
+            if tr[1].strip() != "1":
+                continue
+            if tr[5].strip().casefold() == "fulldmd_vpx109":
+                continue
+            if not tr[4].strip().isdigit():
+                continue
+            tsn = int(tr[4].strip())
+            any_trigger_screens.add(tsn)
+            trig_code = tr[3].strip().upper()
+            trig_loop = tr[12].strip().casefold() if len(tr) > 12 else ""
+            if trig_code == "D0" or trig_loop in {"setbg", "loop"}:
+                bg_trigger_screens.add(tsn)
 
     def _is_visual_active(act: str) -> bool:
         return act not in {"", "off", "musiconly"}
@@ -170,21 +209,51 @@ def inspect_pup_screens(pup_dir: Path) -> PupScreensInfo:
                 act, parent = screens[sv_id]
                 remapped_away = parent is not None
                 direct_active = (not remapped_away) and _is_visual_active(act)
+            active_children = [
+                sn
+                for sn, (act, parent) in screens.items()
+                if sn != sv_id and parent == sv_id and _is_visual_active(act)
+            ]
+            children_have_bg = any(
+                bool(playfile_by_sn.get(csn)) or (csn in bg_trigger_screens)
+                for csn in active_children
+            )
             if direct_active:
                 info.has_active_scoreview = True
                 info.scoreview_screen_num = sv_id
-                if sv_id == 1 and screens[sv_id][0] in {"forcepop", "forcepopback"}:
+                sv_act = screens[sv_id][0]
+                has_direct_bg = bool(playfile_by_sn.get(sv_id)) or (sv_id in bg_trigger_screens)
+                if sv_id == 1 and sv_act in {"forcepop", "forcepopback"}:
+                    info.scoreview_is_popup_only = True
+                elif sv_id == 5 and sv_act in {"forcepop", "forcepopback"} and not has_direct_bg and not children_have_bg:
+                    info.scoreview_is_popup_only = True
+                elif (
+                    sv_act == "show"
+                    and not playfile_by_sn.get(sv_id)
+                    and sv_id not in any_trigger_screens
+                    and not any(bool(playfile_by_sn.get(csn)) or (csn in any_trigger_screens) for csn in active_children)
+                ):
                     info.scoreview_is_popup_only = True
                 break
-            if not remapped_away:
-                has_active_child = any(
-                    sn != sv_id and parent == sv_id and _is_visual_active(act)
-                    for sn, (act, parent) in screens.items()
-                )
-                if has_active_child:
-                    info.has_active_scoreview = True
-                    info.scoreview_screen_num = sv_id
-                    break
+            if not remapped_away and active_children:
+                info.has_active_scoreview = True
+                info.scoreview_screen_num = sv_id
+                def _is_fullframe_child(csn: int) -> bool:
+                    parts = [p.strip() for p in cpos_by_sn.get(csn, "").split(",")]
+                    if len(parts) < 5:
+                        return False
+                    try:
+                        return float(parts[3]) >= 95.0 and float(parts[4]) >= 95.0
+                    except ValueError:
+                        return False
+
+                has_fullframe_child = any(_is_fullframe_child(csn) for csn in active_children)
+                if info.has_injected_bg or not has_fullframe_child or (
+                    all(screens[csn][0] in {"forcepop", "forcepopback"} for csn in active_children)
+                    and not children_have_bg
+                ):
+                    info.scoreview_is_popup_only = True
+                break
 
     # 4. Check whether Screen 0 (Topper) is visually active and not already remapped via CustomPos
     if 0 in screens:
@@ -245,7 +314,7 @@ def patch_pup_pack_for_scoreview(
         if tok.isdigit():
             row_by_sn[int(tok)] = r
 
-    # Inspect triggers.pup to avoid reusing a screen number referenced by existing triggers
+    # Inspect triggers.pup to avoid reusing a screen number referenced by existing native triggers
     triggers_path = _find_child_ci(pup_dir, "triggers.pup", want_dir=False)
     trigger_rows: list[list[str]] = []
     triggered_screens: set[int] = set()
@@ -258,25 +327,37 @@ def patch_pup_pack_for_scoreview(
     for tr in trigger_rows[1:]:
         if len(tr) >= 1 and tr[0].strip().isdigit():
             max_trig_id = max(max_trig_id, int(tr[0].strip()))
+        if len(tr) >= 6 and tr[5].strip().casefold() == "fulldmd_vpx109":
+            continue
         if len(tr) >= 5 and tr[4].strip().isdigit():
             triggered_screens.add(int(tr[4].strip()))
 
+    # Reuse existing FullDMD_VPX109 screen row in place if already patched (e.g., swapping .mp4 <-> .png)
+    existing_injected_sn: int | None = None
+    for sn_k, r in row_by_sn.items():
+        if len(r) >= 3 and r[2].strip().casefold() == "fulldmd_vpx109":
+            existing_injected_sn = sn_k
+            break
+
     bg_sn: int | None = None
     if bg_video_filename:
-        s5 = row_by_sn.get(5)
-        s5_cpos = s5[7].strip() if (s5 is not None and len(s5) > 7) else ""
-        s5_src = s5_cpos.split(",", 1)[0].strip() if s5_cpos else ""
-        s5_remapped = s5_src.isdigit() and int(s5_src) != 5
-        if s5 is None or (not s5_remapped and not _is_vis(s5[5]) and 5 not in triggered_screens):
-            bg_sn = 5
+        if existing_injected_sn is not None:
+            bg_sn = existing_injected_sn
         else:
-            for cand in range(19, 6, -1):
-                cr = row_by_sn.get(cand)
-                if cand in triggered_screens:
-                    continue
-                if cr is None or not _is_vis(cr[5]):
-                    bg_sn = cand
-                    break
+            s5 = row_by_sn.get(5)
+            s5_cpos = s5[7].strip() if (s5 is not None and len(s5) > 7) else ""
+            s5_src = s5_cpos.split(",", 1)[0].strip() if s5_cpos else ""
+            s5_remapped = s5_src.isdigit() and int(s5_src) != 5
+            if s5 is None or (not s5_remapped and not _is_vis(s5[5]) and 5 not in triggered_screens):
+                bg_sn = 5
+            else:
+                for cand in range(19, 6, -1):
+                    cr = row_by_sn.get(cand)
+                    if cand in triggered_screens:
+                        continue
+                    if cr is None or not _is_vis(cr[5]):
+                        bg_sn = cand
+                        break
 
     modified_screens = False
     if topper_custompos and 0 in row_by_sn:
@@ -288,8 +369,10 @@ def patch_pup_pack_for_scoreview(
 
     patched: dict[str, bytes] = {}
     if bg_sn is not None and bg_video_filename:
+        is_static_bg = Path(bg_video_filename).suffix.casefold() in {".png", ".jpg", ".jpeg", ".bmp", ".webp"}
+        loopit_val = "0" if is_static_bg else "1"
         bg_cpos = "" if bg_sn == 5 else "5,0,0,100,100"
-        bg_row = [str(bg_sn), "FullDMD", "FullDMD_VPX109", bg_video_filename, "1", "ForceBack", "", bg_cpos]
+        bg_row = [str(bg_sn), "FullDMD", "FullDMD_VPX109", bg_video_filename, loopit_val, "ForceBack", "", bg_cpos]
         if len(header) > 8:
             bg_row.extend([""] * (len(header) - 8))
         if bg_sn in row_by_sn:
@@ -300,7 +383,7 @@ def patch_pup_pack_for_scoreview(
             row_by_sn[bg_sn] = bg_row
         modified_screens = True
 
-        # Patch playlists.pup
+        # Patch playlists.pup (update existing FullDMD_VPX109 row in place if present)
         pl_path = _find_child_ci(pup_dir, "playlists.pup", want_dir=False)
         pl_rows: list[list[str]] = []
         if pl_path is not None:
@@ -310,16 +393,21 @@ def patch_pup_pack_for_scoreview(
                 pl_rows = []
         if not pl_rows:
             pl_rows = [["ScreenNum", "Folder", "Descript", "AlphaSort", "RestSeconds", "Volume", "Priority", "Function"]]
-        has_pl = any(len(r) >= 2 and r[1].strip().casefold() == "fulldmd_vpx109" for r in pl_rows[1:])
-        if not has_pl:
-            pl_len = max(7, len(pl_rows[0]))
-            new_pl = [str(bg_sn), "FullDMD_VPX109", "FullDMD Background", "1", "0", "0", "1", "0"][:pl_len]
-            if len(new_pl) < pl_len:
-                new_pl.extend([""] * (pl_len - len(new_pl)))
+        pl_len = max(7, len(pl_rows[0]))
+        new_pl = [str(bg_sn), "FullDMD_VPX109", "FullDMD Background", "1", "0", "0", "1", "0"][:pl_len]
+        if len(new_pl) < pl_len:
+            new_pl.extend([""] * (pl_len - len(new_pl)))
+        updated_pl = False
+        for idx, r in enumerate(pl_rows[1:], start=1):
+            if len(r) >= 2 and r[1].strip().casefold() == "fulldmd_vpx109":
+                pl_rows[idx] = new_pl
+                updated_pl = True
+                break
+        if not updated_pl:
             pl_rows.append(new_pl)
         patched[pl_path.name if pl_path is not None else "playlists.pup"] = _csv_dump_bytes(pl_rows)
 
-        # Patch triggers.pup
+        # Patch triggers.pup (update existing FullDMD_VPX109 row in place if present)
         if not trigger_rows:
             trigger_rows = [
                 [
@@ -327,9 +415,21 @@ def patch_pup_pack_for_scoreview(
                     "PlayFile", "Volume", "Priority", "Length", "Counter", "RestSeconds", "Loop", "Defaults",
                 ]
             ]
-        has_tr = any(len(r) >= 6 and r[5].strip().casefold() == "fulldmd_vpx109" for r in trigger_rows[1:])
-        if not has_tr:
-            tr_len = max(14, len(trigger_rows[0]))
+        tr_len = max(14, len(trigger_rows[0]))
+        updated_tr = False
+        for idx, r in enumerate(trigger_rows[1:], start=1):
+            if len(r) >= 6 and r[5].strip().casefold() == "fulldmd_vpx109":
+                existing_id = r[0].strip() if r[0].strip().isdigit() else str(max_trig_id + 1)
+                new_tr = [
+                    existing_id, "1", "FullDMD BG", "D0", str(bg_sn),
+                    "FullDMD_VPX109", bg_video_filename, "0", "1", "", "", "", "SetBG", "0",
+                ][:tr_len]
+                if len(new_tr) < tr_len:
+                    new_tr.extend([""] * (tr_len - len(new_tr)))
+                trigger_rows[idx] = new_tr
+                updated_tr = True
+                break
+        if not updated_tr:
             new_tr = [
                 str(max_trig_id + 1), "1", "FullDMD BG", "D0", str(bg_sn),
                 "FullDMD_VPX109", bg_video_filename, "0", "1", "", "", "", "SetBG", "0",
@@ -344,6 +444,55 @@ def patch_pup_pack_for_scoreview(
         if include_displays_pup:
             patched["displays.pup"] = render_pup_displays_json(cutout).encode("utf-8")
     return patched, bg_sn
+
+
+def unpatch_pup_pack_fulldmd(pup_dir: Path) -> dict[str, bytes]:
+    """Remove migrator-injected ``FullDMD_VPX109`` rows from a 10.9 PuP-Pack's CSV files."""
+
+    patched: dict[str, bytes] = {}
+    screens_path = _find_child_ci(pup_dir, "screens.pup", want_dir=False)
+    if screens_path is not None:
+        try:
+            s_rows = [r for r in csv.reader(read_text(screens_path).splitlines()) if any(c.strip() for c in r)]
+        except OSError:
+            s_rows = []
+        if s_rows:
+            new_s: list[list[str]] = [s_rows[0]]
+            changed = False
+            for r in s_rows[1:]:
+                if len(r) >= 3 and r[2].strip().casefold() == "fulldmd_vpx109":
+                    changed = True
+                    if r[0].strip() == "5":
+                        off_row = ["5", "FullDMD", "", "", "0", "off", "", ""]
+                        if len(s_rows[0]) > 8:
+                            off_row.extend([""] * (len(s_rows[0]) - 8))
+                        new_s.append(off_row[: max(8, len(s_rows[0]))])
+                    continue
+                new_s.append(r)
+            if changed:
+                patched[screens_path.name] = _csv_dump_bytes(new_s)
+
+    for fname, pl_col in (("playlists.pup", 1), ("triggers.pup", 5)):
+        fpath = _find_child_ci(pup_dir, fname, want_dir=False)
+        if fpath is None:
+            continue
+        try:
+            rows = [r for r in csv.reader(read_text(fpath).splitlines()) if any(c.strip() for c in r)]
+        except OSError:
+            continue
+        if not rows:
+            continue
+        kept = [rows[0]]
+        changed = False
+        for r in rows[1:]:
+            if len(r) > pl_col and r[pl_col].strip().casefold() == "fulldmd_vpx109":
+                changed = True
+                continue
+            kept.append(r)
+        if changed:
+            patched[fpath.name] = _csv_dump_bytes(kept)
+
+    return patched
 
 
 _PUP_PLACEHOLDER_FILES = frozenset({"thumbs.db", "desktop.ini", ".ds_store", "puphidenext.txt"})

@@ -2121,11 +2121,12 @@
     tbody.querySelectorAll('.m109-row-patch').forEach((btn) => {
       btn.addEventListener('click', () => {
         const stem = btn.dataset.stem;
+        const selMode = (document.getElementById('m109-fulldmd-mode') || {}).value || 'pup-video';
         openM109Preview(
           `Patch PuP-Pack ScoreView ("${stem}")`,
-          'Creates missing displays.pup / ScoreView priority on this PuP-Pack table.',
+          'Updates displays.pup, ScoreView background/priority, and cleans up stale migrator .nix files on this PuP-Pack table.',
           '/api/manage109/display',
-          { fulldmd_mode: 'pup-video', stems: [stem] },
+          { fulldmd_mode: selMode, stems: [stem] },
           false
         );
       });

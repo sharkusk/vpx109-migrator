@@ -289,6 +289,7 @@ from .pup import (
     patch_pup_pack_for_scoreview,
     render_fulldmd_pup_files,
     render_pup_displays_json,
+    unpatch_pup_pack_fulldmd,
 )
 from .planner import (
     Cabinet,

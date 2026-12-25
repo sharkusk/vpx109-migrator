@@ -96,7 +96,7 @@ Enable = 1
 ### Key Global Settings Notes
 - **Windowed Floating ScoreView (`ScoreViewOutput = 1`, `ScoreViewFullScreen = 0`):** Required so per-table `ScoreViewWndX/Y/Width/Height` overrides and full-screen FullDMD windows size properly without exclusive fullscreen focus issues.
 - **`[Plugin.AlphaDMD] Enable = 1`:** Built-in VPX 10.9 plugin that converts pre-1991 alphanumeric segment displays (e.g., *Laser War* / *Iron Maiden Virtual Time* `lwar_a83`) into virtual `128×32` DMDs — matching Freezy `DmdDevice.dll` in 10.8 with no measurable overhead on native DMD tables.
-- **Per-table stale key cleanup:** Whenever a table sets `Priority.PUP = 40` or `Priority.B2S = 40` in `<TableName>.ini`, **delete** any legacy windowed geometry keys (`ScoreViewDisplay`, `ScoreViewWndX`, `ScoreViewWndY`, `ScoreViewWidth`, `ScoreViewHeight`, `ScoreViewFullScreen`, `ScoreViewOutput`) and the opposite priority key from `[ScoreView]`. Otherwise the full-screen PuP or B2S ScoreView gets squished into an old 4:1 DMD box.
+- **Per-table stale key cleanup:** Whenever a table claims `ScoreView` via `Priority.PUP = 40`, `Priority.B2S = 40`, or `Priority.Nixie = 40` in `<TableName>.ini`, **delete** the competing `Priority.*` keys and any legacy windowed geometry keys (`ScoreViewDisplay`, `ScoreViewWndX`, `ScoreViewWndY`, `ScoreViewWidth`, `ScoreViewHeight`, `ScoreViewFullScreen`, `ScoreViewOutput`) from `[ScoreView]`. Otherwise the full-screen PuP, B2S, or `.nix` ScoreView gets squished into an old 4:1 DMD box or hidden behind a stale priority override.
 
 ---
 
@@ -234,8 +234,10 @@ Real community PuP-Packs exhibit several patterns in `screens.pup` that require 
 
 ### 2. Non-Obvious Active ScoreView Patterns
 - **Child-screen ScoreView (`Screen 5 = off`):** Many packs disable Screen 5 itself (`Active = off`) while active child screens use `CustomPos = "5,x,y,w,h"` (e.g., *Addams Family [BW]*, *Thundercats*, *South Park*). Detection must inspect both Screen 5/1 directly **and** active child rows targeting Screen 5/1.
-- **Popup-only Screen 1 packs:** Packs whose only ScoreView activity is Screen 1 set to `ForcePop` / `ForcePopBack` with Screen 5 `off` (e.g., *Iron Maiden Virtual Time* `lwar_a83`, *Harry Potter* `hpgof`). A FullDMD background video can still be injected onto Screen 5 (`ForceBack`) so the screen isn't black between popups.
-- **Backglass-only PuP-Packs with a Popper FullDMD video:** Inject the FullDMD background onto Screen 5 (if free/off and unreferenced by `triggers.pup`), or onto an unused high screen `19..7` with `CustomPos = "5,0,0,100,100"` if Screen 5 is already remapped onto Backglass (e.g., color *Addams Family* `TAF_L7`).
+- **Popup-only / empty-background ScoreView packs:** Packs whose only ScoreView activity is `ForcePop` / `ForcePopBack` on Screen 1 or Screen 5 (e.g., *Iron Maiden Virtual Time* `lwar_a83`), or `show` with an empty `PlayFile` and no `triggers.pup` background trigger (e.g., *Voodoos Carnival Pinball* `voodoo`), leave ScoreView black between popups. Because VPX 10.9's single-renderer rule prevents Nixie from rendering behind PUP, inject a FullDMD background onto Screen 5 (`ForceBack`) — either a looping `.mp4` (`Loopit=1`) or a static `.png` (`Loopit=0`) — inside the isolated 10.9 PuP-Pack copy.
+- **Backglass-only PuP-Packs with a Popper FullDMD background:**
+  - **Without a 3-screen virtual Topper** (e.g., color *Addams Family* `TAF_L7`, *Medieval Madness* `mm_109c`): for animated video, inject `bg.mp4` onto Screen 5 (if free/off and unreferenced by `triggers.pup`) or an unused high screen `19..7` with `CustomPos = "5,0,0,100,100"` plus `displays.pup` and `Priority.PUP = 40`; for static PNG mode, leave the PuP-Pack untouched and use `<TableName>.nix` with `Priority.Nixie = 40` (Backglass still uses `Priority.PUP = 30`).
+  - **With a 3-screen virtual Topper** (Screen 0 remapped onto ScoreView): PUP must own ScoreView to display the Topper, so inject either `bg.mp4` (`Loopit=1`) or static `bg.png` (`Loopit=0`) onto Screen 5 `ForceBack` inside the 10.9 PuP-Pack rather than using `.nix`.
 
 ### 3. Virtual Topper-on-ScoreView (3-Screen Cabinets)
 Many 3-screen cabinets configure PinUP Player's **Topper (Screen 0, `[INFO]`)** rectangle strictly inside the **FullDMD (Screen 5 `[INFO5]` or `[INFO4]`)** monitor rectangle in `PinUpPlayer.ini` so Topper videos play above the DMD.

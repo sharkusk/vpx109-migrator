@@ -61,6 +61,14 @@ def execute_transfer(transfer: Transfer, dry_run: bool, *, pac_key: str = "") ->
         ):
             transfer.dest.unlink()
             return "removed"
+        if transfer.kind == "pup_fulldmd_bg_cleanup":
+            if transfer.dest.is_file() and transfer.dest.parent.name.casefold() == "fulldmd_vpx109":
+                transfer.dest.unlink()
+                return "removed"
+            if transfer.dest.is_dir() and transfer.dest.name.casefold() == "fulldmd_vpx109":
+                shutil.rmtree(transfer.dest)
+                return "removed"
+            return "skipped-not-empty"
         is_marked_fulldmd_pup = (
             transfer.kind == "pup_fulldmd_cleanup"
             and transfer.dest.is_dir()

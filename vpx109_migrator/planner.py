@@ -55,6 +55,8 @@ from .displays import (
 )
 from .scoreview import (
     B2S_SCOREVIEW_INI_SETTINGS,
+    NIXIE_SCOREVIEW_INI_SETTINGS,
+    PLAIN_SCOREVIEW_INI_CLEANUP,
     PUP_SCOREVIEW_INI_SETTINGS,
     build_b2s_overlay_transfers,
     build_fulldmd_cleanup_transfers,
@@ -62,6 +64,7 @@ from .scoreview import (
     build_nix_layout_transfers,
     build_real_pup_scoreview_transfers,
     ini_needs_b2s_scoreview_fix,
+    ini_needs_nixie_scoreview_fix,
     ini_needs_pup_scoreview_fix,
     is_fullframe_b2s_dmd_image,
     is_native_pupdmd_script,
@@ -1086,6 +1089,8 @@ def _table_file_transfers(
             force_update=bool(cabinet.force_dmd_ini) or ini_needs_pup_scoreview_fix(dest / f"{plan.stem}.ini"),
         )
 
+    existing_nix_png = dest / "medias" / f"(Nixie) {plan.stem}.png"
+
     if use_pup_scoreview and plan.pup_dir is not None and pup_screens is not None:
         dmd_ini_handled = True
         _apply_pup_scoreview_ini(
@@ -1093,9 +1098,10 @@ def _table_file_transfers(
             "Prioritize PuP-Pack videos on ScoreView",
             "PuP-Pack",
         )
+        sv_static_img: Path | None = None
         sv_bg_video: Path | None = None
-        if pup_screens.scoreview_is_popup_only and not is_pupdmd_table and effective_fulldmd == "pup-video":
-            _st_sv, sv_bg_video, _ex_sv = _find_dmd_bg_media()
+        if pup_screens.scoreview_is_popup_only and not is_pupdmd_table and effective_fulldmd in {"pup-video", "nix"}:
+            sv_static_img, sv_bg_video, _ex_sv = _find_dmd_bg_media()
         pup_trs, displays_note, topper_note, _did = build_real_pup_scoreview_transfers(
             plan.pup_dir,
             dest / "pupvideos" / plan.pup_dir.name,
@@ -1104,7 +1110,10 @@ def _table_file_transfers(
             cutout=cutout_rect,
             topper_custompos=cabinet.pinup_topper_custompos,
             bg_video=sv_bg_video,
-            allow_bg_inject=(effective_fulldmd == "pup-video"),
+            bg_static_img=sv_static_img,
+            existing_nix_png=existing_nix_png,
+            ffmpeg_path=cabinet.ffmpeg_path,
+            bg_mode=effective_fulldmd,
             dmd_disabled=dmd_is_disabled,
             force_update=bool(cabinet.force_dmd_ini),
         )
@@ -1112,17 +1121,6 @@ def _table_file_transfers(
         plan.warnings.append(
             f"detected PuP-Pack ScoreView (Screen {pup_screens.scoreview_screen_num}): "
             f"set Priority.PUP=40 in {plan.stem}.ini [ScoreView]{displays_note}{topper_note}"
-        )
-
-    # Clean up generated FullDMD video PuP-Pack folders (and .nix when switching to Off)
-    if (effective_fulldmd in {"none", "nix"} and cabinet.force_dmd_ini) or use_b2s_scoreview:
-        plan.transfers.extend(
-            build_fulldmd_cleanup_transfers(
-                dest,
-                plan.stem,
-                remove_pup=True,
-                remove_nix=(effective_fulldmd == "none" and bool(cabinet.force_dmd_ini)) or b2s_type_b_fullframe,
-            )
         )
 
     # Plan optional animated video FullDMD PuP-Pack (single-config animated background + displays.pup DMD overlay)
@@ -1163,7 +1161,7 @@ def _table_file_transfers(
                 f"(Priority.PUP=40; DMD overlay {cut_x},{cut_y} {cut_w}x{cut_h})"
             )
 
-    # Patch existing backglass-only PuP-Packs (virtual Topper remap and/or FullDMD background video injection)
+    # Patch existing backglass-only PuP-Packs (virtual Topper remap and/or FullDMD background injection)
     if (
         not pup_video_planned
         and plan.pup_dir is not None
@@ -1172,9 +1170,10 @@ def _table_file_transfers(
         and not use_b2s_scoreview
         and not dmd_is_disabled
     ):
+        patch_static_img: Path | None = None
         patch_video_bg: Path | None = None
-        if effective_fulldmd == "pup-video":
-            _st_img, patch_video_bg, _ex_bg = _find_dmd_bg_media()
+        if effective_fulldmd in {"pup-video", "nix"}:
+            patch_static_img, patch_video_bg, _ex_bg = _find_dmd_bg_media()
         bg_trs, _dn, patch_note, did_patch = build_real_pup_scoreview_transfers(
             plan.pup_dir,
             dest / "pupvideos" / plan.pup_dir.name,
@@ -1183,7 +1182,10 @@ def _table_file_transfers(
             cutout=cutout_rect,
             topper_custompos=cabinet.pinup_topper_custompos,
             bg_video=patch_video_bg,
-            allow_bg_inject=(effective_fulldmd == "pup-video"),
+            bg_static_img=patch_static_img,
+            existing_nix_png=existing_nix_png,
+            ffmpeg_path=cabinet.ffmpeg_path,
+            bg_mode=effective_fulldmd,
             dmd_disabled=dmd_is_disabled,
             force_update=bool(cabinet.force_dmd_ini),
         )
@@ -1200,6 +1202,46 @@ def _table_file_transfers(
                 f"patched migrated pupvideos/{plan.pup_dir.name}: "
                 f"{patch_note} (Priority.PUP=40; DMD overlay {cut_x},{cut_y} {cut_w}x{cut_h})"
             )
+        elif not did_patch and bg_trs and cabinet.force_dmd_ini:
+            plan.transfers.extend(bg_trs)
+
+    # Clean up obsolete migrator FullDMD PuP-Packs and stale migrator .nix / _Popper.ini files
+    if use_pup_scoreview or pup_video_planned or use_b2s_scoreview:
+        plan.transfers.extend(
+            build_fulldmd_cleanup_transfers(
+                dest,
+                plan.stem,
+                remove_pup=use_b2s_scoreview,
+                remove_nix=True,
+                only_migrator_nix=True,
+                reason_suffix=" (ScoreView owned by PuP/B2S)",
+            )
+        )
+    elif effective_fulldmd in {"none", "nix"} and cabinet.force_dmd_ini:
+        plan.transfers.extend(
+            build_fulldmd_cleanup_transfers(
+                dest,
+                plan.stem,
+                remove_pup=True,
+                remove_nix=(effective_fulldmd == "none"),
+                only_migrator_nix=True,
+            )
+        )
+        if effective_fulldmd == "none":
+            ini_existing = dest / f"{plan.stem}.ini"
+            if ini_existing.is_file():
+                try:
+                    cur_sv = read_ini_values(ini_existing).get("scoreview", {})
+                except OSError:
+                    cur_sv = {}
+                if cur_sv.get("priority.pup") or cur_sv.get("priority.nixie"):
+                    _apply_scoreview_ini(
+                        PLAIN_SCOREVIEW_INI_CLEANUP,
+                        "clear Priority.PUP / Priority.Nixie (FullDMD Off)",
+                        "Restore global ScoreView priorities",
+                        "FullDMD Off",
+                        force_update=True,
+                    )
 
     # Plan optional static PNG Nixie .nix FullDMD layout (static background image + DMD cutout)
     nix_planned = False
@@ -1226,8 +1268,16 @@ def _table_file_transfers(
         plan.transfers.extend(nix_trs)
         plan.warnings.extend(nix_warns)
         if nix_planned:
+            _apply_scoreview_ini(
+                NIXIE_SCOREVIEW_INI_SETTINGS,
+                "Priority.Nixie=40 (Static PNG .nix FullDMD)",
+                "Prioritize Nixie static FullDMD layout on ScoreView",
+                "Nixie FullDMD",
+                force_update=bool(cabinet.force_dmd_ini) or ini_needs_nixie_scoreview_fix(dest / f"{plan.stem}.ini"),
+            )
+            dmd_ini_handled = True
             plan.warnings.append(
-                f"generated {plan.stem}.nix FullDMD layout (static background; cutout {cut_x},{cut_y} {cut_w}x{cut_h})"
+                f"generated {plan.stem}.nix FullDMD layout (Priority.Nixie=40; static background; cutout {cut_x},{cut_y} {cut_w}x{cut_h})"
             )
 
     if not use_pup_scoreview and not b2s_type_b_fullframe and (
