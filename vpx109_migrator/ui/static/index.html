@@ -166,6 +166,15 @@
       </div>
     </div>
 
+    <div class="opt-group">
+      <div class="opt-group-title">Encrypted <code>.pac</code> Colorizations <button type="button" class="info-btn" data-info="pac_key" title="Details about converting encrypted .pac colorizations" aria-label="Details about converting encrypted .pac colorizations">i</button></div>
+      <div class="row" style="gap:8px; flex-wrap:wrap; align-items:center;">
+        <label for="opt-pac_key" class="muted" style="font-size:12px;">PAC decryption key (<code>vni.key</code>, optional):</label>
+        <input id="opt-pac_key" type="password" autocomplete="off" spellcheck="false" placeholder="32-char hex key (or auto-reads DmdDevice.ini / VNI_KEY)" style="flex:1; min-width:260px; max-width:400px;">
+      </div>
+      <div class="muted" style="font-size:12px; margin-top:4px;">When supplied, converts encrypted Pin2DMD <code>.pac</code> files to VPX 10.9-compatible <code>.pal</code> + <code>.vni</code>. Kept in memory only &mdash; never saved to reports or state files.</div>
+    </div>
+
     <details class="adv" id="adv-scan-opts" style="margin-top:4px; margin-bottom:10px;">
       <summary>Advanced Table &amp; Asset Options <button type="button" class="info-btn" data-info="advanced_opts" title="Details about advanced scan options" aria-label="Details about advanced scan options">i</button></summary>
       <div class="opt-group" style="margin-top:8px; margin-bottom:0;">
@@ -210,13 +219,6 @@
             <input id="opt-parked_b2s_custom" type="text" placeholder=".BG,.directb2s.bak" style="width:170px; display:none;">
           </div>
           <div class="opt-desc">Restores renamed backglasses (e.g. <code>.BG</code>, <code>.directb2s.bak</code>) as <code>.directb2s</code> inside each 10.9 table folder.</div>
-        </div>
-        <div style="padding:8px 10px; border-radius:7px; background:var(--card2); border:1px solid #202938; margin-top:8px;">
-          <div class="row" style="gap:8px; flex-wrap:wrap; align-items:center;">
-            <label for="opt-pac_key" class="opt-title">PAC decryption key (<code>vni.key</code>, optional): <button type="button" class="info-btn" data-info="pac_key" title="Details about converting encrypted .pac colorizations" aria-label="Details about converting encrypted .pac colorizations">i</button></label>
-            <input id="opt-pac_key" type="password" autocomplete="off" spellcheck="false" placeholder="32-char hex key (or auto-reads DmdDevice.ini / VNI_KEY)" style="flex:1; min-width:250px; max-width:380px;">
-          </div>
-          <div class="opt-desc">When supplied, converts encrypted Pin2DMD <code>.pac</code> colorizations into VPX 10.9-compatible <code>.pal</code> + <code>.vni</code> via <code>tools/pac_convert.py</code>. Kept in memory only &mdash; never saved to reports or state files.</div>
         </div>
       </div>
     </details>
