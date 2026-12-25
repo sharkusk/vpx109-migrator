@@ -158,6 +158,61 @@ def make_handler(state: MigratorAppState, shutdown_fn: Any) -> type[BaseHTTPRequ
             token = self.headers.get("X-CSRF-Token", "")
             return bool(token) and secrets.compare_digest(token, state.csrf_token)
 
+        def _send_file_range(self, file_path: Path, content_type: str) -> None:
+            try:
+                total_size = file_path.stat().st_size
+            except OSError:
+                self._send_json({"error": "Preview media not found."}, HTTPStatus.NOT_FOUND)
+                return
+            rng_hdr = (self.headers.get("Range") or "").strip()
+            start = 0
+            end = max(0, total_size - 1)
+            status = HTTPStatus.OK
+            if rng_hdr.startswith("bytes=") and total_size > 0:
+                spec = rng_hdr[6:].split(",", 1)[0].strip()
+                if "-" in spec:
+                    s_raw, e_raw = spec.split("-", 1)
+                    try:
+                        if s_raw == "" and e_raw:
+                            suffix = int(e_raw)
+                            start = max(0, total_size - suffix)
+                            end = total_size - 1
+                        else:
+                            start = int(s_raw) if s_raw else 0
+                            end = int(e_raw) if e_raw else total_size - 1
+                        if start < 0 or start >= total_size or end < start:
+                            self.send_response(HTTPStatus.REQUESTED_RANGE_NOT_SATISFIABLE)
+                            self.send_header("Content-Range", f"bytes */{total_size}")
+                            self.end_headers()
+                            return
+                        end = min(end, total_size - 1)
+                        status = HTTPStatus.PARTIAL_CONTENT
+                    except ValueError:
+                        start, end, status = 0, total_size - 1, HTTPStatus.OK
+            length = (end - start + 1) if total_size > 0 else 0
+            self.send_response(status)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Accept-Ranges", "bytes")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", str(length))
+            if status == HTTPStatus.PARTIAL_CONTENT:
+                self.send_header("Content-Range", f"bytes {start}-{end}/{total_size}")
+            self.end_headers()
+            if length <= 0:
+                return
+            try:
+                with file_path.open("rb") as fh:
+                    fh.seek(start)
+                    remaining = length
+                    while remaining > 0:
+                        chunk = fh.read(min(65536, remaining))
+                        if not chunk:
+                            break
+                        self.wfile.write(chunk)
+                        remaining -= len(chunk)
+            except (BrokenPipeError, ConnectionResetError, OSError):
+                pass
+
         def do_GET(self) -> None:
             parsed = urlparse(self.path)
             path = parsed.path
@@ -208,6 +263,23 @@ def make_handler(state: MigratorAppState, shutdown_fn: Any) -> type[BaseHTTPRequ
                 return
             if path == "/api/retired":
                 self._send_json(state.list_retired())
+                return
+            if path == "/api/manage109/dmd-preview":
+                qs = parse_qs(urlparse(self.path).query)
+                stem = (qs.get("stem") or [""])[0].strip()
+                target = (qs.get("target") or [""])[0].strip()
+                force_frame = (qs.get("frame") or ["0"])[0].strip() in {"1", "true", "yes"}
+                if not stem or not target:
+                    self._send_json({"error": "stem and target are required."}, HTTPStatus.BAD_REQUEST)
+                    return
+                prev = state.get_manage109_dmd_preview(stem, target, force_frame=force_frame)
+                if prev is None:
+                    self._send_json({"error": "No preview media available."}, HTTPStatus.NOT_FOUND)
+                    return
+                if "bytes" in prev:
+                    self._send_bytes(prev["bytes"], prev["mime"])
+                else:
+                    self._send_file_range(prev["file"], prev["mime"])
                 return
             if path == "/api/report/html":
                 with state.lock:

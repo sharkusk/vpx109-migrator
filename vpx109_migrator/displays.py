@@ -880,6 +880,91 @@ def directb2s_dmd_image_size(path: Path) -> tuple[int, int] | None:
     return None
 
 
+def _sniff_image_mime(raw: bytes) -> str:
+    """Return an HTTP image MIME type from raw file magic bytes."""
+    if raw.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    if raw.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg"
+    if raw.startswith(b"BM"):
+        return "image/bmp"
+    if raw.startswith((b"GIF87a", b"GIF89a")):
+        return "image/gif"
+    if len(raw) >= 12 and raw[:4] == b"RIFF" and raw[8:12] == b"WEBP":
+        return "image/webp"
+    return "application/octet-stream"
+
+
+def extract_directb2s_dmd_image(
+    path: Path, *, max_bytes: int = 25 * 1024 * 1024
+) -> tuple[bytes, str] | None:
+    """Stream-extract and Base64-decode ``<DMDImage Value="..."/>`` from a ``.directb2s`` file.
+
+    Returns ``(raw_image_bytes, mime_type)`` or ``None`` if absent/invalid.
+    """
+
+    if not path.is_file():
+        return None
+    val_re = re.compile(rb'<DMDImage\b[^>]*\bValue="')
+    chunk_size = 262144
+    overlap = 512
+    tail = b""
+    max_b64_bytes = int(max_bytes * 1.45) + 4096
+    try:
+        with path.open("rb") as fh:
+            while True:
+                chunk = fh.read(chunk_size)
+                if not chunk:
+                    break
+                buf = tail + chunk
+                if b"<DMDImage" in buf:
+                    m = val_re.search(buf)
+                    if m is not None:
+                        parts: list[bytes] = []
+                        total_len = 0
+                        rest = buf[m.end() :]
+                        end_q = rest.find(b'"')
+                        if end_q != -1:
+                            parts.append(rest[:end_q])
+                        else:
+                            parts.append(rest)
+                            total_len += len(rest)
+                            while total_len < max_b64_bytes:
+                                more = fh.read(chunk_size)
+                                if not more:
+                                    break
+                                q = more.find(b'"')
+                                if q != -1:
+                                    parts.append(more[:q])
+                                    break
+                                parts.append(more)
+                                total_len += len(more)
+                            else:
+                                return None
+                        b64_raw = b"".join(parts)
+                        b64 = re.sub(rb"&#x[0-9A-Fa-f]+;|\s+", b"", b64_raw)
+                        if not b64:
+                            return None
+                        # Pad base64 length if truncated without '='
+                        rem = len(b64) % 4
+                        if rem:
+                            b64 += b"=" * (4 - rem)
+                        try:
+                            raw = base64.b64decode(b64, validate=False)
+                        except Exception:
+                            return None
+                        if not raw or len(raw) > max_bytes:
+                            return None
+                        mime = _sniff_image_mime(raw)
+                        if not mime.startswith("image/"):
+                            return None
+                        return raw, mime
+                tail = buf[-overlap:] if len(buf) > overlap else buf
+    except OSError:
+        return None
+    return None
+
+
 def render_b2s_dmd_overlay_xml(
     canvas_size: tuple[int, int],
     cutout: tuple[int, int, int, int],
@@ -1255,6 +1340,45 @@ def extract_video_frame(ffmpeg_bin: str, video_path: Path, dest_png: Path) -> No
     except BaseException:
         tmp.unlink(missing_ok=True)
         raise
+
+
+def extract_video_frame_bytes(ffmpeg_bin: str, video_path: Path) -> bytes | None:
+    """Extract a single PNG frame from ``video_path`` in memory via ``ffmpeg`` (no temp files)."""
+
+    if not ffmpeg_bin or not video_path.is_file():
+        return None
+    kwargs: dict[str, Any] = {
+        "stdout": subprocess.PIPE,
+        "stderr": subprocess.PIPE,
+        "timeout": 20,
+    }
+    if os.name == "nt" and hasattr(subprocess, "CREATE_NO_WINDOW"):
+        kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
+    try:
+        for seek in ("1", "0"):
+            cmd = [
+                ffmpeg_bin,
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-ss",
+                seek,
+                "-i",
+                str(video_path),
+                "-frames:v",
+                "1",
+                "-f",
+                "image2pipe",
+                "-vcodec",
+                "png",
+                "-",
+            ]
+            proc = subprocess.run(cmd, **kwargs)
+            if proc.returncode == 0 and proc.stdout and proc.stdout.startswith(b"\x89PNG\r\n\x1a\n"):
+                return proc.stdout
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return None
 
 
 def resolve_default_dmd_cutout(

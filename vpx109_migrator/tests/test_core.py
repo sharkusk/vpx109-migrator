@@ -48,6 +48,7 @@ from ..displays import (
     INI_DELETE_KEY,
     build_scoreview_override,
     directb2s_dmd_info,
+    extract_directb2s_dmd_image,
     find_ffmpeg,
     ini_section_matches,
     keep_displays_media_folders,
@@ -79,6 +80,7 @@ from ..manage109 import (
     manage_109_convert_pac_action,
     manage_109_update_dmd_position_action,
     plan_109_display_actions,
+    resolve_109_dmd_preview_media,
     scan_109_tables,
 )
 from ..pac_bridge import (
@@ -3051,5 +3053,22 @@ def run_self_test() -> int:
         assert res_nix_pos["counts"]["failed"] == 0
         assert "[128, 340, 1664, 416]" in (taf_dest_dir / "TafTest.nix").read_text(encoding="utf-8")
         assert "Priority.Nixie = 40" in (taf_dest_dir / "TafTest.ini").read_text(encoding="utf-8")
+
+        # 9) v1.2.0 live DMD preview media resolution & B2S <DMDImage> extraction
+        b2s_extracted = extract_directb2s_dmd_image(bttf_dest / "BttfAutoFix.directb2s")
+        assert b2s_extracted is not None and b2s_extracted[1] == "image/png" and b2s_extracted[0] == b2s_800x300_hdr
+        (bttf_pup / "FullDmds").mkdir(exist_ok=True)
+        (bttf_pup / "FullDmds" / "delorean.mp4").write_bytes(b"0123456789fake-delorean-mp4")
+        all_sv_prev = scan_109_tables(sv_dest, bttf_ctx)
+        bttf_prev_tbl = next(t for t in all_sv_prev if t.stem == "BttfAutoFix")
+        assert bttf_prev_tbl.dmd_targets["b2s"]["preview_kind"] == "image"
+        assert bttf_prev_tbl.dmd_targets["pup"]["preview_kind"] == "video"
+        prev_b2s = resolve_109_dmd_preview_media(bttf_prev_tbl, "b2s")
+        prev_pup = resolve_109_dmd_preview_media(bttf_prev_tbl, "pup")
+        assert prev_b2s is not None and prev_b2s["kind"] == "b2s_image"
+        assert prev_pup is not None and prev_pup["kind"] == "video_file" and prev_pup["path"].name == "delorean.mp4"
+        taf_prev_tbl = next(t for t in all_sv_prev if t.stem == "TafTest")
+        prev_nix = resolve_109_dmd_preview_media(taf_prev_tbl, "nix")
+        assert prev_nix is not None and prev_nix["kind"] == "image_file" and prev_nix["mime"] == "image/png"
     print("self-test passed")
     return 0

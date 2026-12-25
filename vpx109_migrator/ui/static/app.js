@@ -2417,7 +2417,64 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
     return key;
   }
 
-  function updateDmdPosPreview() {
+  function clearDmdPosMedia() {
+    const img = document.getElementById('dmd-pos-bg-img');
+    const vid = document.getElementById('dmd-pos-bg-vid');
+    const vBtn = document.getElementById('btn-dmd-vid-toggle');
+    if (img) {
+      img.style.display = 'none';
+      img.removeAttribute('src');
+    }
+    if (vid) {
+      try { vid.pause(); } catch (_e) {}
+      vid.style.display = 'none';
+      vid.removeAttribute('src');
+      try { vid.load(); } catch (_e) {}
+    }
+    if (vBtn) vBtn.style.display = 'none';
+  }
+
+  function loadDmdPosMedia(tbl, targetKey, info) {
+    clearDmdPosMedia();
+    const img = document.getElementById('dmd-pos-bg-img');
+    const vid = document.getElementById('dmd-pos-bg-vid');
+    const vBtn = document.getElementById('btn-dmd-vid-toggle');
+    const pKind = info.preview_kind || '';
+    if (!pKind) return;
+    const baseUrl = `/api/manage109/dmd-preview?stem=${encodeURIComponent(tbl.stem)}&target=${encodeURIComponent(targetKey)}&_t=${Date.now()}`;
+    if (pKind === 'video' && vid) {
+      vid.onerror = () => {
+        // Fallback to server-extracted PNG frame if browser cannot decode the video codec
+        vid.style.display = 'none';
+        if (vBtn) vBtn.style.display = 'none';
+        if (img) {
+          img.onerror = () => { img.style.display = 'none'; };
+          img.onload = () => { img.style.display = 'block'; };
+          img.src = baseUrl + '&frame=1';
+        }
+      };
+      vid.onloadeddata = () => {
+        vid.style.display = 'block';
+        if (vBtn) {
+          vBtn.style.display = 'inline-block';
+          vBtn.textContent = vid.paused ? 'Play' : 'Pause';
+        }
+      };
+      vid.src = baseUrl;
+      vid.play().catch(() => {
+        if (vBtn) {
+          vBtn.style.display = 'inline-block';
+          vBtn.textContent = 'Play';
+        }
+      });
+    } else if (img) {
+      img.onerror = () => { img.style.display = 'none'; };
+      img.onload = () => { img.style.display = 'block'; };
+      img.src = baseUrl;
+    }
+  }
+
+  function updateDmdPosPreview(showSnapV, showSnapH) {
     if (!m109DmdPosCtx) return;
     const info = (m109DmdPosCtx.tbl.dmd_targets || {})[m109DmdPosCtx.target];
     if (!info) return;
@@ -2429,18 +2486,24 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
     const h = Math.max(1, parseInt(document.getElementById('dmd-pos-h').value, 10) || 1);
     const box = document.getElementById('dmd-pos-preview-box');
     const rectEl = document.getElementById('dmd-pos-preview-rect');
+    const lblEl = document.getElementById('dmd-pos-rect-lbl');
     const metaEl = document.getElementById('dmd-pos-preview-meta');
-    const boxW = 360;
-    const boxH = Math.max(100, Math.min(240, Math.round(boxW * ch / cw)));
+    const gV = document.getElementById('dmd-pos-guide-v');
+    const gH = document.getElementById('dmd-pos-guide-h');
+    const boxW = Math.min(520, Math.max(320, (box.parentElement ? box.parentElement.clientWidth - 28 : 520)));
+    const boxH = Math.max(110, Math.min(310, Math.round(boxW * ch / cw)));
     box.style.width = boxW + 'px';
     box.style.height = boxH + 'px';
     rectEl.style.left = Math.min(100, (x / cw) * 100).toFixed(2) + '%';
     rectEl.style.top = Math.min(100, (y / ch) * 100).toFixed(2) + '%';
     rectEl.style.width = Math.min(100, (w / cw) * 100).toFixed(2) + '%';
     rectEl.style.height = Math.min(100, (h / ch) * 100).toFixed(2) + '%';
-    rectEl.textContent = `${w}×${h}`;
-    const spaceLbl = m109DmdPosCtx.target === 'b2s' ? '<DMDImage> pixel space' : 'ScoreView canvas';
-    metaEl.textContent = `Canvas: ${cw}×${ch} (${spaceLbl}) · DMD: X=${x}, Y=${y}, W=${w}, H=${h}`;
+    if (lblEl) lblEl.textContent = `${w}×${h}`;
+    if (gV) gV.classList.toggle('is-active', Boolean(showSnapV));
+    if (gH) gH.classList.toggle('is-active', Boolean(showSnapH));
+    const spaceLbl = m109DmdPosCtx.target === 'b2s' ? '<DMDImage> pixels' : 'ScoreView canvas';
+    const mediaTag = info.preview_label ? ` · Media: ${info.preview_label}` : '';
+    metaEl.textContent = `Canvas: ${cw}×${ch} (${spaceLbl}) · DMD: X=${x}, Y=${y}, W=${w}, H=${h}${mediaTag}`;
   }
 
   function renderDmdPosTarget(targetKey) {
@@ -2466,6 +2529,7 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
     document.getElementById('dmd-pos-y').value = info.rect[1];
     document.getElementById('dmd-pos-w').value = info.rect[2];
     document.getElementById('dmd-pos-h').value = info.rect[3];
+    document.getElementById('dmd-pos-aspect').value = 'free';
 
     const presetsWrap = document.getElementById('dmd-pos-presets-wrap');
     const p = m109DmdPresets || {};
@@ -2519,7 +2583,7 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
         document.getElementById('dmd-pos-y').value = it.rect[1];
         document.getElementById('dmd-pos-w').value = it.rect[2];
         document.getElementById('dmd-pos-h').value = it.rect[3];
-        updateDmdPosPreview();
+        updateDmdPosPreview(false, false);
       });
     });
 
@@ -2533,7 +2597,8 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
     } else {
       noteEl.innerHTML = 'Updates <code>displays.pup</code> inside this table&#39;s 10.9 <code>pupvideos/</code> folder.';
     }
-    updateDmdPosPreview();
+    updateDmdPosPreview(false, false);
+    loadDmdPosMedia(tbl, targetKey, info);
   }
 
   function openDmdPosModal(tbl) {
@@ -2543,18 +2608,166 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
     document.getElementById('dmd-pos-title').textContent = `DMD Position — ${tbl.stem}`;
     document.getElementById('dmd-pos-sub').textContent =
       keys.length > 1
-        ? 'Pick a renderer target below to position its ScoreView DMD independently.'
-        : `Adjust ScoreView DMD placement for ${dmdPosTargetLabel(keys[0])}.`;
+        ? 'Drag or resize the DMD box over the preview media, or pick a preset below. Each renderer saves independently.'
+        : `Drag or resize the DMD box over the preview media, or pick a preset for ${dmdPosTargetLabel(keys[0])}.`;
     document.getElementById('btn-dmd-pos-apply').disabled = false;
-    renderDmdPosTarget(keys[0]);
     document.getElementById('m109-dmd-pos-modal').classList.add('open');
+    renderDmdPosTarget(keys[0]);
   }
+
+  // Interactive pointer drag & 8-handle resize over the live preview box
+  (function initDmdPosDrag() {
+    const rectEl = document.getElementById('dmd-pos-preview-rect');
+    const boxEl = document.getElementById('dmd-pos-preview-box');
+    if (!rectEl || !boxEl) return;
+    let drag = null;
+
+    rectEl.addEventListener('pointerdown', (ev) => {
+      if (!m109DmdPosCtx) return;
+      const info = (m109DmdPosCtx.tbl.dmd_targets || {})[m109DmdPosCtx.target];
+      if (!info) return;
+      const mode = (ev.target && ev.target.dataset && ev.target.dataset.drag) || 'move';
+      const boxRect = boxEl.getBoundingClientRect();
+      if (!boxRect.width || !boxRect.height) return;
+      ev.preventDefault();
+      try { rectEl.setPointerCapture(ev.pointerId); } catch (_e) {}
+      drag = {
+        mode,
+        pointerId: ev.pointerId,
+        startX: ev.clientX,
+        startY: ev.clientY,
+        boxW: boxRect.width,
+        boxH: boxRect.height,
+        cw: Math.max(1, Number(info.canvas[0]) || 1920),
+        ch: Math.max(1, Number(info.canvas[1]) || 1080),
+        x0: Math.max(0, parseInt(document.getElementById('dmd-pos-x').value, 10) || 0),
+        y0: Math.max(0, parseInt(document.getElementById('dmd-pos-y').value, 10) || 0),
+        w0: Math.max(1, parseInt(document.getElementById('dmd-pos-w').value, 10) || 1),
+        h0: Math.max(1, parseInt(document.getElementById('dmd-pos-h').value, 10) || 1),
+      };
+    });
+
+    rectEl.addEventListener('pointermove', (ev) => {
+      if (!drag) return;
+      const dx = Math.round(((ev.clientX - drag.startX) / drag.boxW) * drag.cw);
+      const dy = Math.round(((ev.clientY - drag.startY) / drag.boxH) * drag.ch);
+      const minW = Math.max(16, Math.round(drag.cw * 0.05));
+      const minH = Math.max(8, Math.round(drag.ch * 0.04));
+      const aspectRaw = (document.getElementById('dmd-pos-aspect') || {}).value || 'free';
+      const lockAspect = aspectRaw === 'free' ? 0 : Number(aspectRaw);
+      let nx = drag.x0, ny = drag.y0, nw = drag.w0, nh = drag.h0;
+      let snapV = false, snapH = false;
+
+      if (drag.mode === 'move') {
+        nx = Math.max(0, Math.min(drag.cw - nw, drag.x0 + dx));
+        ny = Math.max(0, Math.min(drag.ch - nh, drag.y0 + dy));
+        if (!ev.shiftKey) {
+          const cx = Math.round((drag.cw - nw) / 2);
+          const cy = Math.round((drag.ch - nh) / 2);
+          if (Math.abs(nx - cx) <= Math.max(6, Math.round(drag.cw * 0.015))) { nx = cx; snapV = true; }
+          if (Math.abs(ny - cy) <= Math.max(6, Math.round(drag.ch * 0.015))) { ny = cy; snapH = true; }
+        }
+      } else {
+        const m = drag.mode;
+        if (m.includes('e')) nw = Math.max(minW, Math.min(drag.cw - drag.x0, drag.w0 + dx));
+        if (m.includes('s')) nh = Math.max(minH, Math.min(drag.ch - drag.y0, drag.h0 + dy));
+        if (m.includes('w')) {
+          const right = drag.x0 + drag.w0;
+          nx = Math.max(0, Math.min(right - minW, drag.x0 + dx));
+          nw = right - nx;
+        }
+        if (m.includes('n')) {
+          const bottom = drag.y0 + drag.h0;
+          ny = Math.max(0, Math.min(bottom - minH, drag.y0 + dy));
+          nh = bottom - ny;
+        }
+        if (lockAspect > 0) {
+          if (m === 'n' || m === 's') {
+            nw = Math.max(minW, Math.min(drag.cw, Math.round(nh * lockAspect)));
+            nx = Math.max(0, Math.min(drag.cw - nw, Math.round(drag.x0 + (drag.w0 - nw) / 2)));
+          } else {
+            nh = Math.max(minH, Math.min(drag.ch, Math.round(nw / lockAspect)));
+            if (m.includes('n')) {
+              ny = Math.max(0, (drag.y0 + drag.h0) - nh);
+            } else if (ny + nh > drag.ch) {
+              nh = drag.ch - ny;
+              nw = Math.max(minW, Math.round(nh * lockAspect));
+            }
+          }
+        }
+      }
+
+      document.getElementById('dmd-pos-x').value = nx;
+      document.getElementById('dmd-pos-y').value = ny;
+      document.getElementById('dmd-pos-w').value = nw;
+      document.getElementById('dmd-pos-h').value = nh;
+      updateDmdPosPreview(snapV, snapH);
+    });
+
+    const endDrag = () => {
+      if (!drag) return;
+      try { rectEl.releasePointerCapture(drag.pointerId); } catch (_e) {}
+      drag = null;
+      updateDmdPosPreview(false, false);
+    };
+    rectEl.addEventListener('pointerup', endDrag);
+    rectEl.addEventListener('pointercancel', endDrag);
+  })();
+
+  document.getElementById('dmd-pos-aspect').addEventListener('change', () => {
+    if (!m109DmdPosCtx) return;
+    const info = (m109DmdPosCtx.tbl.dmd_targets || {})[m109DmdPosCtx.target];
+    if (!info) return;
+    const aspectRaw = document.getElementById('dmd-pos-aspect').value;
+    if (aspectRaw === 'free') return;
+    const ratio = Number(aspectRaw);
+    const ch = Math.max(1, Number(info.canvas[1]) || 1080);
+    const y = Math.max(0, parseInt(document.getElementById('dmd-pos-y').value, 10) || 0);
+    const w = Math.max(1, parseInt(document.getElementById('dmd-pos-w').value, 10) || 1);
+    const nh = Math.max(8, Math.min(ch - y, Math.round(w / ratio)));
+    document.getElementById('dmd-pos-h').value = nh;
+    updateDmdPosPreview(false, false);
+  });
+  document.getElementById('btn-dmd-center-h').addEventListener('click', () => {
+    if (!m109DmdPosCtx) return;
+    const info = (m109DmdPosCtx.tbl.dmd_targets || {})[m109DmdPosCtx.target];
+    if (!info) return;
+    const cw = Math.max(1, Number(info.canvas[0]) || 1920);
+    const w = Math.max(1, parseInt(document.getElementById('dmd-pos-w').value, 10) || 1);
+    document.getElementById('dmd-pos-x').value = Math.max(0, Math.round((cw - w) / 2));
+    updateDmdPosPreview(false, false);
+  });
+  document.getElementById('btn-dmd-center-v').addEventListener('click', () => {
+    if (!m109DmdPosCtx) return;
+    const info = (m109DmdPosCtx.tbl.dmd_targets || {})[m109DmdPosCtx.target];
+    if (!info) return;
+    const ch = Math.max(1, Number(info.canvas[1]) || 1080);
+    const h = Math.max(1, parseInt(document.getElementById('dmd-pos-h').value, 10) || 1);
+    document.getElementById('dmd-pos-y').value = Math.max(0, Math.round((ch - h) / 2));
+    updateDmdPosPreview(false, false);
+  });
+  document.getElementById('chk-dmd-dots').addEventListener('change', (ev) => {
+    document.getElementById('dmd-pos-preview-rect').classList.toggle('is-dots', ev.target.checked);
+  });
+  document.getElementById('btn-dmd-vid-toggle').addEventListener('click', () => {
+    const vid = document.getElementById('dmd-pos-bg-vid');
+    const btn = document.getElementById('btn-dmd-vid-toggle');
+    if (!vid || !btn) return;
+    if (vid.paused) {
+      vid.play().catch(() => {});
+      btn.textContent = 'Pause';
+    } else {
+      vid.pause();
+      btn.textContent = 'Play';
+    }
+  });
 
   ['dmd-pos-x', 'dmd-pos-y', 'dmd-pos-w', 'dmd-pos-h'].forEach((id) => {
     const el = document.getElementById(id);
-    if (el) el.addEventListener('input', updateDmdPosPreview);
+    if (el) el.addEventListener('input', () => updateDmdPosPreview(false, false));
   });
   document.getElementById('btn-dmd-pos-cancel').addEventListener('click', () => {
+    clearDmdPosMedia();
     document.getElementById('m109-dmd-pos-modal').classList.remove('open');
   });
   document.getElementById('btn-dmd-pos-apply').addEventListener('click', async () => {
@@ -2572,6 +2785,7 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
         dry_run: false,
       };
       const res = await api('/api/manage109/dmd-position', { method: 'POST', body: JSON.stringify(payload) });
+      clearDmdPosMedia();
       document.getElementById('m109-dmd-pos-modal').classList.remove('open');
       if (res.scan) renderM109Table(res.scan);
       showBanner(`Updated ${dmdPosTargetLabel(payload.target)} DMD position for "${payload.stem}" (${payload.x},${payload.y} ${payload.w}×${payload.h}).`, 'ok');

@@ -213,7 +213,9 @@ from .displays import (
     directb2s_dmd_image_size,
     directb2s_dmd_info,
     directb2s_has_dmd,
+    extract_directb2s_dmd_image,
     extract_video_frame,
+    extract_video_frame_bytes,
     find_ffmpeg,
     ini_section_matches,
     keep_displays_media_folders,
@@ -381,6 +383,7 @@ from .manage109 import (
     manage_109_update_dmd_position_action,
     plan_109_display_actions,
     plan_109_pac_conversion,
+    resolve_109_dmd_preview_media,
     scan_109_tables,
 )
 from .pac_bridge import (

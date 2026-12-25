@@ -88,6 +88,7 @@ class MigratorAppState:
         self.archived_report_paths: set[str] = set()
         self.manage109_ctx: core.Manage109Context | None = None
         self.manage109_tables: list[core.Table109Status] = []
+        self._preview_cache: dict[tuple[str, int, int, str], tuple[bytes, str]] = {}
 
         self.cancel_event = threading.Event()
         self._job_counter = 0
@@ -1771,3 +1772,66 @@ class MigratorAppState:
                 self.manage109_tables = fresh
             payload["scan"] = self._manage109_summary(ctx.dest_tables, fresh, ctx, self.last_vpx109_ini_check)
         return payload
+
+    def get_manage109_dmd_preview(
+        self, stem: str, target: str, *, force_frame: bool = False
+    ) -> dict[str, Any] | None:
+        """Resolve preview bytes or file path for a scanned 10.9 table's ``nix``/``b2s``/``pup`` target."""
+        with self.lock:
+            ctx = self.manage109_ctx
+            tbl = next(
+                (t for t in self.manage109_tables if t.stem.casefold() == stem.casefold()),
+                None,
+            )
+        if ctx is None or tbl is None:
+            return None
+        desc = core.resolve_109_dmd_preview_media(tbl, target)
+        if desc is None:
+            return None
+        kind = desc["kind"]
+        path: Path = desc["path"]
+        try:
+            st = path.stat()
+        except OSError:
+            return None
+
+        if kind == "image_file":
+            return {"file": path, "mime": str(desc["mime"]), "label": str(desc.get("label") or path.name)}
+
+        if kind == "b2s_image":
+            ckey = (str(path.resolve()), int(st.st_mtime_ns), int(st.st_size), "b2s")
+            with self.lock:
+                cached = self._preview_cache.get(ckey)
+            if cached is not None:
+                return {"bytes": cached[0], "mime": cached[1], "label": str(desc.get("label") or path.name)}
+            extracted = core.extract_directb2s_dmd_image(path)
+            if extracted is None:
+                return None
+            raw_bytes, mime = extracted
+            with self.lock:
+                if len(self._preview_cache) >= 8:
+                    self._preview_cache.pop(next(iter(self._preview_cache)))
+                self._preview_cache[ckey] = (raw_bytes, mime)
+            return {"bytes": raw_bytes, "mime": mime, "label": str(desc.get("label") or path.name)}
+
+        if kind == "video_file":
+            if force_frame:
+                fb = desc.get("fallback_image")
+                if isinstance(fb, Path) and fb.is_file():
+                    return {"file": fb, "mime": "image/png", "label": fb.name}
+                if ctx.ffmpeg:
+                    ckey = (str(path.resolve()), int(st.st_mtime_ns), int(st.st_size), "frame")
+                    with self.lock:
+                        cached = self._preview_cache.get(ckey)
+                    if cached is not None:
+                        return {"bytes": cached[0], "mime": cached[1], "label": path.name}
+                    frame_png = core.extract_video_frame_bytes(ctx.ffmpeg, path)
+                    if frame_png:
+                        with self.lock:
+                            if len(self._preview_cache) >= 8:
+                                self._preview_cache.pop(next(iter(self._preview_cache)))
+                            self._preview_cache[ckey] = (frame_png, "image/png")
+                        return {"bytes": frame_png, "mime": "image/png", "label": path.name}
+                return None
+            return {"file": path, "mime": str(desc["mime"]), "label": str(desc.get("label") or path.name)}
+        return None

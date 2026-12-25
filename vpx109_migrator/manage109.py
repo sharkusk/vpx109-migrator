@@ -17,7 +17,9 @@ tables so users can:
 
 from __future__ import annotations
 
+import csv
 import json
+import mimetypes
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -51,6 +53,7 @@ from .models import (
     NIX_VIDEO_EXT,
     TablePlan,
     Transfer,
+    _find_child_ci,
     check_tree_path_lengths,
     format_path_length_warning,
     is_directb2s_file,
@@ -523,7 +526,7 @@ def scan_109_tables(
             has_dmd_img, has_dmd_scores = directb2s_dmd_info(b2s_path)
             has_tail_ov = _directb2s_tail_has_overlay(b2s_path)
             sidecar_exists = (table_dir / f"{stem}{B2S_OVERLAY_SIDECAR_SUFFIX}").is_file()
-            if has_dmd_img and not has_dmd_scores:
+            if has_dmd_img and (has_tail_ov or not has_dmd_scores):
                 b2s_dmd_img_size = directb2s_dmd_image_size(b2s_path)
             if has_tail_ov:
                 b2s_overlay_state = "active" if sidecar_exists else "native"
@@ -675,37 +678,44 @@ def scan_109_tables(
                     "rect": [pup_rect[0], pup_rect[1], pup_rect[2], pup_rect[3]],
                 }
 
-        results.append(
-            Table109Status(
-                stem=stem,
-                table_dir=table_dir,
-                vpx=vpx,
-                rom=rom,
-                uses_vpinmame=uses_vpinmame,
-                is_native_pupdmd=is_native_pupdmd,
-                scoreview_mode=scoreview_mode,
-                b2s_overlay_state=b2s_overlay_state,
-                b2s_path=b2s_path,
-                b2s_dmd_img_size=b2s_dmd_img_size,
-                pup_dir=pup_dir,
-                pup_is_generated=pup_is_generated,
-                has_nix=has_nix,
-                has_info=has_info,
-                has_pac_only=has_pac_only,
-                pac_files=pac_files,
-                long_path_count=lp_cnt,
-                max_path_len=lp_max,
-                media_count=media_count,
-                bg_media=bg_media,
-                bg_media_kind=bg_kind,
-                bg_media_source=bg_source,
-                in_popper_109=in_popper_109,
-                needs_attention=needs_attention,
-                attention_reason=attention_reason,
-                notes=notes,
-                dmd_targets=dmd_targets,
-            )
+        tbl_obj = Table109Status(
+            stem=stem,
+            table_dir=table_dir,
+            vpx=vpx,
+            rom=rom,
+            uses_vpinmame=uses_vpinmame,
+            is_native_pupdmd=is_native_pupdmd,
+            scoreview_mode=scoreview_mode,
+            b2s_overlay_state=b2s_overlay_state,
+            b2s_path=b2s_path,
+            b2s_dmd_img_size=b2s_dmd_img_size,
+            pup_dir=pup_dir,
+            pup_is_generated=pup_is_generated,
+            has_nix=has_nix,
+            has_info=has_info,
+            has_pac_only=has_pac_only,
+            pac_files=pac_files,
+            long_path_count=lp_cnt,
+            max_path_len=lp_max,
+            media_count=media_count,
+            bg_media=bg_media,
+            bg_media_kind=bg_kind,
+            bg_media_source=bg_source,
+            in_popper_109=in_popper_109,
+            needs_attention=needs_attention,
+            attention_reason=attention_reason,
+            notes=notes,
+            dmd_targets=dmd_targets,
         )
+        for tgt_k, tgt_info in tbl_obj.dmd_targets.items():
+            prev = resolve_109_dmd_preview_media(tbl_obj, tgt_k)
+            if prev is not None:
+                tgt_info["preview_kind"] = "video" if prev["kind"] == "video_file" else "image"
+                tgt_info["preview_label"] = str(prev.get("label") or "")
+            else:
+                tgt_info["preview_kind"] = ""
+                tgt_info["preview_label"] = ""
+        results.append(tbl_obj)
 
     return results
 
@@ -1354,3 +1364,218 @@ def manage_109_update_dmd_position_action(
         )
 
     return execute_109_plans([plan], dry_run=dry_run)
+
+
+def _guess_media_mime(path: Path) -> str:
+    ext = path.suffix.lower()
+    explicit = {
+        ".png": "image/png",
+        ".jpg": "image/jpeg",
+        ".jpeg": "image/jpeg",
+        ".bmp": "image/bmp",
+        ".webp": "image/webp",
+        ".gif": "image/gif",
+        ".mp4": "video/mp4",
+        ".m4v": "video/mp4",
+        ".webm": "video/webm",
+        ".mov": "video/quicktime",
+        ".avi": "video/x-msvideo",
+        ".mkv": "video/x-matroska",
+    }
+    if ext in explicit:
+        return explicit[ext]
+    mt, _ = mimetypes.guess_type(path.name)
+    return mt or "application/octet-stream"
+
+
+def _is_within_dir(child: Path, root: Path) -> bool:
+    try:
+        child.resolve().relative_to(root.resolve())
+        return True
+    except (OSError, ValueError):
+        return False
+
+
+def _resolve_pup_media_file(pup_dir: Path, playlist: str, playfile: str) -> Path | None:
+    pl = playlist.strip()
+    pf = playfile.strip()
+    if not pl:
+        return None
+    pl_dir = _find_child_ci(pup_dir, pl, want_dir=True)
+    if pl_dir is None:
+        return None
+    if pf:
+        cand = _find_child_ci(pl_dir, pf, want_dir=False)
+        if cand is not None and _is_within_dir(cand, pup_dir):
+            return cand
+    # Fall back to first image or video in the playlist folder
+    try:
+        files = sorted((p for p in pl_dir.iterdir() if p.is_file()), key=lambda p: p.name.casefold())
+    except OSError:
+        return None
+    for p in files:
+        if p.suffix.lower() in NIX_IMAGE_EXT or p.suffix.lower() in NIX_VIDEO_EXT:
+            if _is_within_dir(p, pup_dir):
+                return p
+    return None
+
+
+def _find_pup_scoreview_bg_file(pup_dir: Path) -> Path | None:
+    """Locate the primary ScoreView background image/video inside a 10.9 PuP-Pack folder."""
+    # 1. Prefer migrator FullDMD_VPX109 or generated FullDMD folder
+    for sub_name in ("FullDMD_VPX109", "FullDMD"):
+        fd = _find_child_ci(pup_dir, sub_name, want_dir=True)
+        if fd is not None:
+            try:
+                files = sorted((p for p in fd.iterdir() if p.is_file()), key=lambda p: p.name.casefold())
+            except OSError:
+                files = []
+            for p in files:
+                if p.suffix.lower() in NIX_IMAGE_EXT or p.suffix.lower() in NIX_VIDEO_EXT:
+                    return p
+
+    # 2. Inspect screens.pup for active ScoreView screen (5, 1, or active child targeting 5/1)
+    screens_path = _find_child_ci(pup_dir, "screens.pup", want_dir=False)
+    sv_sns: list[int] = []
+    if screens_path is not None:
+        try:
+            s_rows = list(csv.reader(read_text(screens_path).splitlines()))
+        except OSError:
+            s_rows = []
+        candidates: list[tuple[int, int, str, str]] = []  # (priority, sn, playlist, playfile)
+        for r in s_rows[1:]:
+            if len(r) < 6 or not r[0].strip().isdigit():
+                continue
+            sn = int(r[0].strip())
+            pl = r[2].strip()
+            pf = r[3].strip()
+            act = r[5].strip().casefold()
+            cpos = r[7].strip() if len(r) > 7 else ""
+            if act in {"", "off", "musiconly"}:
+                continue
+            src_tok = cpos.split(",", 1)[0].strip() if cpos else ""
+            parent = int(src_tok) if (src_tok.isdigit() and int(src_tok) != sn) else None
+            if sn == 5 and parent is None:
+                candidates.append((0, sn, pl, pf))
+            elif sn == 1 and parent is None:
+                candidates.append((1, sn, pl, pf))
+            elif parent in {5, 1}:
+                candidates.append((2, sn, pl, pf))
+        candidates.sort(key=lambda item: (item[0], item[1]))
+        sv_sns = [c[1] for c in candidates]
+        for _prio, _sn, pl, pf in candidates:
+            if pl and pf:
+                hit = _resolve_pup_media_file(pup_dir, pl, pf)
+                if hit is not None:
+                    return hit
+
+    # 3. Inspect triggers.pup for first active D0 or SetBG trigger on a ScoreView screen
+    triggers_path = _find_child_ci(pup_dir, "triggers.pup", want_dir=False)
+    if triggers_path is not None and sv_sns:
+        sv_set = set(sv_sns)
+        try:
+            t_rows = list(csv.reader(read_text(triggers_path).splitlines()))
+        except OSError:
+            t_rows = []
+        scored: list[tuple[int, str, str]] = []
+        for tr in t_rows[1:]:
+            if len(tr) < 7 or tr[1].strip() != "1" or not tr[4].strip().isdigit():
+                continue
+            tsn = int(tr[4].strip())
+            if tsn not in sv_set:
+                continue
+            tcode = tr[3].strip().upper()
+            tloop = tr[12].strip().casefold() if len(tr) > 12 else ""
+            pl = tr[5].strip()
+            pf = tr[6].strip()
+            if not pl:
+                continue
+            if tcode == "D0":
+                scored.append((0, pl, pf))
+            elif tloop == "setbg":
+                scored.append((1, pl, pf))
+            elif tloop == "loop":
+                scored.append((2, pl, pf))
+        scored.sort(key=lambda item: item[0])
+        for _p, pl, pf in scored:
+            hit = _resolve_pup_media_file(pup_dir, pl, pf)
+            if hit is not None:
+                return hit
+    return None
+
+
+def resolve_109_dmd_preview_media(
+    tbl: Table109Status, target: str
+) -> dict[str, Any] | None:
+    """Resolve the background media descriptor for one table's ``nix``, ``b2s``, or ``pup`` preview.
+
+    Returns a dict with ``kind`` in ``{'image_file', 'b2s_image', 'video_file'}`` or ``None``.
+    """
+    tgt = (target or "").strip().casefold()
+    tdir = tbl.table_dir
+    nix_png = tdir / "medias" / f"(Nixie) {tbl.stem}.png"
+    fallback_img = nix_png if nix_png.is_file() else None
+
+    if tgt == "nix":
+        tinfo = tbl.dmd_targets.get("nix") or {}
+        bg_rel = str(tinfo.get("bg_rel") or "").strip()
+        if bg_rel:
+            cand = (tdir / bg_rel).resolve()
+            if cand.is_file() and _is_within_dir(cand, tdir) and cand.suffix.lower() in NIX_IMAGE_EXT:
+                return {
+                    "kind": "image_file",
+                    "path": cand,
+                    "mime": _guess_media_mime(cand),
+                    "label": cand.name,
+                }
+        if fallback_img is not None:
+            return {
+                "kind": "image_file",
+                "path": fallback_img,
+                "mime": _guess_media_mime(fallback_img),
+                "label": fallback_img.name,
+            }
+        return None
+
+    if tgt == "b2s":
+        if tbl.b2s_path is not None and tbl.b2s_path.is_file() and _is_within_dir(tbl.b2s_path, tdir):
+            return {
+                "kind": "b2s_image",
+                "path": tbl.b2s_path,
+                "label": tbl.b2s_path.name,
+            }
+        return None
+
+    if tgt == "pup":
+        cand: Path | None = None
+        if tbl.pup_dir is not None and tbl.pup_dir.is_dir():
+            cand = _find_pup_scoreview_bg_file(tbl.pup_dir)
+        if cand is None and tbl.bg_media is not None and tbl.bg_media.is_file():
+            cand = tbl.bg_media
+        if cand is not None and cand.is_file():
+            ext = cand.suffix.lower()
+            if ext in NIX_IMAGE_EXT:
+                return {
+                    "kind": "image_file",
+                    "path": cand,
+                    "mime": _guess_media_mime(cand),
+                    "label": cand.name,
+                }
+            if ext in NIX_VIDEO_EXT:
+                return {
+                    "kind": "video_file",
+                    "path": cand,
+                    "mime": _guess_media_mime(cand),
+                    "label": cand.name,
+                    "fallback_image": fallback_img,
+                }
+        if fallback_img is not None:
+            return {
+                "kind": "image_file",
+                "path": fallback_img,
+                "mime": _guess_media_mime(fallback_img),
+                "label": fallback_img.name,
+            }
+        return None
+
+    return None

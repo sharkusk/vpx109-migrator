@@ -506,15 +506,44 @@
 </div>
 
 <div id="m109-dmd-pos-modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="dmd-pos-title">
-  <div class="modal modal-wide">
+  <div class="modal modal-wide" style="max-width:660px;">
     <h3 id="dmd-pos-title">Update ScoreView DMD Position</h3>
     <div id="dmd-pos-sub" class="muted" style="font-size:12.5px; margin-bottom:10px;"></div>
     <div id="dmd-pos-target-tabs" class="row" style="gap:6px; flex-wrap:wrap; margin-bottom:10px;"></div>
     <div class="dmd-pos-preview-wrap">
       <div id="dmd-pos-preview-box" class="dmd-pos-preview-box">
-        <div id="dmd-pos-preview-rect" class="dmd-pos-preview-rect"></div>
+        <img id="dmd-pos-bg-img" class="dmd-pos-bg" alt="" draggable="false" style="display:none;">
+        <video id="dmd-pos-bg-vid" class="dmd-pos-bg" autoplay muted loop playsinline style="display:none;"></video>
+        <div id="dmd-pos-guide-v" class="dmd-pos-guide dmd-pos-guide-v"></div>
+        <div id="dmd-pos-guide-h" class="dmd-pos-guide dmd-pos-guide-h"></div>
+        <div id="dmd-pos-preview-rect" class="dmd-pos-preview-rect is-dots" data-drag="move">
+          <span id="dmd-pos-rect-lbl" class="dmd-pos-rect-lbl"></span>
+          <span class="dmd-h dmd-h-nw" data-drag="nw"></span>
+          <span class="dmd-h dmd-h-n" data-drag="n"></span>
+          <span class="dmd-h dmd-h-ne" data-drag="ne"></span>
+          <span class="dmd-h dmd-h-e" data-drag="e"></span>
+          <span class="dmd-h dmd-h-se" data-drag="se"></span>
+          <span class="dmd-h dmd-h-s" data-drag="s"></span>
+          <span class="dmd-h dmd-h-sw" data-drag="sw"></span>
+          <span class="dmd-h dmd-h-w" data-drag="w"></span>
+        </div>
       </div>
-      <div id="dmd-pos-preview-meta" class="muted" style="font-size:11.5px; margin-top:5px;"></div>
+      <div class="dmd-pos-tools">
+        <label class="row" style="gap:5px; font-size:11.5px; color:var(--muted);">
+          <span>Aspect:</span>
+          <select id="dmd-pos-aspect" style="width:auto; padding:2px 6px; font-size:11.5px;">
+            <option value="free">Free</option>
+            <option value="4">4:1 (128&times;32)</option>
+            <option value="8">8:1 (128&times;16)</option>
+            <option value="3">3:1 (192&times;64)</option>
+          </select>
+        </label>
+        <button id="btn-dmd-center-h" type="button" class="btn-sm">Center H</button>
+        <button id="btn-dmd-center-v" type="button" class="btn-sm">Center V</button>
+        <label class="toggle" style="font-size:11.5px;"><input id="chk-dmd-dots" type="checkbox" checked><span>Dot Grid</span></label>
+        <button id="btn-dmd-vid-toggle" type="button" class="btn-sm" style="display:none;">Pause</button>
+      </div>
+      <div id="dmd-pos-preview-meta" class="muted" style="font-size:11.5px; margin-top:4px;"></div>
     </div>
     <div id="dmd-pos-presets-wrap" style="margin-top:10px;"></div>
     <div class="dmd-pos-coords" style="margin-top:10px;">

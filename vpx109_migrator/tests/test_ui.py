@@ -477,6 +477,27 @@ def run_ui_self_test() -> int:
             afm_row2 = next(r for r in m_dmd_pos["scan"]["tables"] if r["stem"] == "Attack from Mars (Bally 1995)")
             assert afm_row2["dmd_targets"]["pup"]["rect"] == [100, 500, 1720, 430], afm_row2["dmd_targets"]
 
+            # 8g3. v1.2.0 Live DMD preview media endpoint (HTTP 200 + HTTP 206 Range + 404 safety)
+            import urllib.parse as _uparse
+            prev_q = _uparse.urlencode({"stem": "Attack from Mars (Bally 1995)", "target": "pup"})
+            with urllib.request.urlopen(f"{base}/api/manage109/dmd-preview?{prev_q}") as pr:
+                assert pr.status == 200
+                assert "video/mp4" in (pr.headers.get("Content-Type") or "")
+                assert len(pr.read()) > 0
+            rng_req = urllib.request.Request(
+                f"{base}/api/manage109/dmd-preview?{prev_q}",
+                headers={"Range": "bytes=0-1"},
+            )
+            with urllib.request.urlopen(rng_req) as pr2:
+                assert pr2.status == 206, pr2.status
+                assert "bytes 0-1/" in (pr2.headers.get("Content-Range") or "")
+                assert len(pr2.read()) == 2
+            try:
+                urllib.request.urlopen(f"{base}/api/manage109/dmd-preview?stem=../../etc/passwd&target=nix")
+                assert False, "Expected 404 for unknown stem"
+            except urllib.error.HTTPError as he:
+                assert he.code == 404, he.code
+
             # 8h. Issue #2 Bug 1 & Bug 4: Web UI honors [exclude] from INI even when include_tests=True
             excl_ini = root / "exclude_test.ini"
             excl_ini.write_text(
