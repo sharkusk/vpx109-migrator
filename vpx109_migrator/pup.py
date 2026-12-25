@@ -26,6 +26,7 @@ class PupScreensInfo:
     has_injected_bg: bool = False
     injected_bg_file: str = ""
     injected_bg_screen: int | None = None
+    injected_bg_invalid: bool = False
 
 
 FULLDMD_MODES = ("none", "nix", "pup-video")
@@ -111,6 +112,7 @@ def inspect_pup_screens(pup_dir: Path) -> PupScreensInfo:
     screens: dict[int, tuple[str, int | None]] = {}
     playfile_by_sn: dict[int, str] = {}
     cpos_by_sn: dict[int, str] = {}
+    injected_parent: int | None = None
     try:
         text = read_text(screens_path)
     except OSError:
@@ -127,17 +129,24 @@ def inspect_pup_screens(pup_dir: Path) -> PupScreensInfo:
         pf = row[3].strip()
         active = row[5].strip().casefold()
         cpos = row[7].strip() if len(row) > 7 else ""
+        src_tok = cpos.split(",", 1)[0].strip() if cpos else ""
+        src = int(src_tok) if src_tok.isdigit() else None
+        parent = src if (src is not None and src != sn) else None
         if pl.casefold() == "fulldmd_vpx109" and active not in {"", "off", "musiconly"}:
             info.has_injected_bg = True
             info.injected_bg_file = pf
             info.injected_bg_screen = sn
+            injected_parent = parent
             continue
-        src_tok = cpos.split(",", 1)[0].strip() if cpos else ""
-        src = int(src_tok) if src_tok.isdigit() else None
-        parent = src if (src is not None and src != sn) else None
         screens[sn] = (active, parent)
         playfile_by_sn[sn] = pf
         cpos_by_sn[sn] = cpos
+
+    # Flag previously injected FullDMD_VPX109 child screens targeting a remapped Screen 5/1 (e.g. TAF_L7 Screen 19 -> Screen 5 -> Screen 2),
+    # which VPX 10.9 PUPManager::Render skips as a ScoreView root.
+    if info.has_injected_bg and injected_parent is not None:
+        if injected_parent in screens and screens[injected_parent][1] is not None:
+            info.injected_bg_invalid = True
 
     # Inspect triggers.pup (excluding migrator FullDMD_VPX109) for ScoreView background/startup triggers
     bg_trigger_screens: set[int] = set()
@@ -332,37 +341,77 @@ def patch_pup_pack_for_scoreview(
         if len(tr) >= 5 and tr[4].strip().isdigit():
             triggered_screens.add(int(tr[4].strip()))
 
-    # Reuse existing FullDMD_VPX109 screen row in place if already patched (e.g., swapping .mp4 <-> .png)
+    def _parent_of(r: list[str] | None, sn_self: int) -> int | None:
+        if r is None or len(r) <= 7:
+            return None
+        tok = r[7].strip().split(",", 1)[0].strip()
+        if tok.isdigit() and int(tok) != sn_self:
+            return int(tok)
+        return None
+
+    s5 = row_by_sn.get(5)
+    s5_parent = _parent_of(s5, 5)
+    s5_remapped = s5_parent is not None
+    s1 = row_by_sn.get(1)
+    s1_parent = _parent_of(s1, 1)
+    s1_remapped = s1_parent is not None
+
+    # Reuse an existing FullDMD_VPX109 screen row in place only if it targets a valid ScoreView root.
+    # If an older run injected Screen 19 -> Screen 5 while Screen 5 is remapped onto Backglass (e.g. TAF_L7),
+    # strip that broken row and re-allocate onto Screen 1 (VPX 10.9 PUPManager's ScoreView fallback root).
     existing_injected_sn: int | None = None
-    for sn_k, r in row_by_sn.items():
+    existing_injected_cpos = ""
+    for sn_k, r in list(row_by_sn.items()):
         if len(r) >= 3 and r[2].strip().casefold() == "fulldmd_vpx109":
-            existing_injected_sn = sn_k
+            inj_parent = _parent_of(r, sn_k)
+            is_broken = (
+                (inj_parent == 5 and s5_remapped)
+                or (inj_parent == 1 and s1_remapped)
+                or (sn_k not in {5, 1} and inj_parent not in {5, 1})
+            )
+            if is_broken:
+                body = [row for row in body if row is not r]
+                row_by_sn.pop(sn_k, None)
+            else:
+                existing_injected_sn = sn_k
+                existing_injected_cpos = r[7].strip() if len(r) > 7 else ""
             break
 
     bg_sn: int | None = None
+    bg_cpos = ""
     if bg_video_filename:
         if existing_injected_sn is not None:
             bg_sn = existing_injected_sn
+            bg_cpos = existing_injected_cpos
         else:
-            s5 = row_by_sn.get(5)
-            s5_cpos = s5[7].strip() if (s5 is not None and len(s5) > 7) else ""
-            s5_src = s5_cpos.split(",", 1)[0].strip() if s5_cpos else ""
-            s5_remapped = s5_src.isdigit() and int(s5_src) != 5
-            if s5 is None or (not s5_remapped and not _is_vis(s5[5]) and 5 not in triggered_screens):
+            s5_free = s5 is None or (not s5_remapped and not _is_vis(s5[5]) and 5 not in triggered_screens)
+            s1_free = s1 is None or (not s1_remapped and not _is_vis(s1[5]) and 1 not in triggered_screens)
+            if s5_free:
                 bg_sn = 5
-            else:
+                bg_cpos = ""
+            elif s1_free:
+                # VPX 10.9 PUPManager::Render falls back from Screen 5 to Screen 1 for ScoreView
+                # whenever Screen 5 is remapped onto Backglass (e.g. TAF_L7) or otherwise unusable.
+                bg_sn = 1
+                bg_cpos = ""
+            elif not s5_remapped or not s1_remapped:
+                target_root = 5 if not s5_remapped else 1
                 for cand in range(19, 6, -1):
                     cr = row_by_sn.get(cand)
                     if cand in triggered_screens:
                         continue
                     if cr is None or not _is_vis(cr[5]):
                         bg_sn = cand
+                        bg_cpos = f"{target_root},0,0,100,100"
                         break
 
     modified_screens = False
     if topper_custompos and 0 in row_by_sn:
+        eff_topper_cpos = topper_custompos
+        if s5_remapped and not s1_remapped and eff_topper_cpos.startswith("5,"):
+            eff_topper_cpos = "1," + eff_topper_cpos[2:]
         r0 = row_by_sn[0]
-        r0[7] = topper_custompos
+        r0[7] = eff_topper_cpos
         if bg_sn is not None and r0[5].strip().casefold() in {"show", "forceback"}:
             r0[5] = "ForceOn"
         modified_screens = True
@@ -371,7 +420,6 @@ def patch_pup_pack_for_scoreview(
     if bg_sn is not None and bg_video_filename:
         is_static_bg = Path(bg_video_filename).suffix.casefold() in {".png", ".jpg", ".jpeg", ".bmp", ".webp"}
         loopit_val = "0" if is_static_bg else "1"
-        bg_cpos = "" if bg_sn == 5 else "5,0,0,100,100"
         bg_row = [str(bg_sn), "FullDMD", "FullDMD_VPX109", bg_video_filename, loopit_val, "ForceBack", "", bg_cpos]
         if len(header) > 8:
             bg_row.extend([""] * (len(header) - 8))
@@ -462,8 +510,9 @@ def unpatch_pup_pack_fulldmd(pup_dir: Path) -> dict[str, bytes]:
             for r in s_rows[1:]:
                 if len(r) >= 3 and r[2].strip().casefold() == "fulldmd_vpx109":
                     changed = True
-                    if r[0].strip() == "5":
-                        off_row = ["5", "FullDMD", "", "", "0", "off", "", ""]
+                    if r[0].strip() in {"5", "1"}:
+                        sn_s = r[0].strip()
+                        off_row = [sn_s, "FullDMD" if sn_s == "5" else "DMD", "", "", "0", "off", "", ""]
                         if len(s_rows[0]) > 8:
                             off_row.extend([""] * (len(s_rows[0]) - 8))
                         new_s.append(off_row[: max(8, len(s_rows[0]))])

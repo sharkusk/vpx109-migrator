@@ -503,7 +503,10 @@ def scan_109_tables(
                 if ps.has_injected_bg:
                     scoreview_mode = "pup-video"
                     notes.append(f"Backglass PuP-Pack ({pup_dir.name}) + injected FullDMD ({ps.injected_bg_file})")
-                    if has_nix and is_migrator_generated_nix(table_dir / f"{stem}.nix"):
+                    if ps.injected_bg_invalid:
+                        needs_attention = True
+                        attention_reason = "Injected FullDMD targets remapped Screen 5 (re-apply Animated Video to move to Screen 1)"
+                    elif has_nix and is_migrator_generated_nix(table_dir / f"{stem}.nix"):
                         needs_attention = True
                         attention_reason = "Stale migrator .nix alongside FullDMD PuP background (re-apply Animated Video to clean up)"
                 elif has_nix:

@@ -166,6 +166,7 @@ from ..pup import (
     _dir_has_real_files,
     inspect_pup_screens,
     normalize_fulldmd_mode,
+    patch_pup_pack_for_scoreview,
     render_pup_displays_json,
 )
 from ..reporting import archive_existing_report, write_html_report
@@ -2343,11 +2344,55 @@ def run_self_test() -> int:
         assert "5,12.29" not in (p2_pup / "btmn_106" / "screens.pup").read_text(encoding="utf-8")
 
         taf_scr = (p2_dest / "TAF" / "pupvideos" / "taf_l7" / "screens.pup").read_text(encoding="utf-8")
-        assert "19,FullDMD,FullDMD_VPX109,bg.mp4,1,ForceBack,," in taf_scr and "5,0,0,100,100" in taf_scr, taf_scr
+        # Screen 5 is remapped onto Backglass (2,...), so FullDMD_VPX109 must go on Screen 1 (VPX 10.9's ScoreView fallback root)
+        assert "1,FullDMD,FullDMD_VPX109,bg.mp4,1,ForceBack,," in taf_scr, taf_scr
+        assert "19,FullDMD" not in taf_scr, taf_scr
         assert "2,21,72.5,60,30" in taf_scr  # existing Screen 5 on Backglass preserved
         assert (p2_dest / "TAF" / "pupvideos" / "taf_l7" / "FullDMD_VPX109" / "bg.mp4").read_bytes() == b"taf-menu-video"
         assert (p2_dest / "TAF" / "pupvideos" / "taf_l7" / "displays.pup").is_file()
         assert read_ini_values(p2_dest / "TAF" / "TAF.ini").get("scoreview", {}).get("priority.pup") == "40"
+
+        # Auto-repair test: an old rc5/rc6 TAF_L7 with Screen 19 -> remapped Screen 5 is flagged and moved to Screen 1
+        broken_taf_dir = p2_root / "broken_taf" / "TAF_Old" / "pupvideos" / "taf_l7"
+        broken_taf_dir.mkdir(parents=True)
+        (broken_taf_dir.parent.parent / "TAF_Old.vpx").write_bytes(
+            build_compound_file({"GameStg": {"GameData": b'Const cGameName = "taf_l7"\n'}})
+        )
+        (broken_taf_dir / "screens.pup").write_text(
+            "ScreenNum,ScreenDes,PlayList,PlayFile,Loopit,Active,Priority,CustomPos\r\n"
+            "1,DMD,,,0,off,,\r\n"
+            "2,Backglass,Backglass,mansion.mp4,0,show,,\"2,19.5,0,62,77\"\r\n"
+            "5,backglass dmd,dmd,spider.mp4,0,ForceBack,,\"2,21,72.5,60,30\"\r\n"
+            "19,FullDMD,FullDMD_VPX109,bg.mp4,1,ForceBack,,\"5,0,0,100,100\"\r\n",
+            encoding="utf-8",
+        )
+        (broken_taf_dir / "FullDMD_VPX109").mkdir()
+        (broken_taf_dir / "FullDMD_VPX109" / "bg.mp4").write_bytes(b"taf-menu-video")
+        ps_broken = inspect_pup_screens(broken_taf_dir)
+        assert ps_broken.has_injected_bg and ps_broken.injected_bg_invalid, ps_broken
+        fixed_files, fixed_sn = patch_pup_pack_for_scoreview(
+            broken_taf_dir, bg_video_filename="bg.mp4", cutout=(72, 588, 1776, 444)
+        )
+        assert fixed_sn == 1, fixed_sn
+        fixed_scr = fixed_files["screens.pup"].decode("utf-8")
+        assert "1,FullDMD,FullDMD_VPX109,bg.mp4,1,ForceBack,," in fixed_scr, fixed_scr
+        assert "19,FullDMD" not in fixed_scr, fixed_scr
+        assert "1,FullDMD_VPX109" in fixed_files["playlists.pup"].decode("utf-8")
+        assert ",D0,1,FullDMD_VPX109,bg.mp4," in fixed_files["triggers.pup"].decode("utf-8")
+
+        # When BOTH Screen 5 and Screen 1 are remapped onto Backglass, do not inject a broken child
+        both_remap_dir = p2_root / "both_remap"
+        both_remap_dir.mkdir()
+        (both_remap_dir / "screens.pup").write_text(
+            "ScreenNum,ScreenDes,PlayList,PlayFile,Loopit,Active,Priority,CustomPos\r\n"
+            "1,DMD,,,0,ForceOn,,\"2,33,1,34,16\"\r\n"
+            "5,FullDMD,,,0,ForceBack,,\"2,0,0,100,100\"\r\n",
+            encoding="utf-8",
+        )
+        _br_files, br_sn = patch_pup_pack_for_scoreview(
+            both_remap_dir, bg_video_filename="bg.mp4", cutout=(72, 588, 1776, 444)
+        )
+        assert br_sn is None, br_sn
         # Rescan after execution detects both tables as already migrated (idempotent!)
         p_btmn_re = analyze_table(p2_tables / "Batman.vpx", p2_cab, {})
         p_taf_re = analyze_table(p2_tables / "TAF.vpx", p2_cab, {})
