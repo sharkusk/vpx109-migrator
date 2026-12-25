@@ -456,6 +456,42 @@ def run_ui_self_test() -> int:
                 {"stems": ["Attack from Mars (Bally 1995)"], "update_media": False, "dry_run": True},
             )
             assert "result" in m_med, m_med
+
+            # 8h. Issue #2 Bug 1 & Bug 4: Web UI honors [exclude] from INI even when include_tests=True
+            excl_ini = root / "exclude_test.ini"
+            excl_ini.write_text(
+                f"[paths]\nsource_vpx = {tables_dir.parent}\nsource_tables = {tables_dir}\ndest_tables = {dest_dir}\n\n"
+                "[options]\nmode = copy\ninclude_tests = true\n\n"
+                "[exclude]\nMedieval Madness (Williams 1997) = true\n",
+                encoding="utf-8",
+            )
+            post_json("/api/load-config", {"config_path": str(excl_ini)})
+            post_json(
+                "/api/scan",
+                {
+                    "paths": dict(state.paths),
+                    "options": dict(state.options, include_tests=True, copy_media=False),
+                    "media_only": False,
+                },
+            )
+            excl_job: dict[str, Any] = {}
+            for _ in range(50):
+                with urllib.request.urlopen(base + "/api/job") as r:
+                    excl_job = json.loads(r.read().decode("utf-8"))
+                if excl_job["job"]["status"] != "running":
+                    break
+                time.sleep(0.05)
+            assert excl_job["job"]["status"] == "done", excl_job
+            excl_stems = [row["stem"] for row in excl_job["tables"]]
+            assert "Attack from Mars (Bally 1995)" in excl_stems, excl_stems
+            assert "Medieval Madness (Williams 1997)" not in excl_stems, excl_stems
+            # Saving config from Web UI preserves original [exclude] entry cleanly
+            post_json(
+                "/api/save-config",
+                {"config_path": str(excl_ini), "paths": dict(state.paths), "options": dict(state.options)},
+            )
+            reloaded_ui_cfg = core.load_config_ini(excl_ini)
+            assert reloaded_ui_cfg.exclude_entries == ["Medieval Madness (Williams 1997)"], reloaded_ui_cfg.exclude_entries
         finally:
             httpd.shutdown()
             httpd.server_close()

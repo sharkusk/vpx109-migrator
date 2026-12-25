@@ -464,6 +464,11 @@ def render_config_ini(
     dmd_origin: str = "",
     html_report: bool = True,
     fulldmd_mode: str | None = None,
+    *,
+    report: str = "",
+    exclude: Sequence[str] = (),
+    rom_overrides: dict[str, str] | None = None,
+    pup_overrides: dict[str, str] | None = None,
 ) -> str:
     """Format a human-readable, commented ``migrate_vpx109.ini`` file."""
 
@@ -492,7 +497,7 @@ def render_config_ini(
             "# Destination folder where per-table VPX 10.9 folders will be created",
             f"dest_tables = {dest_tables}",
             "# Optional custom CSV report path (default: <dest_tables parent>/migration_report.csv)",
-            "report =",
+            f"report = {report}" if report else "report =",
             "",
             "[options]",
             "# Transfer mode: copy | hardlink | move",
@@ -519,14 +524,17 @@ def render_config_ini(
             "[exclude]",
             "# Optional: list table names (without .vpx) to skip, one per line as `Table Name = true`",
             "# Example Test Table = true",
+            *(f"{name} = true" for name in exclude if str(name).strip()),
             "",
             "[rom_overrides]",
             "# Optional: force the active ROM name for a specific table",
             "# My Modded Table = afm_113b",
+            *(f"{k} = {v}" for k, v in sorted((rom_overrides or {}).items())),
             "",
             "[pup_overrides]",
             "# Optional: force the PuP-Pack folder name for a specific table",
             "# My Modded Table = my_pup_folder",
+            *(f"{k} = {v}" for k, v in sorted((pup_overrides or {}).items())),
             "",
         ]
     )
@@ -593,6 +601,7 @@ def load_config_ini(path: Path) -> ConfigOverrides:
             if _parse_bool(val, True):
                 name = table_name.strip()
                 if name:
+                    cfg.exclude_entries.append(name)
                     cfg.exclude.add(name.casefold())
                     cfg.exclude.add(Path(name).stem.casefold())
     if parser.has_section("rom_overrides"):

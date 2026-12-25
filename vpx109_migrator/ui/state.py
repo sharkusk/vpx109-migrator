@@ -55,6 +55,7 @@ class MigratorAppState:
         self.provenance: dict[str, str] = {}
         self.options: dict[str, Any] = _default_options()
         self.exclude: set[str] = set()
+        self.exclude_entries: list[str] = []
         self.rom_overrides: dict[str, str] = {}
         self.pup_overrides: dict[str, str] = {}
         self.pac_key: str = ""  # In-memory only; never persisted to migration_state.json or reports
@@ -155,9 +156,12 @@ class MigratorAppState:
         args.execute = bool(execute)
         args.dry_run = not execute
 
-        args._config_exclude = set(self.exclude)
-        args._config_rom_overrides = dict(self.rom_overrides)
-        args._config_pup_overrides = dict(self.pup_overrides)
+        args._config_overrides = core.ConfigOverrides(
+            exclude=set(self.exclude),
+            exclude_entries=list(self.exclude_entries),
+            rom_overrides=dict(self.rom_overrides),
+            pup_overrides=dict(self.pup_overrides),
+        )
         args._layout = None
         return args
 
@@ -214,6 +218,7 @@ class MigratorAppState:
             self.paths["report"] = loaded.paths.get("report", "")
             self.options = _merge_options(_default_options(), loaded.options)
             self.exclude = set(loaded.exclude)
+            self.exclude_entries = list(loaded.exclude_entries)
             self.rom_overrides = dict(loaded.rom_overrides)
             self.pup_overrides = dict(loaded.pup_overrides)
         return self.get_state_payload(include_tables=False)
@@ -267,31 +272,11 @@ class MigratorAppState:
                 dmd_origin=str(self.options.get("dmd_origin", "") or ""),
                 html_report=bool(self.options.get("html_report", True)),
                 fulldmd_mode=str(self.options.get("fulldmd_mode", "pup-video")),
+                report=self.paths["report"],
+                exclude=self.exclude_entries or sorted(self.exclude),
+                rom_overrides=self.rom_overrides,
+                pup_overrides=self.pup_overrides,
             )
-            if self.paths["report"]:
-                content = content.replace("report =\n", f"report = {self.paths['report']}\n", 1)
-            # Preserve any user-defined [exclude], [rom_overrides], [pup_overrides]
-            if self.exclude:
-                block = "\n".join(f"{name} = true" for name in sorted(self.exclude))
-                content = content.replace(
-                    "# Example Test Table = true",
-                    f"# Example Test Table = true\n{block}",
-                    1,
-                )
-            if self.rom_overrides:
-                block = "\n".join(f"{k} = {v}" for k, v in sorted(self.rom_overrides.items()))
-                content = content.replace(
-                    "# My Modded Table = afm_113b",
-                    f"# My Modded Table = afm_113b\n{block}",
-                    1,
-                )
-            if self.pup_overrides:
-                block = "\n".join(f"{k} = {v}" for k, v in sorted(self.pup_overrides.items()))
-                content = content.replace(
-                    "# My Modded Table = my_pup_folder",
-                    f"# My Modded Table = my_pup_folder\n{block}",
-                    1,
-                )
 
             cfg_path.parent.mkdir(parents=True, exist_ok=True)
             core._atomic_write_bytes(cfg_path, content.encode("utf-8"))
@@ -579,6 +564,7 @@ class MigratorAppState:
                     args.include_tests,
                     layout.skip_stems,
                     recursive=bool(args.recursive),
+                    exclude_stems=layout.exclude_stems,
                 )
                 with self.lock:
                     self.job["total"] = len(tables)

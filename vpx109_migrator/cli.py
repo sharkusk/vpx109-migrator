@@ -39,6 +39,7 @@ from .executor import (
     refuse_writes_into_sources,
 )
 from .models import (
+    ConfigOverrides,
     DEFAULT_CONFIG_NAME,
     DEFAULT_DEST_TABLES,
     DEFAULT_POPPER_DB,
@@ -303,11 +304,13 @@ def run_interactive(args: argparse.Namespace) -> int:
         ans = _prompt(f"Found existing config {config_path}. Load it? (y/n)", "y").casefold()
         use_existing = ans in {"y", "yes"}
 
+    loaded_cfg: ConfigOverrides | None = None
     if use_existing:
-        cfg = load_config_ini(config_path)
+        loaded_cfg = load_config_ini(config_path)
+        apply_config_to_args(args, loaded_cfg, set())
         discovered = {}
         for key, _label, _kind in PATH_CONFIG_KEYS:
-            val = cfg.paths.get(key)
+            val = loaded_cfg.paths.get(key)
             p = Path(val) if val else None
             exists = p is not None and (p.is_file() if _kind == "file" else p.is_dir())
             discovered[key] = DiscoveredPath(
@@ -315,13 +318,16 @@ def run_interactive(args: argparse.Namespace) -> int:
                 "config file" if exists else "not found",
                 _summarize_path(key, p) if exists else "",
             )
-        dest_tables = cfg.paths.get("dest_tables", args.dest_tables)
-        mode = str(cfg.options.get("mode", "copy"))
-        copy_media = bool(cfg.options.get("copy_media", True))
-        migrate_dmd = bool(cfg.options.get("migrate_dmd_positions", False))
-        force_dmd = bool(cfg.options.get("force_dmd_ini", False))
-        gen_nix = bool(cfg.options.get("generate_nix", False))
-        dmd_origin_str = str(cfg.options.get("dmd_origin", "") or "")
+        dest_tables = loaded_cfg.paths.get("dest_tables", args.dest_tables)
+        mode = str(loaded_cfg.options.get("mode", "copy"))
+        copy_media = bool(loaded_cfg.options.get("copy_media", True))
+        migrate_dmd = bool(loaded_cfg.options.get("migrate_dmd_positions", False))
+        force_dmd = bool(loaded_cfg.options.get("force_dmd_ini", False))
+        gen_nix = bool(loaded_cfg.options.get("generate_nix", False))
+        fulldmd_mode = normalize_fulldmd_mode(
+            str(loaded_cfg.options.get("fulldmd_mode") or ""), generate_nix=gen_nix
+        )
+        dmd_origin_str = str(loaded_cfg.options.get("dmd_origin", "") or "")
     else:
         scan_root_str = args.scan_root or _prompt(
             "Scan a specific backup/drive root? (leave blank to auto-detect this PC)", ""
@@ -339,6 +345,9 @@ def run_interactive(args: argparse.Namespace) -> int:
         force_dmd = bool(args.force_dmd_ini)
         migrate_dmd = bool(args.migrate_dmd_positions) or force_dmd
         gen_nix = bool(args.generate_nix)
+        fulldmd_mode = normalize_fulldmd_mode(
+            getattr(args, "fulldmd_mode", None), generate_nix=gen_nix
+        )
         dmd_origin_str = str(args.dmd_origin or "")
 
     while True:
@@ -410,27 +419,47 @@ def run_interactive(args: argparse.Namespace) -> int:
 
     nix_ans = _prompt(
         "Generate static PNG Nixie .nix FullDMD layouts from Popper DMD media? (y/n)",
-        "y" if gen_nix else "n",
+        "y" if (gen_nix or fulldmd_mode == "nix") else "n",
     ).casefold()
     gen_nix = nix_ans in {"y", "yes"}
+    if gen_nix:
+        fulldmd_mode = "nix"
+    elif fulldmd_mode == "nix":
+        fulldmd_mode = "none"
 
-    save_ans = _prompt(f"Save settings to {config_path}? (y/n)", "y").casefold()
+    save_hint = " (preserves [exclude] and other existing INI options)" if use_existing else ""
+    save_ans = _prompt(f"Save settings to {config_path}{save_hint}? (y/n)", "y").casefold()
     if save_ans in {"y", "yes"}:
         content = render_config_ini(
             discovered,
             dest_tables=dest_tables,
             mode=mode,
+            recursive=bool(args.recursive),
+            include_tests=bool(args.include_tests),
             copy_media=copy_media,
+            skip_menu_media=bool(args.skip_menu_media),
+            empty_vpreg=bool(args.empty_vpreg),
+            split_parents=not bool(args.no_split_parents),
+            parked_b2s=str(args.parked_b2s or "auto"),
             migrate_dmd_positions=migrate_dmd,
             force_dmd_ini=force_dmd,
             fulldmd_mode=fulldmd_mode,
             generate_nix=gen_nix,
             dmd_origin=dmd_origin_str,
+            html_report=not bool(args.no_html),
+            report=str(args.report or ""),
+            exclude=(
+                loaded_cfg.exclude_entries or sorted(loaded_cfg.exclude)
+                if loaded_cfg is not None
+                else ()
+            ),
+            rom_overrides=loaded_cfg.rom_overrides if loaded_cfg is not None else None,
+            pup_overrides=loaded_cfg.pup_overrides if loaded_cfg is not None else None,
         )
         _atomic_write_bytes(config_path, content.encode("utf-8"))
         print(f"Saved {config_path}")
 
-    # Populate args from chosen settings
+    # Populate args from chosen settings (preserving non-prompted INI options & overrides)
     for key, _label, _kind in PATH_CONFIG_KEYS:
         item = discovered.get(key)
         setattr(args, key, str(item.path) if item and item.path else None)
@@ -440,6 +469,7 @@ def run_interactive(args: argparse.Namespace) -> int:
     args.no_media = not copy_media
     args.migrate_dmd_positions = migrate_dmd
     args.force_dmd_ini = force_dmd
+    args.fulldmd_mode = fulldmd_mode
     args.generate_nix = gen_nix
     args.dmd_origin = dmd_origin_str or None
     args._layout = None
@@ -741,9 +771,14 @@ def run(args: argparse.Namespace) -> int:
             plans.append(plan_media_only(dest_dir, vpx, cabinet, popper_games))
     else:
         tables, skipped = discover_tables(
-            cabinet, args.include_tests, layout.skip_stems, recursive=bool(args.recursive)
+            cabinet,
+            args.include_tests,
+            layout.skip_stems,
+            recursive=bool(args.recursive),
+            exclude_stems=layout.exclude_stems,
         )
-        eprint(f"scanning {len(tables)} tables ({skipped} skipped from IgnoreFileScan)")
+        skip_lbl = "IgnoreFileScan / [exclude]" if layout.exclude_stems else "IgnoreFileScan"
+        eprint(f"scanning {len(tables)} tables ({skipped} skipped from {skip_lbl})")
 
         def _scan_one(vpx_path: Path) -> TablePlan:
             try:

@@ -2270,6 +2270,7 @@ class SourceLayout:
     dest: Path
     report: Path
     skip_stems: set[str] = field(default_factory=set)
+    exclude_stems: set[str] = field(default_factory=set)
     extra_alias_files: tuple[Path, ...] = ()
     keep_displays: str = ""
 
@@ -2435,13 +2436,11 @@ def resolve_layout(args: argparse.Namespace) -> SourceLayout:
         popper_db=database,
         dest=dest,
         report=Path(args.report) if args.report else dest.parent / "migration_report.csv",
-        skip_stems=(
-            (ignore_keys(emulator.ignore_file_scan) if emulator else set())
-            | (
-                getattr(args, "_config_overrides", ConfigOverrides()).exclude
-                if isinstance(getattr(args, "_config_overrides", None), ConfigOverrides)
-                else set()
-            )
+        skip_stems=ignore_keys(emulator.ignore_file_scan) if emulator else set(),
+        exclude_stems=(
+            set(args._config_overrides.exclude)
+            if isinstance(getattr(args, "_config_overrides", None), ConfigOverrides)
+            else set(getattr(args, "_config_exclude", ()) or ())
         ),
         keep_displays=emulator.keep_displays if emulator else "",
     )
@@ -2886,6 +2885,8 @@ def discover_tables(
     include_tests: bool,
     skip_stems: set[str],
     recursive: bool = False,
+    *,
+    exclude_stems: set[str] | None = None,
 ) -> tuple[list[Path], int]:
     if recursive:
         tables = [
@@ -2901,7 +2902,10 @@ def discover_tables(
             if path.is_file() and path.suffix.casefold() == ".vpx"
         ]
     tables.sort(key=lambda path: path.name.casefold())
-    if include_tests:
+    effective_skip: set[str] = set(exclude_stems or ())
+    if not include_tests:
+        effective_skip |= set(skip_stems or ())
+    if not effective_skip:
         return tables, 0
-    kept = [path for path in tables if not ignored_table(path, skip_stems)]
+    kept = [path for path in tables if not ignored_table(path, effective_skip)]
     return kept, len(tables) - len(kept)

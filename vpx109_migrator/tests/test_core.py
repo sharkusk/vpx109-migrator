@@ -21,7 +21,7 @@ from ..cfb import (
     olefile,
     read_vpreg_storages,
 )
-from ..cli import _explicit_cli_dests, build_parser, run
+from ..cli import _explicit_cli_dests, build_parser, run, run_interactive
 from ..diagnostics import (
     DofCheckResult,
     VpmRegistryOverride,
@@ -132,10 +132,12 @@ from ..planner import (
     _table_file_transfers,
     analyze_table,
     apply_share_policy,
+    discover_tables,
     find_orphan_sidecar_dirs,
     find_sibling_sidecars,
     format_orphan_sidecars_html,
     index_media,
+    layout_for,
     load_gamelist_families,
     plan_media_only,
     resolve_layout,
@@ -2630,5 +2632,64 @@ def run_self_test() -> int:
         # Manage 10.9 tree path-length check flags offending files
         tree_cnt, tree_max, _ = check_tree_path_lengths(deep_dir_src, max_path=60, max_dir_path=50)
         assert tree_cnt == 1 and tree_max >= 60, (tree_cnt, tree_max)
+
+        # 5) Issue #2 regression tests: [exclude] vs include_tests + interactive wizard INI load/save
+        iss2_root = m109_root.parent / "issue2_test"
+        iss2_tables = iss2_root / "Tables"
+        iss2_dest = iss2_root / "dest109" / "Tables"
+        iss2_tables.mkdir(parents=True)
+        for nm in ("GoodTable", "PopperIgnored", "JunkExcluded"):
+            (iss2_tables / f"{nm}.vpx").write_bytes(
+                build_compound_file({"GameStg": {"GameData": b'Const cGameName = "afm_113b"\n'}})
+            )
+        iss2_ini = iss2_root / "migrate_vpx109.ini"
+        iss2_ini.write_text(
+            f"[paths]\nsource_vpx = {iss2_root}\nsource_tables = {iss2_tables}\ndest_tables = {iss2_dest}\n\n"
+            "[options]\nmode = copy\ninclude_tests = true\nrecursive = true\nfulldmd_mode = pup-video\n\n"
+            "[exclude]\nJunkExcluded = true\n\n"
+            "[rom_overrides]\nGoodTable = custom_rom\n",
+            encoding="utf-8",
+        )
+        iss2_cfg = load_config_ini(iss2_ini)
+        iss2_args = build_parser().parse_args(["--config", str(iss2_ini)])
+        apply_config_to_args(iss2_args, iss2_cfg, set())
+        iss2_layout = layout_for(iss2_args)
+        assert "junkexcluded" in iss2_layout.exclude_stems
+        iss2_cab = Cabinet.open(iss2_args)
+        # Bug 4: include_tests=True includes PopperIgnored, yet STILL excludes JunkExcluded
+        kept_inc, skipped_inc = discover_tables(
+            iss2_cab,
+            include_tests=True,
+            skip_stems={"popperignored"},
+            exclude_stems=iss2_layout.exclude_stems,
+        )
+        assert [p.stem for p in kept_inc] == ["GoodTable", "PopperIgnored"], kept_inc
+        assert skipped_inc == 1
+        kept_def, skipped_def = discover_tables(
+            iss2_cab,
+            include_tests=False,
+            skip_stems={"popperignored"},
+            exclude_stems=iss2_layout.exclude_stems,
+        )
+        assert [p.stem for p in kept_def] == ["GoodTable"], kept_def
+        assert skipped_def == 2
+
+        # Bug 2 & Bug 3: run_interactive loads include_tests + [exclude] and preserves them when saving
+        import io as _io
+        wiz_args = build_parser().parse_args(["--config", str(iss2_ini)])
+        old_stdin = sys.stdin
+        try:
+            # Answers: load=y, edit="", dest="", mode="", media="", dmd="", nix="", save=y, action=5(exit)
+            sys.stdin = _io.StringIO("y\n\n\n\n\n\n\ny\n5\n")
+            assert run_interactive(wiz_args) == 0
+        finally:
+            sys.stdin = old_stdin
+        assert wiz_args.include_tests is True and wiz_args.recursive is True
+        reloaded_cfg = load_config_ini(iss2_ini)
+        assert reloaded_cfg.options.get("include_tests") is True
+        assert reloaded_cfg.options.get("recursive") is True
+        assert "junkexcluded" in reloaded_cfg.exclude
+        assert reloaded_cfg.exclude_entries == ["JunkExcluded"], reloaded_cfg.exclude_entries
+        assert reloaded_cfg.rom_overrides.get("goodtable") == "custom_rom"
     print("self-test passed")
     return 0

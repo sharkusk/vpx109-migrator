@@ -568,6 +568,7 @@ class ConfigOverrides:
     paths: dict[str, str] = field(default_factory=dict)
     options: dict[str, object] = field(default_factory=dict)
     exclude: set[str] = field(default_factory=set)
+    exclude_entries: list[str] = field(default_factory=list)
     rom_overrides: dict[str, str] = field(default_factory=dict)
     pup_overrides: dict[str, str] = field(default_factory=dict)
 
