@@ -294,6 +294,16 @@
     display:flex; flex-wrap:wrap; align-items:center; justify-content:center;
     gap:8px; margin-top:8px;
   }
+  .dmd-autodetect-status {
+    font-size:11.5px; margin-top:5px; padding:3px 10px; border-radius:999px;
+    border:1px solid var(--border); background:rgba(88,166,255,.10); color:var(--text);
+  }
+  .dmd-autodetect-status.is-ok {
+    border-color:rgba(63,185,80,.45); background:rgba(63,185,80,.12); color:#8be29a;
+  }
+  .dmd-autodetect-status.is-warn {
+    border-color:rgba(227,179,65,.45); background:rgba(227,179,65,.12); color:#f2cc60;
+  }
   .dmd-pos-quick-rows {
     display:flex; flex-direction:column; gap:5px; width:100%; margin-top:8px; align-items:center;
   }

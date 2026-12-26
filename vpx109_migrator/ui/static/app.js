@@ -2476,10 +2476,620 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
     return key;
   }
 
+  let m109DmdDetectState = null;
+
+  function clearDmdAutoDetect() {
+    m109DmdDetectState = null;
+    const nextBtn = document.getElementById('btn-dmd-autodetect-next');
+    const stEl = document.getElementById('dmd-autodetect-status');
+    if (nextBtn) nextBtn.style.display = 'none';
+    if (stEl) {
+      stEl.style.display = 'none';
+      stEl.className = 'dmd-autodetect-status';
+      stEl.textContent = '';
+    }
+  }
+
+  function detectDmdCutoutsFromRgba(rgba, sw, sh, fullW, fullH, opts) {
+    const lockedRatio = (opts && Number(opts.aspectRatio) > 0) ? Number(opts.aspectRatio) : 0;
+    const n = sw * sh;
+    const candidates = [];
+    const scaleAR = (fullH / sh) / (fullW / sw);
+    const clamp = (v, lo, hi) => (v < lo ? lo : v > hi ? hi : v);
+
+    // 1. Alpha-transparent interior cutout check (exact when PNG/B2S has transparent DMD window)
+    let transCount = 0;
+    const transMask = new Uint8Array(n);
+    for (let y = 2; y < sh - 2; y++) {
+      for (let x = 2; x < sw - 2; x++) {
+        const idx = y * sw + x;
+        if (rgba[idx * 4 + 3] < 128) {
+          transMask[idx] = 1;
+          transCount++;
+        }
+      }
+    }
+    if (transCount >= n * 0.03) {
+      const visited = new Uint8Array(n);
+      const queue = new Int32Array(n);
+      let bestAlpha = null;
+      for (let y = 2; y < sh - 2; y++) {
+        for (let x = 2; x < sw - 2; x++) {
+          const start = y * sw + x;
+          if (!transMask[start] || visited[start]) continue;
+          let head = 0, tail = 0;
+          queue[tail++] = start;
+          visited[start] = 1;
+          let minX = x, maxX = x, minY = y, maxY = y, area = 0;
+          while (head < tail) {
+            const cur = queue[head++];
+            const cx = cur % sw;
+            const cy = (cur - cx) / sw;
+            area++;
+            if (cx < minX) minX = cx;
+            if (cx > maxX) maxX = cx;
+            if (cy < minY) minY = cy;
+            if (cy > maxY) maxY = cy;
+            const nb = [cur - 1, cur + 1, cur - sw, cur + sw];
+            for (let k = 0; k < 4; k++) {
+              const ni = nb[k];
+              if (ni >= 0 && ni < n && transMask[ni] && !visited[ni]) {
+                visited[ni] = 1;
+                queue[tail++] = ni;
+              }
+            }
+          }
+          const bw = maxX - minX + 1;
+          const bh = maxY - minY + 1;
+          const fill = area / (bw * bh);
+          const ar = (bw * (fullW / sw)) / Math.max(1, bh * (fullH / sh));
+          if (area >= n * 0.03 && fill >= 0.80 && ar >= 1.6 && ar <= 9.5 && bw < sw * 0.98) {
+            if (!bestAlpha || area > bestAlpha.area) {
+              bestAlpha = { x1: minX, y1: minY, x2: maxX + 1, y2: maxY + 1, area, fill };
+            }
+          }
+        }
+      }
+      if (bestAlpha) {
+        candidates.push({
+          x1: bestAlpha.x1, y1: bestAlpha.y1, x2: bestAlpha.x2, y2: bestAlpha.y2,
+          score: 14.0 + bestAlpha.fill,
+          method: 'Transparent Cutout',
+          confidence: 'high',
+        });
+      }
+    }
+
+    // 2. Luminance, edge gradients, and summed-area tables (integral images)
+    const L = new Float32Array(n);
+    const H = new Float32Array(n);
+    const V = new Float32Array(n);
+    const G = new Float32Array(n);
+    for (let i = 0; i < n; i++) {
+      const a = rgba[i * 4 + 3] / 255;
+      L[i] = (0.299 * rgba[i * 4] + 0.587 * rgba[i * 4 + 1] + 0.114 * rgba[i * 4 + 2]) * a;
+    }
+    for (let y = 1; y < sh - 1; y++) {
+      const row = y * sw;
+      for (let x = 1; x < sw - 1; x++) {
+        const idx = row + x;
+        const gx = Math.abs(L[idx + 1] - L[idx - 1]);
+        const gy = Math.abs(L[idx + sw] - L[idx - sw]);
+        V[idx] = gx;
+        H[idx] = gy;
+        G[idx] = gx + gy;
+      }
+    }
+
+    const stride = sw + 1;
+    const satL = new Float64Array((sh + 1) * stride);
+    const satL2 = new Float64Array((sh + 1) * stride);
+    const satG = new Float64Array((sh + 1) * stride);
+    const satDark = new Float64Array((sh + 1) * stride);
+    const satH = new Float64Array((sh + 1) * stride);
+    const satV = new Float64Array((sh + 1) * stride);
+
+    for (let y = 0; y < sh; y++) {
+      let rL = 0, rL2 = 0, rG = 0, rD = 0, rH = 0, rV = 0;
+      const rowOff = y * sw;
+      const prevOff = y * stride;
+      const curOff = (y + 1) * stride;
+      for (let x = 0; x < sw; x++) {
+        const vL = L[rowOff + x];
+        rL += vL;
+        rL2 += vL * vL;
+        rG += G[rowOff + x];
+        rD += vL < 34 ? 1 : 0;
+        rH += H[rowOff + x];
+        rV += V[rowOff + x];
+        const cx = x + 1;
+        satL[curOff + cx] = satL[prevOff + cx] + rL;
+        satL2[curOff + cx] = satL2[prevOff + cx] + rL2;
+        satG[curOff + cx] = satG[prevOff + cx] + rG;
+        satDark[curOff + cx] = satDark[prevOff + cx] + rD;
+        satH[curOff + cx] = satH[prevOff + cx] + rH;
+        satV[curOff + cx] = satV[prevOff + cx] + rV;
+      }
+    }
+
+    const boxSum = (sat, x1, y1, x2, y2) => {
+      const xa = Math.max(0, Math.min(sw, x1));
+      const ya = Math.max(0, Math.min(sh, y1));
+      const xb = Math.max(xa, Math.min(sw, x2));
+      const yb = Math.max(ya, Math.min(sh, y2));
+      return sat[yb * stride + xb] - sat[ya * stride + xb] - sat[yb * stride + xa] + sat[ya * stride + xa];
+    };
+    const boxMean = (sat, x1, y1, x2, y2) => {
+      const xa = Math.max(0, Math.min(sw, x1));
+      const ya = Math.max(0, Math.min(sh, y1));
+      const xb = Math.max(xa, Math.min(sw, x2));
+      const yb = Math.max(ya, Math.min(sh, y2));
+      const area = Math.max(1, (xb - xa) * (yb - ya));
+      return boxSum(sat, xa, ya, xb, yb) / area;
+    };
+
+    const fitLockedRatio = (x1, y1, x2, y2) => {
+      if (!(lockedRatio > 0)) return { x1, y1, x2, y2 };
+      const rw = x2 - x1;
+      const rh = y2 - y1;
+      const curAr = (rw * (fullW / sw)) / Math.max(1, rh * (fullH / sh));
+      if (curAr > lockedRatio) {
+        const nw = Math.round((rh * lockedRatio) / scaleAR);
+        const cx = (x1 + x2) / 2;
+        x1 = Math.max(0, Math.round(cx - nw / 2));
+        x2 = Math.min(sw, x1 + nw);
+      } else {
+        const nh = Math.round((rw / lockedRatio) * scaleAR);
+        const cy = (y1 + y2) / 2;
+        y1 = Math.max(0, Math.round(cy - nh / 2));
+        y2 = Math.min(sh, y1 + nh);
+      }
+      return { x1, y1, x2, y2 };
+    };
+
+    const aspectPrior = (ar) => {
+      if (lockedRatio > 0) return -Math.abs(ar - lockedRatio) * 1.4;
+      const d4 = Math.abs(ar - 4.0);
+      const d3 = Math.abs(ar - 3.0);
+      const d8 = Math.abs(ar - 8.0);
+      const bestDist = Math.min(d4, d3 + 0.3, d8 + 0.65);
+      return clamp(0.70 - bestDist * 0.35, -0.9, 0.70);
+    };
+
+    // Detector A: Dark / Tinted-Glass Flat Cavity
+    const scoreCavity = (x1, y1, x2, y2) => {
+      const w = x2 - x1;
+      const h = y2 - y1;
+      if (w < sw * 0.25 || h < sh * 0.08) return -99;
+      const ix1 = x1 + 2, iy1 = y1 + 2, ix2 = x2 - 2, iy2 = y2 - 2;
+      if (ix2 <= ix1 + 4 || iy2 <= iy1 + 4) return -99;
+      const meanL = boxMean(satL, ix1, iy1, ix2, iy2);
+      if (meanL > 105) return -99;
+      const meanL2 = boxMean(satL2, ix1, iy1, ix2, iy2);
+      const stdL = Math.sqrt(Math.max(0, meanL2 - meanL * meanL));
+      if (stdL > 42) return -99;
+      const meanG = boxMean(satG, ix1, iy1, ix2, iy2);
+      if (meanG > 36) return -99;
+      const darkFrac = boxMean(satDark, ix1, iy1, ix2, iy2);
+
+      const ring = 4;
+      const outTop = y1 >= 2 ? boxMean(satL, x1, Math.max(0, y1 - ring), x2, y1) : meanL;
+      const outBot = y2 <= sh - 2 ? boxMean(satL, x1, y2, x2, Math.min(sh, y2 + ring)) : meanL;
+      const outLeft = x1 >= 2 ? boxMean(satL, Math.max(0, x1 - ring), y1, x1, y2) : meanL;
+      const outRight = x2 <= sw - 2 ? boxMean(satL, x2, y1, Math.min(sw, x2 + ring), y2) : meanL;
+
+      const cTop = outTop - meanL;
+      const cBot = outBot - meanL;
+      const cLeft = outLeft - meanL;
+      const cRight = outRight - meanL;
+      const framedSides = [cTop, cBot, cLeft, cRight].filter((c) => c > 12).length;
+      const avgContrast = (cTop + cBot + cLeft + cRight) / 4;
+      const minContrast = Math.min(cTop, cBot, cLeft, cRight);
+
+      const eTop = boxMean(satH, x1, y1 - 1, x2, y1 + 2);
+      const eBot = boxMean(satH, x1, y2 - 2, x2, y2 + 1);
+      const eLeft = boxMean(satV, x1 - 1, y1, x1 + 2, y2);
+      const eRight = boxMean(satV, x2 - 2, y1, x2 + 1, y2);
+      const edgeSides = [eTop, eBot, eLeft, eRight].filter((e) => e > 14).length;
+      const avgEdge = (eTop + eBot + eLeft + eRight) / 4;
+
+      if (framedSides < 2 && edgeSides < 2) return -99;
+
+      const ar = (w * (fullW / sw)) / Math.max(1, h * (fullH / sh));
+      const centerX = (x1 + x2) / 2;
+      const centerY = (y1 + y2) / 2;
+      const symBonus = 0.40 * (1 - Math.abs(centerX - sw / 2) / (sw / 2));
+      const lowerDmdBonus = centerY >= sh * 0.45 ? 0.35 : 0.0;
+
+      let edgePenalty = 0;
+      if (x1 <= 0) edgePenalty += 0.6;
+      if (x2 >= sw) edgePenalty += 0.6;
+      if (y1 <= 0) edgePenalty += 0.5;
+      if (y2 >= sh) edgePenalty += 0.5;
+
+      const interiorScore =
+        clamp(1 - meanL / 95, 0, 1) * 1.45 +
+        clamp(1 - stdL / 42, 0, 1) * 1.15 +
+        clamp(1 - meanG / 35, 0, 1) * 0.85 +
+        darkFrac * 0.75;
+
+      const frameScore =
+        clamp(avgContrast / 55, 0, 1.4) +
+        clamp(minContrast / 30, -0.3, 0.9) +
+        framedSides * 0.28 +
+        clamp(avgEdge / 45, 0, 1.3) +
+        edgeSides * 0.22;
+
+      const sizeScore = clamp((w / sw) * 1.15 + (h / sh) * 0.45, 0, 1.35);
+
+      return interiorScore + frameScore + sizeScore + aspectPrior(ar) + symBonus + lowerDmdBonus - edgePenalty;
+    };
+
+    const ratios = lockedRatio > 0 ? [lockedRatio] : [4.0, 3.6, 4.4, 3.0, 2.4, 5.2, 7.6];
+    const coarse = [];
+    for (const ar of ratios) {
+      const minW = Math.round(sw * 0.30);
+      const maxW = Math.round(sw * 0.97);
+      const stepW = Math.max(5, Math.round(sw * 0.025));
+      for (let w = minW; w <= maxW; w += stepW) {
+        const h = Math.round((w / ar) * scaleAR);
+        if (h < Math.round(sh * 0.09) || h > Math.round(sh * 0.65)) continue;
+        const stepX = Math.max(3, Math.round(sw * 0.014));
+        const stepY = Math.max(3, Math.round(sh * 0.018));
+        for (let y = 1; y <= sh - h - 1; y += stepY) {
+          for (let x = 1; x <= sw - w - 1; x += stepX) {
+            const s = scoreCavity(x, y, x + w, y + h);
+            if (s > 3.2) coarse.push({ x1: x, y1: y, x2: x + w, y2: y + h, score: s });
+          }
+        }
+      }
+    }
+    coarse.sort((a, b) => b.score - a.score);
+
+    const iou = (a, b) => {
+      const ix1 = Math.max(a.x1, b.x1);
+      const iy1 = Math.max(a.y1, b.y1);
+      const ix2 = Math.min(a.x2, b.x2);
+      const iy2 = Math.min(a.y2, b.y2);
+      if (ix2 <= ix1 || iy2 <= iy1) return 0;
+      const inter = (ix2 - ix1) * (iy2 - iy1);
+      const u = (a.x2 - a.x1) * (a.y2 - a.y1) + (b.x2 - b.x1) * (b.y2 - b.y1) - inter;
+      return inter / Math.max(1, u);
+    };
+
+    const seeds = [];
+    for (const c of coarse) {
+      if (seeds.every((s) => iou(c, s) < 0.40)) {
+        seeds.push(c);
+        if (seeds.length >= 6) break;
+      }
+    }
+
+    const refineCavity = (seed) => {
+      let { x1, y1, x2, y2 } = seed;
+      const cx1 = Math.round(x1 + (x2 - x1) * 0.2);
+      const cx2 = Math.round(x2 - (x2 - x1) * 0.2);
+      const cy1 = Math.round(y1 + (y2 - y1) * 0.2);
+      const cy2 = Math.round(y2 - (y2 - y1) * 0.2);
+      const coreL = boxMean(satL, cx1, cy1, cx2, cy2);
+      const coreL2 = boxMean(satL2, cx1, cy1, cx2, cy2);
+      const coreStd = Math.sqrt(Math.max(0, coreL2 - coreL * coreL));
+      const lumThresh = Math.min(95, coreL + Math.max(18, coreStd * 2.4 + 12));
+
+      const rowIsInside = (y, xa, xb) => {
+        if (y < 1 || y >= sh - 1) return false;
+        let ok = 0;
+        const tot = Math.max(1, xb - xa);
+        const off = y * sw;
+        for (let x = xa; x < xb; x++) if (L[off + x] <= lumThresh) ok++;
+        return ok / tot >= 0.72;
+      };
+      const colIsInside = (x, ya, yb) => {
+        if (x < 1 || x >= sw - 1) return false;
+        let ok = 0;
+        const tot = Math.max(1, yb - ya);
+        for (let y = ya; y < yb; y++) if (L[y * sw + x] <= lumThresh) ok++;
+        return ok / tot >= 0.72;
+      };
+
+      const maxExpandX = Math.round(sw * 0.16);
+      const maxExpandY = Math.round(sh * 0.16);
+      const padX = Math.max(2, Math.round((x2 - x1) * 0.06));
+      const padY = Math.max(2, Math.round((y2 - y1) * 0.08));
+
+      for (let pass = 0; pass < 2; pass++) {
+        while (y1 < y2 - 10 && !rowIsInside(y1, x1 + padX, x2 - padX)) y1++;
+        while (y2 > y1 + 10 && !rowIsInside(y2 - 1, x1 + padX, x2 - padX)) y2--;
+        while (x1 < x2 - 20 && !colIsInside(x1, y1 + padY, y2 - padY)) x1++;
+        while (x2 > x1 + 20 && !colIsInside(x2 - 1, y1 + padY, y2 - padY)) x2--;
+
+        let steps = 0;
+        while (y1 > 1 && steps < maxExpandY && rowIsInside(y1 - 1, x1 + padX, x2 - padX)) { y1--; steps++; }
+        steps = 0;
+        while (y2 < sh - 1 && steps < maxExpandY && rowIsInside(y2, x1 + padX, x2 - padX)) { y2++; steps++; }
+        steps = 0;
+        while (x1 > 1 && steps < maxExpandX && colIsInside(x1 - 1, y1 + padY, y2 - padY)) { x1--; steps++; }
+        steps = 0;
+        while (x2 < sw - 1 && steps < maxExpandX && colIsInside(x2, y1 + padY, y2 - padY)) { x2++; steps++; }
+      }
+
+      ({ x1, y1, x2, y2 } = fitLockedRatio(x1, y1, x2, y2));
+      const finalScore = scoreCavity(x1, y1, x2, y2);
+      const meanL = boxMean(satL, x1 + 1, y1 + 1, x2 - 1, y2 - 1);
+      const sc = Math.max(finalScore, seed.score - 0.3);
+      return {
+        x1, y1, x2, y2,
+        score: sc,
+        method: meanL < 36 ? 'Dark Bezel Cutout' : 'Tinted Window Cutout',
+        confidence: sc >= 10.5 ? 'high' : sc >= 8.5 ? 'medium' : 'low',
+      };
+    };
+
+    for (const s of seeds) {
+      const ref = refineCavity(s);
+      const rw = ref.x2 - ref.x1;
+      const rh = ref.y2 - ref.y1;
+      const ar = (rw * (fullW / sw)) / Math.max(1, rh * (fullH / sh));
+      if (rw >= sw * 0.25 && rh >= sh * 0.08 && ar >= 1.5 && ar <= 9.8) {
+        candidates.push(ref);
+      }
+    }
+
+    // Detector B: Framed Bezel + Dark Inner Perimeter/Corners (handles logos inside black DMD frames)
+    const rowEdge = new Float32Array(sh);
+    const mx1 = Math.round(sw * 0.10), mx2 = Math.round(sw * 0.90);
+    for (let y = 2; y < sh - 2; y++) {
+      let sum = 0;
+      const off = y * sw;
+      for (let x = mx1; x < mx2; x++) sum += H[off + x];
+      rowEdge[y] = sum / Math.max(1, mx2 - mx1);
+    }
+
+    const topPeaks = [];
+    const botPeaks = [];
+    for (let y = 3; y < sh - 3; y++) {
+      if (rowEdge[y] < 16) continue;
+      const aboveL = boxMean(satL, mx1, Math.max(0, y - 3), mx2, y);
+      const belowL = boxMean(satL, mx1, y + 1, mx2, Math.min(sh, y + 4));
+      const belowDark = boxMean(satDark, mx1, y + 1, mx2, Math.min(sh, y + 5));
+      const aboveDark = boxMean(satDark, mx1, Math.max(0, y - 4), mx2, y);
+      if (aboveL - belowL > 22 && belowDark >= 0.55) {
+        topPeaks.push({ y, strength: rowEdge[y] + (aboveL - belowL) * 0.5 });
+      }
+      if (belowL - aboveL > 22 && aboveDark >= 0.55) {
+        botPeaks.push({ y, strength: rowEdge[y] + (belowL - aboveL) * 0.5 });
+      }
+    }
+    const dedupPeaks = (arr, limit) => {
+      arr.sort((a, b) => b.strength - a.strength);
+      const out = [];
+      for (const p of arr) {
+        if (out.every((q) => Math.abs(p.y - q.y) >= 5)) {
+          out.push(p);
+          if (out.length >= limit) break;
+        }
+      }
+      return out;
+    };
+    const tLines = dedupPeaks(topPeaks, 8);
+    const bLines = dedupPeaks(botPeaks, 8);
+
+    for (const tp of tLines) {
+      for (const bp of bLines) {
+        const y1 = tp.y + 1;
+        const y2 = bp.y;
+        const h = y2 - y1;
+        if (h < Math.round(sh * 0.14) || h > Math.round(sh * 0.60)) continue;
+        let bestLeft = -1, bestLeftScore = 0;
+        let bestRight = -1, bestRightScore = 0;
+        const yPad = Math.max(2, Math.round(h * 0.10));
+        for (let x = 2; x < Math.round(sw * 0.35); x++) {
+          const outL = boxMean(satL, Math.max(0, x - 3), y1 + yPad, x, y2 - yPad);
+          const inL = boxMean(satL, x + 1, y1 + yPad, Math.min(sw, x + 5), y2 - yPad);
+          const inDark = boxMean(satDark, x + 1, y1 + yPad, Math.min(sw, x + 5), y2 - yPad);
+          const edgeV = boxMean(satV, x - 1, y1 + yPad, x + 2, y2 - yPad);
+          if (outL - inL > 20 && inDark >= 0.65 && edgeV > 14) {
+            const sc = edgeV + (outL - inL) * 0.7;
+            if (sc > bestLeftScore) { bestLeftScore = sc; bestLeft = x + 1; }
+          }
+        }
+        for (let x = sw - 3; x > Math.round(sw * 0.65); x--) {
+          const outL = boxMean(satL, x + 1, y1 + yPad, Math.min(sw, x + 4), y2 - yPad);
+          const inL = boxMean(satL, Math.max(0, x - 4), y1 + yPad, x, y2 - yPad);
+          const inDark = boxMean(satDark, Math.max(0, x - 4), y1 + yPad, x, y2 - yPad);
+          const edgeV = boxMean(satV, x - 1, y1 + yPad, x + 2, y2 - yPad);
+          if (outL - inL > 20 && inDark >= 0.65 && edgeV > 14) {
+            const sc = edgeV + (outL - inL) * 0.7;
+            if (sc > bestRightScore) { bestRightScore = sc; bestRight = x; }
+          }
+        }
+        if (bestLeft < 0 || bestRight <= bestLeft + sw * 0.35) continue;
+        const x1 = bestLeft, x2 = bestRight;
+        const w = x2 - x1;
+        const ar = (w * (fullW / sw)) / Math.max(1, h * (fullH / sh));
+        if (ar < 2.0 || ar > 8.8) continue;
+
+        const strip = Math.max(3, Math.round(Math.min(w, h) * 0.07));
+        const dTop = boxMean(satDark, x1 + strip, y1 + 1, x2 - strip, y1 + strip + 1);
+        const dBot = boxMean(satDark, x1 + strip, y2 - strip - 1, x2 - strip, y2 - 1);
+        const dLeft = boxMean(satDark, x1 + 1, y1 + strip, x1 + strip + 1, y2 - strip);
+        const dRight = boxMean(satDark, x2 - strip - 1, y1 + strip, x2 - 1, y2 - strip);
+        const minStripDark = Math.min(dTop, dBot, dLeft, dRight);
+        const avgStripDark = (dTop + dBot + dLeft + dRight) / 4;
+        if (minStripDark < 0.62 || avgStripDark < 0.78) continue;
+
+        const glowThresh = 42;
+        const isDarkRow = (ry) => boxMean(satL, x1 + strip, ry, x2 - strip, ry + 1) < glowThresh;
+        const isDarkCol = (cx) => boxMean(satL, cx, y1 + strip, cx + 1, y2 - strip) < glowThresh;
+        let fy1 = y1, fy2 = y2, fx1 = x1, fx2 = x2;
+        for (let k = 0; k < 4 && fy1 < fy2 - 10 && !isDarkRow(fy1); k++) fy1++;
+        for (let k = 0; k < 4 && fy2 > fy1 + 10 && !isDarkRow(fy2 - 1); k++) fy2--;
+        for (let k = 0; k < 4 && fx1 < fx2 - 20 && !isDarkCol(fx1); k++) fx1++;
+        for (let k = 0; k < 4 && fx2 > fx1 + 20 && !isDarkCol(fx2 - 1); k++) fx2--;
+
+        ({ x1: fx1, y1: fy1, x2: fx2, y2: fy2 } = fitLockedRatio(fx1, fy1, fx2, fy2));
+        const far = ((fx2 - fx1) * (fullW / sw)) / Math.max(1, (fy2 - fy1) * (fullH / sh));
+        const centerX = (fx1 + fx2) / 2;
+        const centerY = (fy1 + fy2) / 2;
+        const symBonus = 0.45 * (1 - Math.abs(centerX - sw / 2) / (sw / 2));
+        const lowerBonus = centerY >= sh * 0.45 ? 0.40 : 0.0;
+        const borderScore =
+          clamp((tp.strength + bp.strength) / 140, 0, 2.2) +
+          clamp((bestLeftScore + bestRightScore) / 140, 0, 2.2) +
+          avgStripDark * 2.8 +
+          minStripDark * 1.4 +
+          clamp(((fx2 - fx1) / sw) * 1.4, 0, 1.4) +
+          aspectPrior(far) + symBonus + lowerBonus + 1.2;
+
+        candidates.push({
+          x1: fx1, y1: fy1, x2: fx2, y2: fy2,
+          score: borderScore,
+          method: 'Framed Bezel Cutout',
+          confidence: borderScore >= 10.5 ? 'high' : borderScore >= 8.5 ? 'medium' : 'low',
+        });
+      }
+    }
+
+    candidates.sort((a, b) => b.score - a.score);
+    const isContainedSliver = (small, big) => {
+      const ix1 = Math.max(small.x1, big.x1);
+      const iy1 = Math.max(small.y1, big.y1);
+      const ix2 = Math.min(small.x2, big.x2);
+      const iy2 = Math.min(small.y2, big.y2);
+      if (ix2 <= ix1 || iy2 <= iy1) return false;
+      const inter = (ix2 - ix1) * (iy2 - iy1);
+      const smallArea = Math.max(1, (small.x2 - small.x1) * (small.y2 - small.y1));
+      const bigArea = Math.max(1, (big.x2 - big.x1) * (big.y2 - big.y1));
+      return (inter / smallArea) >= 0.78 && smallArea < bigArea * 0.55;
+    };
+
+    const final = [];
+    for (const c of candidates) {
+      if (c.score < 7.5) continue;
+      if (final.some((f) => iou(c, f._box) >= 0.45 || isContainedSliver(c, f._box))) continue;
+      const sx = fullW / sw;
+      const sy = fullH / sh;
+      const fx = Math.max(0, Math.round(c.x1 * sx));
+      const fy = Math.max(0, Math.round(c.y1 * sy));
+      const fw = Math.max(16, Math.min(fullW - fx, Math.round((c.x2 - c.x1) * sx)));
+      const fh = Math.max(8, Math.min(fullH - fy, Math.round((c.y2 - c.y1) * sy)));
+      final.push({
+        rect: [fx, fy, fw, fh],
+        score: Number(c.score.toFixed(2)),
+        confidence: c.confidence,
+        method: c.method,
+        ratio: Number((fw / Math.max(1, fh)).toFixed(2)),
+        _box: c,
+      });
+      if (final.length >= 3) break;
+    }
+    return final.map((item) => ({
+      rect: item.rect,
+      score: item.score,
+      confidence: item.confidence,
+      method: item.method,
+      ratio: item.ratio,
+    }));
+  }
+
+  function applyDmdAutoDetectMatch(idx) {
+    if (!m109DmdDetectState || !m109DmdDetectState.list.length) return;
+    const list = m109DmdDetectState.list;
+    const safeIdx = ((idx % list.length) + list.length) % list.length;
+    m109DmdDetectState.idx = safeIdx;
+    const match = list[safeIdx];
+    document.getElementById('dmd-pos-x').value = match.rect[0];
+    document.getElementById('dmd-pos-y').value = match.rect[1];
+    document.getElementById('dmd-pos-w').value = match.rect[2];
+    document.getElementById('dmd-pos-h').value = match.rect[3];
+    updateDmdPosPreview(false, false);
+
+    const nextBtn = document.getElementById('btn-dmd-autodetect-next');
+    const stEl = document.getElementById('dmd-autodetect-status');
+    if (nextBtn) {
+      if (list.length > 1) {
+        nextBtn.style.display = 'inline-block';
+        nextBtn.textContent = `Next (${safeIdx + 1}/${list.length})`;
+      } else {
+        nextBtn.style.display = 'none';
+      }
+    }
+    if (stEl) {
+      const idxTag = list.length > 1 ? `Match ${safeIdx + 1}/${list.length} · ` : '';
+      stEl.textContent = `${idxTag}${match.method} · ${match.ratio}:1 (${match.confidence} confidence)`;
+      stEl.className = `dmd-autodetect-status ${match.confidence === 'high' ? 'is-ok' : 'is-warn'}`;
+      stEl.style.display = 'inline-block';
+    }
+  }
+
+  function runDmdAutoDetect() {
+    if (!m109DmdPosCtx) return;
+    const info = (m109DmdPosCtx.tbl.dmd_targets || {})[m109DmdPosCtx.target];
+    if (!info) return;
+    const img = document.getElementById('dmd-pos-bg-img');
+    const vid = document.getElementById('dmd-pos-bg-vid');
+    const stEl = document.getElementById('dmd-autodetect-status');
+    const nextBtn = document.getElementById('btn-dmd-autodetect-next');
+
+    let mediaEl = null;
+    if (img && img.style.display !== 'none' && img.complete && img.naturalWidth > 0) {
+      mediaEl = img;
+    } else if (vid && vid.style.display !== 'none' && vid.readyState >= 2 && vid.videoWidth > 0) {
+      mediaEl = vid;
+    }
+    if (!mediaEl) {
+      if (nextBtn) nextBtn.style.display = 'none';
+      if (stEl) {
+        stEl.textContent = 'No preview image/video frame loaded to analyze.';
+        stEl.className = 'dmd-autodetect-status is-warn';
+        stEl.style.display = 'inline-block';
+      }
+      return;
+    }
+
+    const cw = Math.max(1, Number(info.canvas[0]) || 1920);
+    const ch = Math.max(1, Number(info.canvas[1]) || 1080);
+    const sw = 320;
+    const sh = Math.max(60, Math.round(sw * ch / cw));
+    const canvas = document.createElement('canvas');
+    canvas.width = sw;
+    canvas.height = sh;
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    if (!ctx) return;
+    try {
+      ctx.drawImage(mediaEl, 0, 0, sw, sh);
+      const rgba = ctx.getImageData(0, 0, sw, sh).data;
+      const aspectRaw = (document.getElementById('dmd-pos-aspect') || {}).value || 'free';
+      const aspectRatio = aspectRaw === 'free' ? 0 : Number(aspectRaw);
+      const list = detectDmdCutoutsFromRgba(rgba, sw, sh, cw, ch, { aspectRatio });
+      if (!list.length) {
+        m109DmdDetectState = null;
+        if (nextBtn) nextBtn.style.display = 'none';
+        if (stEl) {
+          stEl.textContent = 'No clear DMD cutout found — drag the box or pick a preset.';
+          stEl.className = 'dmd-autodetect-status is-warn';
+          stEl.style.display = 'inline-block';
+        }
+        return;
+      }
+      m109DmdDetectState = { list, idx: 0 };
+      applyDmdAutoDetectMatch(0);
+    } catch (_e) {
+      if (nextBtn) nextBtn.style.display = 'none';
+      if (stEl) {
+        stEl.textContent = 'Unable to read preview pixels in this browser.';
+        stEl.className = 'dmd-autodetect-status is-warn';
+        stEl.style.display = 'inline-block';
+      }
+    }
+  }
+
   function clearDmdPosMedia() {
+    clearDmdAutoDetect();
     const img = document.getElementById('dmd-pos-bg-img');
     const vid = document.getElementById('dmd-pos-bg-vid');
     const vBtn = document.getElementById('btn-dmd-vid-toggle');
+    const adBtn = document.getElementById('btn-dmd-autodetect');
     if (img) {
       img.style.display = 'none';
       img.removeAttribute('src');
@@ -2491,6 +3101,7 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
       try { vid.load(); } catch (_e) {}
     }
     if (vBtn) vBtn.style.display = 'none';
+    if (adBtn) adBtn.disabled = true;
   }
 
   function loadDmdPosMedia(tbl, targetKey, info) {
@@ -2498,6 +3109,7 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
     const img = document.getElementById('dmd-pos-bg-img');
     const vid = document.getElementById('dmd-pos-bg-vid');
     const vBtn = document.getElementById('btn-dmd-vid-toggle');
+    const adBtn = document.getElementById('btn-dmd-autodetect');
     const pKind = info.preview_kind || '';
     if (!pKind) return;
     const baseUrl = `/api/manage109/dmd-preview?stem=${encodeURIComponent(tbl.stem)}&target=${encodeURIComponent(targetKey)}&_t=${Date.now()}`;
@@ -2507,13 +3119,14 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
         vid.style.display = 'none';
         if (vBtn) vBtn.style.display = 'none';
         if (img) {
-          img.onerror = () => { img.style.display = 'none'; };
-          img.onload = () => { img.style.display = 'block'; };
+          img.onerror = () => { img.style.display = 'none'; if (adBtn) adBtn.disabled = true; };
+          img.onload = () => { img.style.display = 'block'; if (adBtn) adBtn.disabled = false; };
           img.src = baseUrl + '&frame=1';
         }
       };
       vid.onloadeddata = () => {
         vid.style.display = 'block';
+        if (adBtn) adBtn.disabled = false;
         if (vBtn) {
           vBtn.style.display = 'inline-block';
           vBtn.textContent = vid.paused ? 'Play' : 'Pause';
@@ -2527,8 +3140,8 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
         }
       });
     } else if (img) {
-      img.onerror = () => { img.style.display = 'none'; };
-      img.onload = () => { img.style.display = 'block'; };
+      img.onerror = () => { img.style.display = 'none'; if (adBtn) adBtn.disabled = true; };
+      img.onload = () => { img.style.display = 'block'; if (adBtn) adBtn.disabled = false; };
       img.src = baseUrl;
     }
   }
@@ -2925,6 +3538,12 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
       showBanner(`Saved custom DMD preset "${lbl}".`, 'ok');
     } catch (err) {
       showBanner(err.message, 'err');
+    }
+  });
+  document.getElementById('btn-dmd-autodetect').addEventListener('click', runDmdAutoDetect);
+  document.getElementById('btn-dmd-autodetect-next').addEventListener('click', () => {
+    if (m109DmdDetectState && m109DmdDetectState.list.length > 1) {
+      applyDmdAutoDetectMatch(m109DmdDetectState.idx + 1);
     }
   });
   document.getElementById('chk-dmd-dots').addEventListener('change', (ev) => {
