@@ -2005,44 +2005,130 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
     return Boolean(t.attention_reason && t.attention_reason.includes('.pac colorization'));
   }
 
+  function m109ModeLabel(mode) {
+    if (mode === 'pup-video') return 'Animated Video';
+    if (mode === 'nix') return 'Static PNG (.nix)';
+    if (mode === 'none') return 'Off (Plain DMD)';
+    return mode;
+  }
+
+  function m109EvalFullDmdSwitch(t, targetMode) {
+    const curEdit = m109CurrentEditableMode(t);
+    if (curEdit === null) {
+      return {
+        status: 'managed',
+        wouldChange: false,
+        cue: '',
+        cueCls: 'cue-muted',
+      };
+    }
+    if (curEdit === targetMode) {
+      return {
+        status: 'already',
+        wouldChange: false,
+        cue: '',
+        cueCls: 'cue-muted',
+      };
+    }
+    if (targetMode === 'pup-video') {
+      if (t.rom && t.bg_media_kind === 'video') {
+        return { status: 'change', wouldChange: true, cue: '→ Animated Video', cueCls: 'cue-change' };
+      }
+      if (t.bg_media_kind === 'image' && curEdit !== 'nix') {
+        return { status: 'fallback', wouldChange: true, cue: '→ Static PNG (image only)', cueCls: 'cue-warn' };
+      }
+      return { status: 'skip', wouldChange: false, cue: 'Skipped (needs ROM + video)', cueCls: 'cue-muted' };
+    }
+    if (targetMode === 'nix') {
+      if (t.bg_media_kind === 'video' || t.bg_media_kind === 'image') {
+        return { status: 'change', wouldChange: true, cue: '→ Static PNG (.nix)', cueCls: 'cue-change' };
+      }
+      return { status: 'skip', wouldChange: false, cue: 'Skipped (no media)', cueCls: 'cue-muted' };
+    }
+    // targetMode === 'none'
+    return { status: 'change', wouldChange: true, cue: '→ Off (Plain DMD)', cueCls: 'cue-change' };
+  }
+
+  function m109ActiveBulkMode() {
+    const el = document.getElementById('m109-fulldmd-mode');
+    return el ? el.value : 'pup-video';
+  }
+
   function m109FilteredTables() {
     const q = (document.getElementById('m109-q').value || '').trim().toLowerCase();
+    const bulkMode = m109ActiveBulkMode();
     return m109Tables.filter((t) => {
       if (m109View === 'attention' && !t.needs_attention) return false;
       if (m109View === 'b2s' && !m109IsB2sTable(t)) return false;
       if (m109View === 'pac' && !t.has_pac_only) return false;
 
-      if (m109Filter === 'b2s-all' && !m109IsB2sTable(t)) return false;
+      if (m109Filter === 'would_change' && !m109EvalFullDmdSwitch(t, bulkMode).wouldChange) return false;
+      else if (m109Filter === 'b2s-all' && !m109IsB2sTable(t)) return false;
       else if (m109Filter === 'not_popper' && t.in_popper_109 !== false) return false;
       else if (m109Filter === 'no_info' && t.has_info) return false;
       else if (m109Filter === 'pac_only' && !t.has_pac_only) return false;
       else if (m109Filter === 'fix_display' && (!t.needs_attention || m109IsPacOnlyWarn(t) || m109IsPathOnlyWarn(t))) return false;
-      else if (!['all', 'b2s-all', 'not_popper', 'no_info', 'pac_only', 'fix_display'].includes(m109Filter) && t.scoreview_mode !== m109Filter) return false;
+      else if (!['all', 'would_change', 'b2s-all', 'not_popper', 'no_info', 'pac_only', 'fix_display'].includes(m109Filter) && t.scoreview_mode !== m109Filter) return false;
 
       if (q && !t.stem.toLowerCase().includes(q) && !(t.rom || '').toLowerCase().includes(q)) return false;
       return true;
     });
   }
 
-  function updateM109SelectionSummary() {
-    const selCount = m109Selected.size;
+  function m109TargetTables() {
     const vis = m109FilteredTables();
+    if (m109Selected.size > 0) {
+      return vis.filter((t) => m109Selected.has(t.stem));
+    }
+    return vis;
+  }
+
+  function updateM109SelectionSummary() {
+    const vis = m109FilteredTables();
+    const targets = m109TargetTables();
+    const checkedInVis = vis.filter((t) => m109Selected.has(t.stem)).length;
     const el = document.getElementById('m109-sel-summary');
     if (el) {
-      el.textContent = selCount > 0
-        ? `Applies to ${selCount} checked table(s)`
+      el.textContent = checkedInVis > 0
+        ? `Applies to ${checkedInVis} checked table(s)`
         : `Applies to all ${vis.length} visible table(s) below`;
     }
     const master = document.getElementById('m109-chk-master');
     if (master) {
-      const checkedVis = vis.filter((t) => m109Selected.has(t.stem)).length;
-      master.checked = vis.length > 0 && checkedVis === vis.length;
-      master.indeterminate = checkedVis > 0 && checkedVis < vis.length;
+      master.checked = vis.length > 0 && checkedInVis === vis.length;
+      master.indeterminate = checkedInVis > 0 && checkedInVis < vis.length;
     }
-    if (m109View === 'attention') {
-      const targets = m109Selected.size > 0
-        ? m109Tables.filter((t) => m109Selected.has(t.stem))
-        : vis;
+
+    if (m109View === 'all') {
+      const mode = m109ActiveBulkMode();
+      const modeLbl = m109ModeLabel(mode);
+      let wouldSwitch = 0;
+      let already = 0;
+      let managed = 0;
+      let skipped = 0;
+      targets.forEach((t) => {
+        const ev = m109EvalFullDmdSwitch(t, mode);
+        if (ev.wouldChange) wouldSwitch += 1;
+        else if (ev.status === 'already') already += 1;
+        else if (ev.status === 'managed') managed += 1;
+        else skipped += 1;
+      });
+      const dispBtn = document.getElementById('btn-m109-display');
+      if (dispBtn) {
+        dispBtn.disabled = wouldSwitch === 0;
+        dispBtn.textContent = wouldSwitch > 0
+          ? `Switch ${wouldSwitch} Table${wouldSwitch === 1 ? '' : 's'} to ${modeLbl}…`
+          : `Already ${modeLbl} (0 to Switch)`;
+      }
+      const sumEl = document.getElementById('m109-all-summary');
+      if (sumEl) {
+        const bits = [];
+        if (already) bits.push(`${already} already ${modeLbl}`);
+        if (managed) bits.push(`${managed} B2S/PuP unchanged`);
+        if (skipped) bits.push(`${skipped} skipped (no media/ROM)`);
+        sumEl.textContent = bits.join(' · ');
+      }
+    } else if (m109View === 'attention') {
       const fixable = targets.filter((t) => t.needs_attention && !m109IsPathOnlyWarn(t) && !m109IsPacOnlyWarn(t));
       const pacOnly = targets.filter((t) => t.needs_attention && m109IsPacOnlyWarn(t));
       const pathOnly = targets.filter((t) => t.needs_attention && m109IsPathOnlyWarn(t));
@@ -2060,6 +2146,77 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
         if (pathOnly.length) bits.push(`${pathOnly.length} manual 260-char path warning(s)`);
         extraEl.textContent = bits.join(' · ');
       }
+    } else if (m109View === 'b2s') {
+      const needApply = targets.filter((t) => t.b2s_overlay_state === 'eligible' || t.b2s_overlay_state === 'needs_reapply').length;
+      const canRemove = targets.filter((t) => t.b2s_overlay_state === 'active').length;
+      const nativeCnt = targets.filter((t) => t.b2s_overlay_state === 'native').length;
+      const applyBtn = document.getElementById('btn-m109-b2s-reapply');
+      const remBtn = document.getElementById('btn-m109-b2s-remove');
+      if (applyBtn) {
+        applyBtn.disabled = needApply === 0;
+        applyBtn.textContent = needApply > 0
+          ? `Apply Overlays (${needApply})…`
+          : 'Apply Overlays (0)';
+      }
+      if (remBtn) {
+        remBtn.disabled = canRemove === 0;
+        remBtn.textContent = canRemove > 0
+          ? `Remove Overlays (${canRemove})…`
+          : 'Remove Overlays (0)';
+      }
+      const b2sSum = document.getElementById('m109-b2s-summary');
+      if (b2sSum) {
+        const bits = [];
+        if (needApply) bits.push(`${needApply} need overlay`);
+        if (canRemove) bits.push(`${canRemove} active removable`);
+        if (nativeCnt) bits.push(`${nativeCnt} native (built-in)`);
+        b2sSum.textContent = bits.join(' · ');
+      }
+    } else if (m109View === 'popper') {
+      const syncBtn = document.getElementById('btn-m109-sync-media');
+      const popBtn = document.getElementById('btn-m109-popper-add');
+      const upd = Boolean((document.getElementById('m109-update-media') || {}).checked);
+      const notPopVis = targets.filter((t) => t.in_popper_109 === false).length;
+      const noInfoVis = targets.filter((t) => !t.has_info).length;
+      const notPopAll = m109Tables.filter((t) => t.in_popper_109 === false).length;
+      if (syncBtn) {
+        syncBtn.disabled = targets.length === 0;
+        syncBtn.textContent = targets.length > 0
+          ? `Sync Media & .info (${targets.length})…`
+          : 'Sync Media & .info (0)';
+      }
+      if (popBtn) {
+        popBtn.textContent = notPopAll > 0
+          ? `Add ${notPopAll} to Popper 10.9…`
+          : 'Add / Update Popper 10.9…';
+      }
+      const popSum = document.getElementById('m109-popper-summary');
+      if (popSum) {
+        const bits = [];
+        if (notPopVis) bits.push(`${notPopVis} not in Popper 10.9`);
+        if (noInfoVis) bits.push(`${noInfoVis} missing .info`);
+        bits.push(upd ? 'checks all targeted tables for newer media' : 'adds missing media & .info only');
+        popSum.textContent = bits.join(' · ');
+      }
+    } else if (m109View === 'pac') {
+      const pacTargets = targets.filter((t) => t.has_pac_only);
+      const pacBtn = document.getElementById('btn-m109-convert-pac');
+      if (pacBtn) {
+        pacBtn.disabled = pacTargets.length === 0;
+        pacBtn.textContent = pacTargets.length > 0
+          ? `Convert .pac on ${pacTargets.length} Table${pacTargets.length === 1 ? '' : 's'}…`
+          : 'Convert .pac (0)';
+      }
+      const pacSum = document.getElementById('m109-pac-summary');
+      if (pacSum) {
+        const totalFiles = pacTargets.reduce((acc, t) => acc + (t.pac_count || 1), 0);
+        const badgeVis = (document.getElementById('m109-pac-badge') || {}).style && document.getElementById('m109-pac-badge').style.display !== 'none';
+        const typedKey = ((document.getElementById('m109-pac-key') || {}).value || (document.getElementById('opt-pac_key') || {}).value || '').trim();
+        const bits = [];
+        if (pacTargets.length) bits.push(`${totalFiles} .pac file(s) ready`);
+        if (pacTargets.length && !badgeVis && !typedKey) bits.push('enter 32-char vni.key to convert');
+        pacSum.textContent = bits.join(' · ');
+      }
     }
   }
 
@@ -2070,8 +2227,11 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
     let pills = [];
     if (m109View === 'all') {
       const b2sTot = m109Tables.filter(m109IsB2sTable).length;
+      const mode = m109ActiveBulkMode();
+      const chgCnt = m109Tables.filter((t) => m109EvalFullDmdSwitch(t, mode).wouldChange).length;
       pills = [
         ['all', `All (${c.total || m109Tables.length})`],
+        ['would_change', `Would Change (${chgCnt})`],
         ['pup-video', `Animated (${c.pup_video || 0})`],
         ['nix', `Static .nix (${c.nix || 0})`],
         ['b2s-all', `3-Screen B2S (${b2sTot})`],
@@ -2364,6 +2524,13 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
       const dmdPosBtn = dmdTargetKeys.length
         ? `<button type="button" class="btn-sm m109-row-dmdpos" data-stem="${esc(t.stem)}" title="Adjust ScoreView DMD position (${esc(dmdTargetKeys.join(', '))})">DMD Pos&hellip;</button>`
         : '';
+      let svPlanCue = '';
+      if (m109View === 'all' && !isDirty) {
+        const bulkEv = m109EvalFullDmdSwitch(t, m109ActiveBulkMode());
+        if (bulkEv.cue) {
+          svPlanCue = `<div><span class="m109-plan-cue ${bulkEv.cueCls}">${esc(bulkEv.cue)}</span></div>`;
+        }
+      }
       if (curEdit !== null) {
         const chosen = pendingVal || curEdit;
         const canVideo = Boolean(t.rom && t.bg_media_kind === 'video');
@@ -2382,7 +2549,7 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
             <option value="none" ${chosen === 'none' ? 'selected' : ''}>Off (Plain DMD)</option>
           </select>
           ${applyBtn}${dmdPosBtn}
-        </div>`;
+        </div>${svPlanCue}`;
       } else if (dmdPosBtn) {
         svCell = `<div class="m109-row-ctrl">${m109ModeBadge(t.scoreview_mode)} ${dmdPosBtn}</div>`;
       } else {
@@ -2391,10 +2558,20 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
 
       let b2sCell = m109B2sBadge(t.b2s_overlay_state);
       if (t.b2s_overlay_state === 'needs_reapply' || t.b2s_overlay_state === 'eligible') {
-        b2sCell = `<div class="m109-row-ctrl">${b2sCell} <button type="button" class="btn-sm m109-row-fix" data-stem="${esc(t.stem)}" title="Embed <DMD Target=&quot;ScoreView&quot;> in .directb2s and set Priority.B2S = 40 in .ini">Apply</button></div>`;
+        const b2sCue = m109View === 'b2s'
+          ? '<div><span class="m109-plan-cue cue-change">&rarr; Embed &lt;DMD&gt; Overlay</span></div>'
+          : '';
+        b2sCell = `<div class="m109-row-ctrl">${b2sCell} <button type="button" class="btn-sm m109-row-fix" data-stem="${esc(t.stem)}" title="Embed <DMD Target=&quot;ScoreView&quot;> in .directb2s and set Priority.B2S = 40 in .ini">Apply</button></div>${b2sCue}`;
       } else if (t.b2s_overlay_state === 'active') {
         b2sCell = `<div class="m109-row-ctrl">${b2sCell} <button type="button" class="btn-sm m109-row-b2s" data-stem="${esc(t.stem)}" data-b2s-act="remove" title="Strip embedded <DMD> overlay and restore original .directb2s bytes">Remove</button></div>`;
       }
+
+      const pacCue = (m109View === 'pac' && t.has_pac_only)
+        ? '<div><span class="m109-plan-cue cue-change">&rarr; Decrypt .pac to .pal/.vni</span></div>'
+        : '';
+      const popCue = (m109View === 'popper' && (!t.has_info || t.in_popper_109 === false))
+        ? `<div><span class="m109-plan-cue cue-change">${!t.has_info && t.in_popper_109 === false ? '&rarr; Create .info &amp; add to Popper' : (!t.has_info ? '&rarr; Create .info' : '&rarr; Add to Popper 10.9')}</span></div>`
+        : '';
 
       const pacTag = t.has_pac_only && !isPacOnlyWarn
         ? ` <span class="badge b-warn">.pac</span> <button type="button" class="btn-sm m109-row-pac" data-stem="${esc(t.stem)}" title="Convert encrypted .pac to .pal/.vni">Convert .pac</button>`
@@ -2404,7 +2581,7 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
         : '';
       return `<tr class="${isDirty ? 'm109-dirty' : ''}">
         <td class="chk-col"><input type="checkbox" class="m109-row-chk" data-stem="${esc(t.stem)}" ${checked}></td>
-        <td><strong>${esc(t.stem)}</strong>${pacTag}${lpTag}${attn}</td>
+        <td><strong>${esc(t.stem)}</strong>${pacTag}${lpTag}${attn}${pacCue}${popCue}</td>
         <td><code>${esc(t.rom || '—')}</code></td>
         <td>${svCell}</td>
         <td>${b2sCell}</td>
@@ -2636,9 +2813,8 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
   const btnM109FixAll = document.getElementById('btn-m109-fix-all');
   if (btnM109FixAll) {
     btnM109FixAll.addEventListener('click', () => {
-      const targetStems = new Set(m109TargetStems());
-      const fixTables = m109Tables.filter(
-        (t) => targetStems.has(t.stem) && t.needs_attention && !m109IsPathOnlyWarn(t) && !m109IsPacOnlyWarn(t)
+      const fixTables = m109TargetTables().filter(
+        (t) => t.needs_attention && !m109IsPathOnlyWarn(t) && !m109IsPacOnlyWarn(t)
       );
       if (!fixTables.length) return;
       const payload = buildM109FixPayload(fixTables);
@@ -2651,21 +2827,38 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
       );
     });
   }
+  document.getElementById('m109-fulldmd-mode').addEventListener('change', () => {
+    renderM109FilterPills();
+    renderM109Rows();
+  });
+  document.getElementById('m109-update-media').addEventListener('change', () => {
+    updateM109SelectionSummary();
+  });
+  document.getElementById('m109-pac-key').addEventListener('input', () => {
+    updateM109SelectionSummary();
+  });
   document.getElementById('btn-m109-display').addEventListener('click', () => {
-    const mode = document.getElementById('m109-fulldmd-mode').value;
-    const stems = m109TargetStems();
+    const mode = m109ActiveBulkMode();
+    const modeLbl = m109ModeLabel(mode);
+    const stems = m109TargetTables()
+      .filter((t) => m109EvalFullDmdSwitch(t, mode).wouldChange)
+      .map((t) => t.stem);
+    if (!stems.length) return;
     openM109Preview(
-      `Apply Display & FullDMD Setup (${mode})`,
-      `Target: ${stems.length} 10.9 table(s). Existing DMD cutouts are preserved; 3-screen B2S and real PuP-Packs are handled automatically.`,
+      `Switch ${stems.length} Table${stems.length === 1 ? '' : 's'} to ${modeLbl}`,
+      `Target: ${stems.length} 10.9 table(s). Existing DMD cutouts are preserved; 3-screen B2S and real PuP-Packs are left untouched.`,
       '/api/manage109/display',
       { fulldmd_mode: mode, stems },
       false
     );
   });
   document.getElementById('btn-m109-b2s-reapply').addEventListener('click', () => {
-    const stems = m109TargetStems();
+    const stems = m109TargetTables()
+      .filter((t) => t.b2s_overlay_state === 'eligible' || t.b2s_overlay_state === 'needs_reapply')
+      .map((t) => t.stem);
+    if (!stems.length) return;
     openM109Preview(
-      'Re-apply 3-Screen B2S ScoreView Overlays',
+      `Apply 3-Screen B2S Overlays (${stems.length} Table${stems.length === 1 ? '' : 's'})`,
       `Target: ${stems.length} 10.9 table(s). Embeds <DMD Target="ScoreView"> into eligible/updated 3-screen .directb2s files.`,
       '/api/manage109/b2s-overlays',
       { action: 'reapply', stems },
@@ -2673,9 +2866,12 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
     );
   });
   document.getElementById('btn-m109-b2s-remove').addEventListener('click', () => {
-    const stems = m109TargetStems();
+    const stems = m109TargetTables()
+      .filter((t) => t.b2s_overlay_state === 'active')
+      .map((t) => t.stem);
+    if (!stems.length) return;
     openM109Preview(
-      'Remove 3-Screen B2S ScoreView Overlays',
+      `Remove 3-Screen B2S Overlays (${stems.length} Table${stems.length === 1 ? '' : 's'})`,
       `Target: ${stems.length} 10.9 table(s). Strips migrator-embedded <DMD> blocks and restores exact original .directb2s bytes.`,
       '/api/manage109/b2s-overlays',
       { action: 'remove', stems },
@@ -2683,7 +2879,8 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
     );
   });
   document.getElementById('btn-m109-sync-media').addEventListener('click', () => {
-    const stems = m109TargetStems();
+    const stems = m109TargetTables().map((t) => t.stem);
+    if (!stems.length) return;
     const upd = document.getElementById('m109-update-media').checked;
     openM109Preview(
       'Sync Popper Media & .info Files',
@@ -2698,11 +2895,12 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
     loadPopperPreview();
   });
   document.getElementById('btn-m109-convert-pac').addEventListener('click', () => {
-    const stems = m109TargetStems();
+    const stems = m109TargetTables().filter((t) => t.has_pac_only).map((t) => t.stem);
+    if (!stems.length) return;
     const pk = (document.getElementById('m109-pac-key').value || document.getElementById('opt-pac_key').value || '').trim();
     const rmPac = document.getElementById('m109-remove-pac').checked;
     openM109Preview(
-      'Convert Encrypted .pac Colorizations',
+      `Convert Encrypted .pac Colorizations (${stems.length} Table${stems.length === 1 ? '' : 's'})`,
       `Target: ${stems.length} 10.9 table(s). Decrypts .pac files in vni/ into native .pal + .vni via tools/pac_convert.py.`,
       '/api/manage109/convert-pac',
       { pac_key: pk, stems, remove_pac: rmPac },

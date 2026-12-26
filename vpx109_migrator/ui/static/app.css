@@ -249,6 +249,19 @@
   .m109-view-bar { display:flex; flex-direction:column; gap:8px; }
   .m109-bar-desc { font-size:12.5px; color:var(--muted); line-height:1.4; }
   .m109-fix-info-btn { margin-left:4px; width:17px; height:17px; min-width:17px; font-size:10.5px; }
+  .m109-plan-cue {
+    display:inline-block; font-size:11px; padding:1px 6px; border-radius:999px;
+    margin-top:3px; line-height:1.35; font-weight:500;
+  }
+  .m109-plan-cue.cue-change {
+    background:rgba(88,166,255,.15); border:1px solid rgba(88,166,255,.4); color:#9ecbff;
+  }
+  .m109-plan-cue.cue-warn {
+    background:rgba(227,179,65,.14); border:1px solid rgba(227,179,65,.38); color:var(--warn);
+  }
+  .m109-plan-cue.cue-muted {
+    background:rgba(139,148,158,.1); border:1px solid rgba(139,148,158,.24); color:var(--muted);
+  }
   .m109-row-ctrl { display:inline-flex; align-items:center; gap:6px; flex-wrap:wrap; }
   .m109-row-mode {
     width:auto !important; min-width:142px; padding:3px 7px !important; font-size:12px !important;
