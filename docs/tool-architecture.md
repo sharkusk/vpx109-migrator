@@ -1,6 +1,6 @@
 # `vpx109-migrator` Tool Architecture & Maintainer Guide
 
-*Last updated for `v1.1.0` (keep this document, `docs/vpx109-platform-guide.md`, `README.md`, `scripts/README.md`, and the Web UI `i` info modals in sync on every release).*
+*Last updated for `v1.2.0-dev` (keep this document, `docs/vpx109-platform-guide.md`, `README.md`, `scripts/README.md`, and the Web UI `i` info modals in sync on every release).*
 
 This document describes the internal codebase architecture, module boundaries, safety invariants, testing workflow, and release process of **`vpx109-migrator`**.
 
@@ -34,13 +34,13 @@ vpx109_migrator/
 ├── __main__.py                # `python -m vpx109_migrator` entry point
 ├── models.py                  # __version__, dataclasses (Transfer, TablePlan, SourceLayout, ConfigOverrides), shared path/file utils
 ├── cfb.py                     # Pure-Python MS-CFB v3/v4 reader/writer (.vpx scripts & per-table VPReg.stg splitting)
-├── script_parser.py           # VBScript analyzer (RomSet conditionals, PlayMusic, UltraDMD/FlexDMD, SaveValue/LoadValue, PuPDMD)
+├── script_parser.py           # VBScript analyzer (RomSet conditionals, PlayMusic, UltraDMD/FlexDMD, SaveValue/LoadValue, PuPDMD, table_has_dmd)
 ├── popper.py                  # PUPDatabase.db reader/writer, Popper process detection, 10.9 emulator import, staged retirement/restore
-├── displays.py                # EnumDisplayMonitors, PinUpPlayer.ini, DmdDevice.ini, B2STableSettings.xml, streaming .directb2s overlay XML/sidecar, FFmpeg, Nixie .nix, INI merging
-├── diagnostics.py             # VPinballX.ini Health Check + backup fixer, DirectOutput (DOF) diagnostics, legacy ScreenRes summary
+├── displays.py                # EnumDisplayMonitors, PinUpPlayer.ini, DmdDevice.ini, B2STableSettings.xml, streaming .directb2s overlay XML/sidecar, FFmpeg, Nixie .nix & centralized LayoutFolder sync, INI merging
+├── diagnostics.py             # VPinballX.ini Health Check + backup fixer (incl. [Plugin.Nixie] LayoutFolder), DirectOutput (DOF) diagnostics, legacy ScreenRes summary
 ├── discovery.py               # Cabinet auto-discovery (Popper DB, Windows drives/Registry, --scan-root), VPMAlias loader, migrate_vpx109.ini R/W
 ├── pup.py                     # PuP-Pack screens.pup inspection, minimal FullDMD PuP generation, ScoreView & virtual Topper patching
-├── scoreview.py               # Single source of truth for ScoreView/B2S/PuP/FullDMD planning (shared by planner.py & manage109.py)
+├── scoreview.py               # Single source of truth for ScoreView/B2S/PuP/FullDMD/PuP-Off fallback planning (plan_scoreview_setup shared by planner.py & manage109.py)
 ├── planner.py                 # Full 10.8 -> 10.9 cabinet scan, share detection, transfer planning
 ├── executor.py                # Atomic copy/hardlink/move/create/update/extract executor, nix_cleanup, B2S overlay reapply/remove
 ├── reporting.py               # CSV + searchable dark-mode offline HTML report generator + Post-Migration Checklist
@@ -81,23 +81,17 @@ models → cfb → script_parser
 
 ## 3. Two Modes, One Core Engine (`scoreview.py`)
 
-The codebase shares one core engine between **Migrate (`10.8 → 10.9`)** and **Manage 10.9** so display, ROM, alias, and migration rules never drift. *(In `v1.1.0`, the `Manage 10.9` tab is hidden in `index.html` while its UX and visual DMD Position Editor are finalized for `v1.2.0`; the shared backend modules and CLI `--switch-fulldmd` remain intact and unit-tested.)*
+The codebase shares one core engine between **Migrate (`10.8 → 10.9`)** and **Manage 10.9** so display, PuP-Off fallback, centralized Nixie defaults, ROM, alias, and migration rules never drift.
 
 | Workflow | Entry Point | Source Dependency | Primary Modules |
 | --- | --- | --- | --- |
-| **Migrate (`10.8 → 10.9`)** | Web UI default / CLI default | Legacy 10.8 cabinet + 10.9 destination | `planner.py` → `scoreview.py` → `executor.py` + `popper.py` (Popper 10.9 & Staged Retirement) |
-| **Manage 10.9** | `--switch-fulldmd` *(Web UI tab coming in `v1.2.0`)* | `10.9\Tables\` only (**zero 10.8 dependency**) | `manage109.py` → `scoreview.py` → `executor.py` + `popper.py` (new-table registration) |
+| **Migrate (`10.8 → 10.9`)** | Web UI default / CLI default | Legacy 10.8 cabinet + 10.9 destination | `planner.py` → `scoreview.py` (`plan_scoreview_setup`) → `executor.py` + `popper.py` |
+| **Manage 10.9** | Web UI **Manage 10.9** tab (Option B Split Pane) / `--switch-fulldmd` | `10.9\Tables\` only (**zero 10.8 dependency**) | `manage109.py` → `scoreview.py` (`plan_scoreview_setup`) → `executor.py` + `popper.py` |
 
 ### Zero-Drift Guarantees
-- **Shared Display Policy & Transfer Engine (`scoreview.py`, `script_parser.py`, `discovery.py`):** Both `planner.py` and `manage109.py` call the exact same Backglass/ScoreView decision and transfer-planning functions (`resolve_display_policy`, `build_b2s_overlay_transfers`, `build_real_pup_scoreview_transfers`, `build_fulldmd_pup_transfers`, `build_nix_layout_transfers`, `build_fulldmd_cleanup_transfers`, `is_native_pupdmd_script`, `is_fullframe_b2s_dmd_image`, `ini_needs_*_fix`, `PUP_SCOREVIEW_INI_SETTINGS`, `B2S_SCOREVIEW_INI_SETTINGS`, `B2S_BACKGLASS_INI_SETTINGS`), plus shared script include/ROM resolution (`merge_included_scripts`, `select_script_rom`) and PinMAME prefix alias matching (`select_prefix_rom_zip`).
-- **Shared `VPinballX.ini` Health Check:** Both `/api/scan` (Migrate) and `/api/manage109/scan` (Manage 10.9) call `inspect_vpx109_ini()` with the same monitor/DOF parameters, and the Web UI dynamically mounts the single `#vpx109-ini-box` widget into whichever tab is active (`#migrate-ini-slot` or `#m109-ini-slot`).
-- **Cutout recovery hierarchy in `manage109.py` (zero 10.8 dependency):** When 10.8's `DmdDevice.ini` is no longer present, `manage109.py` recovers a table's DMD cutout in priority order:
-  1. `<TableName>.b2s-overlay.json` sidecar
-  2. Existing `pupvideos\<rom>\displays.pup` (`X/Y/W/H`)
-  3. Existing `<TableName>.nix` (`DMD.Rect`)
-  4. Legacy `DmdDevice.ini` (if still accessible)
-  5. Cabinet default 4:1 cutout from `VPinballX.ini` / `PinUpPlayer.ini` / `1920×1080` default.
-- **Per-table inline & mixed batch updates (`Manage 10.9`):** The Manage UI supports inline per-row mode dropdowns (`pup-video` / `nix` / `none`), immediate single-table **Apply**, and a mixed **Pending Changes** batch bar posting a table-to-mode `overrides` dict to `/api/manage109/display`.
+- **Single ScoreView Orchestrator (`scoreview.py:plan_scoreview_setup`):** Both `planner.py` and `manage109.py` delegate Backglass priority, Real PuP-Pack ScoreView, Dual-State PuP-Off fallback (`40 → 35 → 30`), 3-Screen B2S `<DMD>` overlays, FullDMD video/static `.nix`, Global Default inheritance, and Plain-DMD opt-outs to `plan_scoreview_setup()` and `resolve_display_policy()`, plus shared `script_parser.py` (`merge_included_scripts`, `select_script_rom`, `table_has_dmd`) and `discovery.py` (`select_prefix_rom_zip`).
+- **Centralized Nixie `LayoutFolder` Manager (`displays.py:sync_nixie_layout_folder`):** Both Migrate execution and Manage 10.9's **Save Global Defaults** / **Position Default DMD** call the exact same `sync_nixie_layout_folder()` helper to manage `default-dmd.nix`, Picture-only `default-nodmd.nix`, and synced built-in non-DMD layouts (`lay16x9-lcd.nix`, `lay*-crt.nix`, `lay4x1-alpha*.nix`, `Glass-*.webp`), verified via the shared `VPinballX.ini` Health Check (`[Plugin.Nixie] LayoutFolder`).
+- **Manage 10.9 Master-Detail Split Pane (Option B):** Left searchable table list (`PuP ON` + `PuP OFF` columns with keyboard ↑/↓ navigation) paired with a pinned right-hand Table Inspector (repairs, dual-state PuP ON/OFF controls, inline DMD preview + expandable Visual DMD Position Editor with Auto-Detect Cutout), collapsible `Defaults & Paths` drawer, and a single `Bulk Actions` menu.
 
 ---
 

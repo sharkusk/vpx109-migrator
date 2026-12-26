@@ -409,18 +409,18 @@ def run_ui_self_test() -> int:
             assert m_job["job"]["result"]["counts"]["total"] == 2, m_job
             m_prev = post_json(
                 "/api/manage109/display",
-                {"fulldmd_mode": "pup-video", "stems": ["Attack from Mars (Bally 1995)"], "dry_run": True},
+                {"fulldmd_mode": "pup-video", "stems": ["Attack from Mars (Bally 1995)"], "pup_off_fallback": False, "dry_run": True},
             )
             assert len(m_prev["result"]["tables"]) == 1, m_prev
             m_apply = post_json(
                 "/api/manage109/display",
-                {"fulldmd_mode": "pup-video", "stems": ["Attack from Mars (Bally 1995)"], "dry_run": False},
+                {"fulldmd_mode": "pup-video", "stems": ["Attack from Mars (Bally 1995)"], "pup_off_fallback": False, "dry_run": False},
             )
             assert m_apply["result"]["counts"]["failed"] == 0, m_apply
             assert m_apply["scan"]["counts"]["pup_video"] == 1, m_apply["scan"]
             m_off = post_json(
                 "/api/manage109/display",
-                {"fulldmd_mode": "none", "stems": ["Attack from Mars (Bally 1995)"], "dry_run": False},
+                {"fulldmd_mode": "none", "stems": ["Attack from Mars (Bally 1995)"], "pup_off_fallback": False, "dry_run": False},
             )
             assert m_off["scan"]["counts"]["pup_video"] == 0, m_off["scan"]
             # Per-table mixed overrides: AFM -> pup-video, MM -> none in a single request
@@ -432,6 +432,7 @@ def run_ui_self_test() -> int:
                         "Attack from Mars (Bally 1995)": "pup-video",
                         "Medieval Madness (Williams 1997)": "none",
                     },
+                    "pup_off_fallback": False,
                     "dry_run": False,
                 },
             )
@@ -541,6 +542,48 @@ def run_ui_self_test() -> int:
                 "/api/manage109/scan",
                 {"dest_tables": str(dest_dir), "cabinet_profile": "3-screen"},
             )
+
+            # 8g6. Centralized Global Default backgrounds (/api/manage109/global-defaults & /api/manage109/preview-default)
+            #      and Dual-State PuP-Off fallback_overrides via /api/manage109/display
+            import struct as _st, zlib as _zl
+            def _mini_png(w: int, h: int) -> bytes:
+                def _ch(t: bytes, d: bytes) -> bytes:
+                    return _st.pack(">I", len(d)) + t + d + _st.pack(">I", _zl.crc32(t + d) & 0xFFFFFFFF)
+                ihdr = _st.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0)
+                raw = b"".join(b"\x00" + b"\x10\x20\x30" * w for _ in range(h))
+                return b"\x89PNG\r\n\x1a\n" + _ch(b"IHDR", ihdr) + _ch(b"IDAT", _zl.compress(raw)) + _ch(b"IEND", b"")
+
+            def_dmd_p = root / "global_dmd.png"
+            def_nodmd_p = root / "global_nodmd.png"
+            def_dmd_p.write_bytes(_mini_png(32, 18))
+            def_nodmd_p.write_bytes(_mini_png(32, 18))
+            gd_res = post_json(
+                "/api/manage109/global-defaults",
+                {
+                    "default_dmd_bg": str(def_dmd_p),
+                    "default_nodmd_bg": str(def_nodmd_p),
+                    "dmd_rect": [110, 520, 1700, 425],
+                    "pup_off_fallback": True,
+                    "dry_run": False,
+                },
+            )
+            assert gd_res["ok"] and gd_res["nixie_defaults"]["has_dmd_default"] and gd_res["nixie_defaults"]["has_nodmd_default"], gd_res
+            assert gd_res["nixie_defaults"]["dmd_rect"] == [110, 520, 1700, 425], gd_res["nixie_defaults"]
+            with urllib.request.urlopen(f"{base}/api/manage109/preview-default?kind=dmd") as gp:
+                assert gp.status == 200 and gp.read().startswith(b"\x89PNG\r\n\x1a\n")
+            with urllib.request.urlopen(f"{base}/api/manage109/preview-default?kind=nodmd") as gp2:
+                assert gp2.status == 200 and gp2.read().startswith(b"\x89PNG\r\n\x1a\n")
+            fb_res = post_json(
+                "/api/manage109/display",
+                {
+                    "fulldmd_mode": "pup-video",
+                    "stems": ["Attack from Mars (Bally 1995)"],
+                    "pup_off_fallback": True,
+                    "fallback_overrides": {"Attack from Mars (Bally 1995)": "global-default"},
+                    "dry_run": False,
+                },
+            )
+            assert fb_res["result"]["counts"]["failed"] == 0, fb_res
 
             # 8h. Issue #2 Bug 1 & Bug 4: Web UI honors [exclude] from INI even when include_tests=True
             excl_ini = root / "exclude_test.ini"

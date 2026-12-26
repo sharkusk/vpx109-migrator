@@ -22,6 +22,7 @@ from .models import (
     ELSE_RE,
     END_IF_RE,
     END_SELECT_RE,
+    FLEXDMD_RE,
     GAMENAME_ASSIGN_RE,
     GETTEXT_RE,
     IF_EQ_RE,
@@ -43,6 +44,7 @@ from .models import (
     SCRIPT_START,
     SELECT_CASE_RE,
     ScriptInfo,
+    ULTRADMD_RE,
     VPINSPA_RE,
     VPM_HW_VBS,
     read_text,
@@ -581,6 +583,9 @@ def parse_script(text: str) -> ScriptInfo:
                 if filename.casefold() in VPM_HW_VBS:
                     info.uses_vpinmame = True
 
+        if FLEXDMD_RE.search(statement) or ULTRADMD_RE.search(statement):
+            info.uses_flex_or_ultradmd = True
+
         project = PROJECT_RE.search(statement)
         if project:
             raw_proj = project.group(1).strip()
@@ -652,6 +657,7 @@ def merge_included_scripts(
         info.uses_vpreg = info.uses_vpreg or extra.uses_vpreg
         info.uses_vpinmame = info.uses_vpinmame or extra.uses_vpinmame
         info.uses_vpinspa = info.uses_vpinspa or extra.uses_vpinspa
+        info.uses_flex_or_ultradmd = info.uses_flex_or_ultradmd or extra.uses_flex_or_ultradmd
         if not info.roms:
             info.roms.extend(extra.roms)
         if not info.game_name_literals:
@@ -715,6 +721,46 @@ def select_script_rom(
         return rom, "script .GameName", extras, None
 
     return None, "", [], None
+
+
+_FLEX_OR_ULTRA_ON_RE = re.compile(
+    r"(?im)(?:^|:|\b(?:Then|Else)\b)\s*(?:Const\s+|Dim\s+[^:\r\n]*:\s*)?"
+    r"(?:turnonultradmd|UseUltraDMD|EnableUltraDMD|UseFlexDMD|EnableFlexDMD)\s*=\s*(?:1|True)\b"
+)
+_FLEX_OR_ULTRA_OFF_RE = re.compile(
+    r"(?im)(?:^|:|\b(?:Then|Else)\b)\s*(?:Const\s+|Dim\s+[^:\r\n]*:\s*)?"
+    r"(?:turnonultradmd|UseUltraDMD|EnableUltraDMD|UseFlexDMD|EnableFlexDMD)\s*=\s*(?:0|False)\b"
+)
+
+
+def table_has_dmd(
+    info: ScriptInfo,
+    script_text: str = "",
+    *,
+    rom: str | None = None,
+    dmd_disabled: bool = False,
+    is_native_pupdmd: bool = False,
+) -> bool:
+    """Return True when a table drives a live DMD (PinMAME/VPinSPA, FlexDMD/UltraDMD, or native PuPDMD).
+
+    Used by both Migrate (``planner.py``) and Manage 10.9 (``manage109.py``) to distinguish
+    DMD tables from EM / non-DMD original tables when classifying ScoreView defaults and layouts.
+    """
+
+    if dmd_disabled:
+        return False
+    if info.uses_vpinmame or info.uses_vpinspa or is_native_pupdmd or bool((rom or "").strip()):
+        return True
+    if info.uses_flex_or_ultradmd:
+        if script_text:
+            code = "\n".join(strip_vbs_comment(line) for line in script_text.splitlines())
+            if _FLEX_OR_ULTRA_OFF_RE.search(code) and not _FLEX_OR_ULTRA_ON_RE.search(code):
+                return False
+        return True
+    # If script extraction failed completely, default safely to True rather than assuming EM/No-DMD.
+    if not (script_text or "").strip():
+        return True
+    return False
 
 
 _COMMENT_CGAME_RE = re.compile(r'(?i)(?<![\w])(?<!if\s)cGameName\s*=\s*"([^"]+)"')

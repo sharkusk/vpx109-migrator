@@ -41,6 +41,7 @@ from .models import (
     ELSE_RE,
     END_IF_RE,
     END_SELECT_RE,
+    FLEXDMD_RE,
     GAMENAME_ASSIGN_RE,
     GENERIC_DMD_NAMES,
     GETTEXT_RE,
@@ -75,6 +76,7 @@ from .models import (
     TablePlan,
     Transfer,
     USER_DENY,
+    ULTRADMD_RE,
     VNI_EXT,
     VPINSPA_RE,
     VPM_HW_VBS,
@@ -93,6 +95,7 @@ from .models import (
     existing_dir,
     format_bytes,
     format_path_length_warning,
+    format_rect_4,
     ignore_keys,
     ignored_table,
     index_files,
@@ -101,6 +104,7 @@ from .models import (
     media_folder_label,
     normalize_cabinet_profile,
     parse_parked_b2s,
+    parse_rect_4,
     path_size,
     read_text,
     resolve_under,
@@ -146,6 +150,7 @@ from .script_parser import (
     split_colon,
     split_top_level,
     strip_vbs_comment,
+    table_has_dmd,
 )
 from .popper import (
     DEFAULT_POPPER_109_EMU_NAME,
@@ -203,6 +208,8 @@ from .displays import (
     DisplayMonitor,
     DmdDeviceOverride,
     INI_DELETE_KEY,
+    NixieDefaultsStatus,
+    NixieDefaultsSyncResult,
     PUP_KEEP_DISPLAY_TO_MEDIA,
     ScoreViewMigrationPlan,
     _directb2s_tail_has_overlay,
@@ -221,7 +228,9 @@ from .displays import (
     extract_video_frame,
     extract_video_frame_bytes,
     find_ffmpeg,
+    find_vpx109_builtin_nixie_layouts,
     ini_section_matches,
+    inspect_nixie_layout_folder,
     keep_displays_media_folders,
     load_b2s_hide_dmd_roms,
     load_b2s_settings,
@@ -242,7 +251,9 @@ from .displays import (
     render_nix_layout,
     resolve_cabinet_monitors,
     resolve_default_dmd_cutout,
+    resolve_nixie_layout_folder,
     strip_directb2s_scoreview_overlay,
+    sync_nixie_layout_folder,
 )
 from .diagnostics import (
     DofCheckResult,
@@ -385,6 +396,7 @@ from .manage109 import (
     execute_109_plans,
     manage_109_b2s_overlays_action,
     manage_109_convert_pac_action,
+    manage_109_save_global_defaults_action,
     manage_109_update_dmd_position_action,
     plan_109_display_actions,
     plan_109_pac_conversion,
@@ -398,5 +410,10 @@ from .pac_bridge import (
     load_vni_key_from_dmddevice,
     resolve_pac_key,
     validate_pac_key,
+)
+from .scoreview import (
+    ScoreViewPlanResult,
+    plan_scoreview_setup,
+    pup_scoreview_ini_settings,
 )
 from .tests.test_core import run_self_test

@@ -22,7 +22,12 @@ from .discovery import (
     render_config_ini,
     suggest_dest_tables,
 )
-from .displays import manage_b2s_overlays, parse_dmd_origin
+from .displays import (
+    find_vpx109_builtin_nixie_layouts,
+    manage_b2s_overlays,
+    parse_dmd_origin,
+    sync_nixie_layout_folder,
+)
 from .manage109 import (
     build_manage109_context,
     execute_109_plans,
@@ -66,6 +71,7 @@ from .models import (
     eprint,
     format_bytes,
     normalize_cabinet_profile,
+    parse_rect_4,
 )
 from .planner import (
     Cabinet,
@@ -173,6 +179,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="FullDMD background mode on ScoreView: 'none' (Off / 4:1 DMD only), 'nix' (Static PNG <TableName>.nix layout), or 'pup-video' (Animated Video FullDMD PuP-Pack from Popper media + automatic .nix fallback)",
     )
     parser.add_argument("--generate-nix", action="store_true", help="Generate static PNG Nixie <TableName>.nix FullDMD layouts from Popper DMD media (alias for --fulldmd-mode nix; uses ffmpeg/PinUPSystem\\Recordings\\ffmpeg.exe if present)")
+    parser.add_argument("--pup-off-fallback", dest="pup_off_fallback", action="store_true", default=False, help="Configure PuP-Off ScoreView fallback (3-screen B2S Priority.B2S=35 or Static PNG .nix Priority.Nixie=35) for tables launched with -c Plugin.PUP.Enable=0")
+    parser.add_argument("--no-pup-off-fallback", dest="pup_off_fallback", action="store_false", help="Disable automatic PuP-Off ScoreView fallback generation")
+    parser.add_argument("--default-dmd-bg", default=None, metavar="PATH", help="Optional default With-DMD ScoreView background image (or .mp4 frame) written to centralized [Plugin.Nixie] LayoutFolder")
+    parser.add_argument("--default-nodmd-bg", default=None, metavar="PATH", help="Optional default Without-DMD ScoreView background image (or .mp4 frame) for EM / non-DMD tables in centralized [Plugin.Nixie] LayoutFolder")
+    parser.add_argument("--default-dmd-rect", default=None, metavar="X,Y,W,H", help="Optional custom DMD cutout rectangle X,Y,W,H for centralized default-dmd.nix")
+    parser.add_argument("--nixie-layout-folder", default=None, metavar="DIR", help="Optional centralized [Plugin.Nixie] LayoutFolder path (default: <10.9 Root>\\NixieLayouts)")
     parser.add_argument("--dmd-origin", default=None, help="Optional DMD monitor origin X,Y (e.g. 6400,0) for --migrate-dmd-positions when running off-cabinet (auto-detected on Windows or from VPX 10.9 VPinballX.ini)")
     parser.add_argument("--vpx109-ini", default=None, help="Optional path to VPX 10.9 global VPinballX.ini (auto-detected from %%APPDATA%%\\VPinballX\\10.9\\VPinballX.ini on Windows)")
     parser.add_argument("--fix-vpx109-ini", action="store_true", help="Apply recommended Tier 1 fixes (ScoreView priorities, Windowed mode, DOFPath, Frontend TableFolders) to VPX 10.9 VPinballX.ini with an automatic timestamped backup")
@@ -284,6 +296,15 @@ def run_init(args: argparse.Namespace, explicit_dests: set[str] | None = None) -
         html_report=not args.no_html,
         fulldmd_mode=init_fulldmd_mode,
         cabinet_profile=init_profile,
+        pup_off_fallback=(
+            bool(args.pup_off_fallback)
+            if (explicit_dests and "pup_off_fallback" in explicit_dests)
+            else (init_profile != "desktop")
+        ),
+        default_dmd_bg=str(getattr(args, "default_dmd_bg", "") or ""),
+        default_nodmd_bg=str(getattr(args, "default_nodmd_bg", "") or ""),
+        default_dmd_rect=str(getattr(args, "default_dmd_rect", "") or ""),
+        nixie_layout_folder=str(getattr(args, "nixie_layout_folder", "") or ""),
     )
     _atomic_write_bytes(out_path, content.encode("utf-8"))
     print(f"\nWrote config file: {out_path.resolve()}")
@@ -594,6 +615,12 @@ def run(args: argparse.Namespace) -> int:
             pup_root=layout.pup_root,
             dmd_origin=dmd_orig,
             cabinet_profile=normalize_cabinet_profile(getattr(args, "profile", None)),
+            pup_off_fallback=bool(getattr(args, "pup_off_fallback", False)),
+            default_dmd_bg=Path(args.default_dmd_bg) if getattr(args, "default_dmd_bg", None) else None,
+            default_nodmd_bg=Path(args.default_nodmd_bg) if getattr(args, "default_nodmd_bg", None) else None,
+            default_dmd_rect=parse_rect_4(getattr(args, "default_dmd_rect", None)),
+            nixie_layout_folder=Path(args.nixie_layout_folder) if getattr(args, "nixie_layout_folder", None) else None,
+            vpx109_ini_path=Path(args.vpx109_ini) if getattr(args, "vpx109_ini", None) else None,
         )
         scanned = scan_109_tables(layout.dest, ctx, only=args.only or ())
         plans = plan_109_display_actions(scanned, ctx, fulldmd_mode=target_mode)
@@ -966,6 +993,36 @@ def run(args: argparse.Namespace) -> int:
             for w in pop_res.warnings:
                 print(f"  Note: {w}")
 
+    if (
+        cabinet.cabinet_profile != "desktop"
+        and cabinet.nixie_layout_folder is not None
+        and (cabinet.default_dmd_bg is not None or cabinet.default_nodmd_bg is not None)
+    ):
+        cw, ch, dx, dy, dw, dh = cabinet.default_dmd_cutout
+        if cabinet.default_dmd_rect is not None:
+            dx, dy, dw, dh = cabinet.default_dmd_rect
+        nlf_res = sync_nixie_layout_folder(
+            cabinet.nixie_layout_folder,
+            default_dmd_bg=cabinet.default_dmd_bg,
+            default_nodmd_bg=cabinet.default_nodmd_bg,
+            canvas_w=cw,
+            canvas_h=ch,
+            cut_x=dx,
+            cut_y=dy,
+            cut_w=dw,
+            cut_h=dh,
+            builtin_layouts_dir=find_vpx109_builtin_nixie_layouts(cabinet.dest),
+            ffmpeg_path=cabinet.ffmpeg_path,
+            dry_run=dry_run,
+        )
+        prefix_nlf = "[DRY-RUN] " if dry_run else ""
+        print(
+            f"\n{prefix_nlf}Centralized Nixie LayoutFolder ({cabinet.nixie_layout_folder}): "
+            f"{len(nlf_res.written_files)} default file(s), {len(nlf_res.copied_builtins)} built-in layout(s)"
+        )
+        for w in nlf_res.warnings:
+            print(f"  Note: {w}")
+
     if getattr(args, "fix_vpx109_ini", False):
         ini_chk = cabinet.vpx109_ini_check
         if ini_chk is None or not ini_chk.exists or ini_chk.ini_path is None:
@@ -989,6 +1046,7 @@ def run(args: argparse.Namespace) -> int:
                     default_dmd_monitor=cabinet.default_dmd_monitor,
                     display_ids_by_origin=cabinet.vpx109_display_ids,
                     cabinet_profile=cabinet.cabinet_profile,
+                    nixie_layout_folder=cabinet.nixie_layout_folder,
                 )
     report = layout_for(args).report
     orphans = find_orphan_sidecar_dirs(plans, cabinet)

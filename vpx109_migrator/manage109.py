@@ -25,20 +25,23 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Sequence
 
-from .diagnostics import read_ini_values
+from .diagnostics import apply_vpx109_ini_fixes, find_vpx109_ini, inspect_vpx109_ini, read_ini_values
 from .discovery import BUILTIN_VPM_ALIASES, select_prefix_rom_zip
 from .displays import (
     B2S_OVERLAY_SIDECAR_SUFFIX,
     INI_DELETE_KEY,
     DisplayMonitor,
     DmdDeviceOverride,
+    NixieDefaultsStatus,
     _directb2s_tail_has_overlay,
     build_scoreview_override,
     detect_windows_monitors,
     directb2s_dmd_image_size,
     directb2s_dmd_info,
     find_ffmpeg,
+    find_vpx109_builtin_nixie_layouts,
     ini_section_matches,
+    inspect_nixie_layout_folder,
     load_dmddevice_overrides,
     load_pinup_monitors,
     load_pinup_topper_on_scoreview,
@@ -48,11 +51,14 @@ from .displays import (
     render_nix_layout,
     resolve_cabinet_monitors,
     resolve_default_dmd_cutout,
+    resolve_nixie_layout_folder,
+    sync_nixie_layout_folder,
 )
 from .executor import execute_transfer
 from .models import (
     NIX_IMAGE_EXT,
     NIX_VIDEO_EXT,
+    ScriptInfo,
     TablePlan,
     Transfer,
     _find_child_ci,
@@ -86,10 +92,12 @@ from .scoreview import (
     build_real_pup_scoreview_transfers,
     ini_needs_b2s_backglass_fix,
     ini_needs_b2s_scoreview_fix,
+    ini_needs_pup_scoreview_fix,
     is_fullframe_b2s_dmd_image,
     is_migrator_generated_displays_pup,
     is_migrator_generated_nix,
     is_native_pupdmd_script,
+    plan_scoreview_setup,
     resolve_display_policy,
 )
 from .script_parser import (
@@ -97,6 +105,7 @@ from .script_parser import (
     merge_included_scripts,
     parse_script,
     select_script_rom,
+    table_has_dmd,
 )
 
 _NIX_CANVAS_RE = re.compile(
@@ -109,6 +118,26 @@ _NIX_IMAGE_RE = re.compile(r"(?m)^\s*Image:\s*(.+?)\s*$")
 _NIX_DMD_RECT_RE = re.compile(r"(?is)-\s*DMD\s*:\s*.*?Rect\s*:\s*\[\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*\]")
 _B2S_DMD_TAG_RE = re.compile(r"(?is)<DMD\b[^>]*Target\s*=\s*[\"']ScoreView[\"'][^>]*/?>")
 _XML_ATTR_INT_RE = re.compile(r"(?i)\b([XYWH])\s*=\s*[\"'](\d+)[\"']")
+
+
+_NIX_BG_SOURCE_RE = re.compile(r"(?im)^\s*#\s*bg-source\s*:\s*([A-Za-z0-9_-]+)\s*$")
+_NIX_HAS_PICTURE_RE = re.compile(r"(?im)^\s*-\s*Picture\s*:")
+_NIX_HAS_DMD_RE = re.compile(r"(?im)^\s*-\s*DMD\s*:")
+
+
+def _read_nix_meta(nix_path: Path) -> tuple[bool, bool, str]:
+    """Return ``(has_dmd, has_picture, bg_source)`` from a ``.nix`` layout file."""
+    if not nix_path.is_file():
+        return False, False, ""
+    try:
+        text = read_text(nix_path)
+    except OSError:
+        return False, False, ""
+    has_dmd = bool(_NIX_HAS_DMD_RE.search(text))
+    has_pic = bool(_NIX_HAS_PICTURE_RE.search(text))
+    m_src = _NIX_BG_SOURCE_RE.search(text)
+    bg_src = m_src.group(1).strip().casefold() if m_src else ("table" if has_pic else "plain-dmd")
+    return has_dmd, has_pic, bg_src
 
 
 def _read_nix_dmd_info(nix_path: Path) -> tuple[int, int, int, int, int, int, str] | None:
@@ -203,7 +232,14 @@ class Table109Status:
     rom: str = ""
     uses_vpinmame: bool = False
     is_native_pupdmd: bool = False
-    scoreview_mode: str = "plain"  # b2s-overlay | b2s-native | b2s-needs-overlay | pup-video | pup-real | nix | plain
+    has_dmd: bool = True
+    scoreview_mode: str = "plain"  # b2s-overlay | b2s-native | b2s-needs-overlay | pup-video | pup-real | nix | nix-nodmd | plain-dmd | global-default-dmd | global-default-nodmd | plain
+    nix_has_dmd: bool | None = None
+    nix_bg_source: str = ""  # table | plain-dmd | global-default-dmd | global-default-nodmd | ""
+    pup_off_mode: str = "same"  # same | b2s-overlay | b2s-native | b2s-needs-overlay | nix | global-default | plain | na
+    pup_off_supported: bool = False
+    b2s_fallback_capable: bool = False
+    ini_priorities: dict[str, dict[str, str]] = field(default_factory=dict)
     b2s_overlay_state: str = "none"  # none | active | needs_reapply | native | eligible
     b2s_path: Path | None = None
     b2s_dmd_img_size: tuple[int, int] | None = None
@@ -244,6 +280,13 @@ class Manage109Context:
     ffmpeg: str | None = None
     dmd_origin: tuple[int, int] | None = None
     cabinet_profile: str = "3-screen"
+    pup_off_fallback: bool = False
+    default_dmd_bg: Path | None = None
+    default_nodmd_bg: Path | None = None
+    default_dmd_rect: tuple[int, int, int, int] | None = None
+    nixie_layout_folder: Path | None = None
+    vpx109_ini_path: Path | None = None
+    nixie_defaults: NixieDefaultsStatus | None = None
 
 
 def build_manage109_context(
@@ -258,12 +301,38 @@ def build_manage109_context(
     dmd_origin: tuple[int, int] | None = None,
     popper_emu_name: str | None = None,
     cabinet_profile: str = "3-screen",
+    pup_off_fallback: bool = False,
+    default_dmd_bg: Path | None = None,
+    default_nodmd_bg: Path | None = None,
+    default_dmd_rect: tuple[int, int, int, int] | None = None,
+    nixie_layout_folder: Path | None = None,
+    vpx109_ini_path: Path | None = None,
 ) -> Manage109Context:
-    """Load optional cabinet display, Popper media, and Popper 10.9 DB metadata."""
+    """Load optional cabinet display, Popper media, centralized Nixie defaults, and Popper 10.9 DB metadata."""
+    profile = normalize_cabinet_profile(cabinet_profile)
+    detected_ini = find_vpx109_ini(vpx109_ini_path, dest_tables)
+    resolved_nlf = resolve_nixie_layout_folder(
+        dest_tables,
+        explicit_folder=nixie_layout_folder,
+        vpx109_ini_path=detected_ini,
+    )
+    builtin_nix_dir = find_vpx109_builtin_nixie_layouts(dest_tables)
+    nix_status = inspect_nixie_layout_folder(
+        resolved_nlf,
+        vpx109_ini_path=detected_ini,
+        builtin_source_dir=builtin_nix_dir,
+    )
     ctx = Manage109Context(
         dest_tables=dest_tables,
         dmd_origin=dmd_origin,
-        cabinet_profile=normalize_cabinet_profile(cabinet_profile),
+        cabinet_profile=profile,
+        pup_off_fallback=bool(pup_off_fallback) and profile != "desktop",
+        default_dmd_bg=default_dmd_bg,
+        default_nodmd_bg=default_nodmd_bg,
+        default_dmd_rect=default_dmd_rect,
+        nixie_layout_folder=resolved_nlf,
+        vpx109_ini_path=detected_ini,
+        nixie_defaults=nix_status,
     )
 
     # Locate optional DmdDevice.ini (only if still present on disk)
@@ -521,7 +590,10 @@ def scan_109_tables(
         rom = ""
         uses_vpinmame = False
         is_native_pupdmd = False
+        has_dmd = True
         notes: list[str] = []
+        combined_script = ""
+        info = ScriptInfo()
         try:
             script, _warns = extract_script(vpx, None)
             info = parse_script(script or "")
@@ -545,6 +617,14 @@ def scan_109_tables(
         pup_dir, pup_is_generated = _find_table_pup_dir(table_dir)
         nix_path = table_dir / f"{stem}.nix"
         has_nix = nix_path.is_file()
+        nix_has_dmd: bool | None = None
+        nix_has_pic = False
+        nix_bg_source = ""
+        if has_nix:
+            nhd, nhp, nsrc = _read_nix_meta(nix_path)
+            nix_has_dmd = nhd
+            nix_has_pic = nhp
+            nix_bg_source = nsrc
         has_info = (table_dir / f"{stem}.info").is_file()
 
         medias_dir = table_dir / "medias"
@@ -568,8 +648,27 @@ def scan_109_tables(
             except OSError:
                 ini_all = {}
         sv_ini = ini_all.get("scoreview", {})
+        bg_ini = ini_all.get("backglass", {})
         sv_disabled = sv_ini.get("scoreviewoutput") == "0"
         sv_has_b2s_prio = sv_ini.get("priority.b2s") == "40"
+        has_dmd = table_has_dmd(
+            info, combined_script, rom=rom, dmd_disabled=sv_disabled, is_native_pupdmd=is_native_pupdmd
+        )
+        ini_priorities: dict[str, dict[str, str]] = {}
+        sv_prio_out = {
+            k: sv_ini[k]
+            for k in ("priority.pup", "priority.b2s", "priority.nixie", "scoreviewoutput")
+            if k in sv_ini and sv_ini[k] != ""
+        }
+        if sv_prio_out:
+            ini_priorities["ScoreView"] = sv_prio_out
+        bg_prio_out = {
+            k: bg_ini[k]
+            for k in ("priority.pup", "priority.b2s", "priority.nixie")
+            if k in bg_ini and bg_ini[k] != ""
+        }
+        if bg_prio_out:
+            ini_priorities["Backglass"] = bg_prio_out
 
         ps_real: PupScreensInfo | None = (
             inspect_pup_screens(pup_dir) if (pup_dir is not None and not pup_is_generated) else None
@@ -599,6 +698,16 @@ def scan_109_tables(
                 or (has_dmd_img and sv_has_b2s_prio)
             )
 
+        bg_media, bg_kind, bg_source = _find_table_bg_media(
+            table_dir, stem, pup_dir, pup_is_generated, ctx.media_index
+        )
+        global_dmd_active = bool(
+            ctx.nixie_defaults is not None and ctx.nixie_defaults.has_dmd_default and ctx.nixie_defaults.ini_matches
+        )
+        global_nodmd_active = bool(
+            ctx.nixie_defaults is not None and ctx.nixie_defaults.has_nodmd_default and ctx.nixie_defaults.ini_matches
+        )
+
         policy = resolve_display_policy(
             pup_screens=ps_real,
             is_native_pupdmd=is_native_pupdmd,
@@ -610,6 +719,10 @@ def scan_109_tables(
             scoreview_disabled=sv_disabled,
             topper_on_scoreview=bool(ctx.topper_on_sv),
             ini_path=ini_path,
+            pup_off_fallback=bool(ctx.pup_off_fallback),
+            has_dmd=has_dmd,
+            has_table_media=bg_media is not None,
+            has_global_dmd_default=global_dmd_active,
         )
         if b2s_path is not None:
             if has_tail_ov:
@@ -642,10 +755,6 @@ def scan_109_tables(
                 pass
         has_pac_only = bool(pac_files)
 
-        bg_media, bg_kind, bg_source = _find_table_bg_media(
-            table_dir, stem, pup_dir, pup_is_generated, ctx.media_index
-        )
-
         # Classify current ScoreView / FullDMD mode using the shared DisplayPolicy
         is_desktop = normalize_cabinet_profile(ctx.cabinet_profile) == "desktop"
         needs_attention = False
@@ -661,6 +770,9 @@ def scan_109_tables(
                 if d and d not in fix_details:
                     fix_details.append(d)
 
+        nix_is_deliberate_pup_fallback = bool(
+            has_nix and (sv_ini.get("priority.nixie") == "35" or nix_bg_source == "plain-dmd")
+        )
         if policy.use_b2s_scoreview:
             if ps_real is not None and ps_real.scoreview_claims_empty and pup_dir is not None:
                 notes.append(
@@ -706,16 +818,23 @@ def scan_109_tables(
                             f"Re-patch pupvideos/{pup_dir.name}/screens.pup, playlists.pup, and triggers.pup to move the FullDMD background onto Screen 1.",
                             f"Ensure [ScoreView] Priority.PUP = 40 in {stem}.ini.",
                         )
-                    elif has_nix and is_migrator_generated_nix(table_dir / f"{stem}.nix"):
+                    elif has_nix and not nix_is_deliberate_pup_fallback and is_migrator_generated_nix(table_dir / f"{stem}.nix"):
                         _flag_fix(
                             "Stale migrator .nix alongside FullDMD PuP background",
                             f"Remove the obsolete migrator-generated {stem}.nix so PuP-Pack ScoreView owns the display cleanly.",
                         )
                 elif has_nix:
-                    scoreview_mode = "nix"
+                    scoreview_mode = "plain-dmd" if (not nix_has_pic and nix_has_dmd) else ("nix-nodmd" if (nix_has_dmd is False) else "nix")
                     notes.append(f"Backglass PuP-Pack ({pup_dir.name}) + Static .nix ScoreView")
                 else:
-                    scoreview_mode = "plain"
+                    if not sv_disabled and has_dmd and global_dmd_active:
+                        scoreview_mode = "global-default-dmd"
+                        nix_bg_source = "global-default-dmd"
+                    elif not sv_disabled and (not has_dmd) and global_nodmd_active:
+                        scoreview_mode = "global-default-nodmd"
+                        nix_bg_source = "global-default-nodmd"
+                    else:
+                        scoreview_mode = "plain"
                     notes.append(f"Backglass-only PuP-Pack ({pup_dir.name})")
             else:
                 scoreview_mode = "pup-real"
@@ -755,7 +874,7 @@ def scan_109_tables(
                         f"Inject {bg_media.name} into pupvideos/{pup_dir.name}/FullDMD_VPX109/ and patch screens.pup/playlists.pup/triggers.pup so Topper/popup clips play over a FullDMD background.",
                         f"Ensure [ScoreView] Priority.PUP = 40 in {stem}.ini.",
                     )
-                elif has_nix and is_migrator_generated_nix(table_dir / f"{stem}.nix"):
+                elif has_nix and not nix_is_deliberate_pup_fallback and is_migrator_generated_nix(table_dir / f"{stem}.nix"):
                     _flag_fix(
                         "Stale migrator .nix alongside PuP-Pack ScoreView",
                         f"Remove the obsolete migrator-generated {stem}.nix superseded by pupvideos/{pup_dir.name}.",
@@ -763,9 +882,36 @@ def scan_109_tables(
         elif pup_dir is not None and pup_is_generated:
             scoreview_mode = "pup-video"
         elif has_nix:
-            scoreview_mode = "nix"
+            scoreview_mode = "plain-dmd" if (not nix_has_pic and nix_has_dmd) else ("nix-nodmd" if (nix_has_dmd is False) else "nix")
         else:
-            scoreview_mode = "plain"
+            if not sv_disabled and has_dmd and global_dmd_active:
+                scoreview_mode = "global-default-dmd"
+                nix_bg_source = "global-default-dmd"
+            elif not sv_disabled and (not has_dmd) and global_nodmd_active:
+                scoreview_mode = "global-default-nodmd"
+                nix_bg_source = "global-default-nodmd"
+            else:
+                scoreview_mode = "plain"
+
+        # Determine PuP-Off fallback state (used when launching with -c Plugin.PUP.Enable=0)
+        pup_off_supported = bool((not is_desktop) and scoreview_mode in {"pup-real", "pup-video"})
+        pup_off_mode = "na" if is_desktop else "same"
+        if pup_off_supported:
+            if sv_ini.get("priority.b2s") == "35" and b2s_path is not None and policy.b2s_fallback_capable:
+                if has_tail_ov:
+                    pup_off_mode = "b2s-overlay"
+                elif is_b2s_self_contained:
+                    pup_off_mode = "b2s-native"
+                else:
+                    pup_off_mode = "b2s-needs-overlay"
+            elif sv_ini.get("priority.nixie") == "35" and has_nix and nix_has_pic:
+                pup_off_mode = "nix"
+            elif has_nix and not nix_has_pic:
+                pup_off_mode = "plain"
+            elif global_dmd_active and has_dmd:
+                pup_off_mode = "global-default"
+            else:
+                pup_off_mode = "plain"
 
         if ps_real is not None:
             if policy.backglass_needs_b2s_priority:
@@ -845,7 +991,7 @@ def scan_109_tables(
                     "canvas": [nix_info[0], nix_info[1]],
                     "rect": [nix_info[2], nix_info[3], nix_info[4], nix_info[5]],
                     "bg_rel": nix_info[6],
-                    "is_pup_fallback": bool(scoreview_mode == "pup-real"),
+                    "is_pup_fallback": bool(scoreview_mode in {"pup-real", "pup-video"}),
                 }
         if b2s_path is not None and not is_b2s_self_contained and is_fullframe_b2s_dmd_image(b2s_dmd_img_size) and b2s_dmd_img_size is not None:
             iw, ih = b2s_dmd_img_size
@@ -874,7 +1020,14 @@ def scan_109_tables(
             rom=rom,
             uses_vpinmame=uses_vpinmame,
             is_native_pupdmd=is_native_pupdmd,
+            has_dmd=has_dmd,
             scoreview_mode=scoreview_mode,
+            nix_has_dmd=nix_has_dmd,
+            nix_bg_source=nix_bg_source,
+            pup_off_mode=pup_off_mode,
+            pup_off_supported=pup_off_supported,
+            b2s_fallback_capable=policy.b2s_fallback_capable,
+            ini_priorities=ini_priorities,
             b2s_overlay_state=b2s_overlay_state,
             b2s_path=b2s_path,
             b2s_dmd_img_size=b2s_dmd_img_size,
@@ -1049,6 +1202,23 @@ def _append_ini_merge(
     plan.transfers.append(ini_tr)
 
 
+_EXTENDED_MANAGE_MODES = {"global-default", "plain-dmd", "blank-nodmd"}
+
+
+def _normalize_manage_mode(raw: str | None) -> str:
+    low = (raw or "").strip().casefold()
+    if low in _EXTENDED_MANAGE_MODES:
+        return low
+    return normalize_fulldmd_mode(low)
+
+
+def _normalize_fallback_override(raw: str | None) -> str:
+    low = (raw or "").strip().casefold()
+    if low in {"auto", "b2s", "nix", "global-default", "none"}:
+        return low
+    return "auto"
+
+
 def plan_109_display_actions(
     tables: Sequence[Table109Status],
     ctx: Manage109Context,
@@ -1056,26 +1226,36 @@ def plan_109_display_actions(
     fulldmd_mode: str = "pup-video",
     stems: Sequence[str] = (),
     mode_overrides: dict[str, str] | None = None,
+    pup_off_fallback: bool | None = None,
+    fallback_overrides: dict[str, str] | None = None,
 ) -> list[TablePlan]:
-    """Build exact per-file ``Transfer`` plans to apply display / FullDMD setup on 10.9 tables.
+    """Build exact per-file ``Transfer`` plans to apply display / FullDMD / PuP-Off setup on 10.9 tables.
 
-    Handles:
-      - Active full-frame 3-screen B2S tables -> embeds ``<Displays><DMD Target="ScoreView">`` + sidecar + ``Priority.B2S = 40``
-      - Real PuP-Pack tables -> ``displays.pup`` + virtual Topper / Screen 5 background patches + ``Priority.PUP = 40``
-      - All other tables -> switches FullDMD cleanly to ``pup-video``, ``nix``, or ``none``
-        (per-table ``mode_overrides`` map ``{stem: mode}`` takes precedence over ``fulldmd_mode``)
+    Delegates directly to the shared ``scoreview.plan_scoreview_setup`` orchestrator used by
+    ``planner.py`` so Migrate and Manage 10.9 stay strictly in sync.
     """
-    default_mode = normalize_fulldmd_mode(fulldmd_mode)
-    ov_map = {k.casefold(): normalize_fulldmd_mode(v) for k, v in (mode_overrides or {}).items() if k}
+    default_mode = _normalize_manage_mode(fulldmd_mode)
+    ov_map = {k.casefold(): _normalize_manage_mode(v) for k, v in (mode_overrides or {}).items() if k}
+    fb_map = {k.casefold(): _normalize_fallback_override(v) for k, v in (fallback_overrides or {}).items() if k}
+    eff_pup_off = ctx.pup_off_fallback if pup_off_fallback is None else bool(pup_off_fallback)
     stem_filter = {s.casefold() for s in stems if s}
-    if not stem_filter and ov_map:
-        stem_filter = set(ov_map.keys())
+    if not stem_filter and (ov_map or fb_map):
+        stem_filter = set(ov_map.keys()) | set(fb_map.keys())
+    global_dmd_active = bool(
+        (ctx.nixie_defaults is not None and ctx.nixie_defaults.has_dmd_default and ctx.nixie_defaults.ini_matches)
+        or ctx.default_dmd_bg is not None
+    )
+    global_nodmd_active = bool(
+        (ctx.nixie_defaults is not None and ctx.nixie_defaults.has_nodmd_default and ctx.nixie_defaults.ini_matches)
+        or ctx.default_nodmd_bg is not None
+    )
     plans: list[TablePlan] = []
 
     for tbl in tables:
         if stem_filter and tbl.stem.casefold() not in stem_filter:
             continue
         mode = ov_map.get(tbl.stem.casefold(), default_mode)
+        fb_override = fb_map.get(tbl.stem.casefold(), "auto")
         plan = TablePlan(stem=tbl.stem, vpx=tbl.vpx, dest_dir=tbl.table_dir, rom=tbl.rom or None)
         tdir = tbl.table_dir
         if tbl.uses_vpinmame and tbl.rom:
@@ -1147,215 +1327,142 @@ def plan_109_display_actions(
             scoreview_disabled=sv_disabled,
             topper_on_scoreview=bool(ctx.topper_on_sv),
             ini_path=ini_path,
+            pup_off_fallback=eff_pup_off,
+            has_dmd=tbl.has_dmd,
+            has_table_media=tbl.bg_media is not None,
+            has_global_dmd_default=global_dmd_active,
         )
-
-        # Backglass priority repair (applies even when 3-screen B2S owns ScoreView, e.g. Megadeth Option 4)
-        if policy.backglass_needs_b2s_priority:
-            _append_ini_merge(
-                plan,
-                tdir,
-                tbl.stem,
-                "Backglass",
-                B2S_BACKGLASS_INI_SETTINGS,
-                "Prioritize .directb2s over empty/popup-only PuP-Pack Backglass",
-            )
-        elif policy.backglass_clear_stale_b2s:
-            _append_ini_merge(
-                plan,
-                tdir,
-                tbl.stem,
-                "Backglass",
-                PUP_BACKGLASS_INI_CLEANUP,
-                "Restore Backglass PuP-Pack priority (clear stale Priority.B2S)",
-            )
-
-        # Case 1: Real PuP-Pack (not migrator-generated) — uses shared scoreview.py rules
-        deferred_unpatch_trs: list[Transfer] = []
-        if tbl.pup_dir is not None and ps_real is not None and not policy.use_b2s_scoreview:
-            preserve_vid_real = (
-                tbl.bg_media
-                if (
-                    tbl.bg_media is not None
-                    and tbl.bg_media_kind == "video"
-                    and tbl.bg_media_source == "fulldmd-pup"
-                    and mode in {"nix", "none"}
-                )
-                else None
-            )
-            if preserve_vid_real is not None:
-                plan.transfers.extend(
-                    build_fulldmd_cleanup_transfers(
-                        tdir,
-                        tbl.stem,
-                        remove_pup=False,
-                        remove_nix=False,
-                        preserve_video_src=preserve_vid_real,
-                    )
-                )
-            pup_trs, _dn, _pn, did_sv = build_real_pup_scoreview_transfers(
-                tbl.pup_dir,
-                tbl.pup_dir,
-                ps_real,
-                is_native_pupdmd=tbl.is_native_pupdmd,
-                cutout=cutout,
-                topper_custompos=ctx.topper_on_sv,
-                bg_video=tbl.bg_media if tbl.bg_media_kind == "video" else None,
-                bg_static_img=tbl.bg_media if tbl.bg_media_kind == "image" else None,
-                existing_nix_png=tdir / "medias" / f"(Nixie) {tbl.stem}.png",
-                ffmpeg_path=ctx.ffmpeg,
-                bg_mode=mode,
-                force_update=True,
-                skip_unchanged=True,
-            )
-            if did_sv:
-                plan.transfers.extend(pup_trs)
-                _append_ini_merge(
-                    plan, tdir, tbl.stem, "ScoreView", PUP_SCOREVIEW_INI_SETTINGS, "VPX 10.9 PuP ScoreView priority"
-                )
-                plan.transfers.extend(
-                    build_fulldmd_cleanup_transfers(
-                        tdir,
-                        tbl.stem,
-                        remove_pup=False,
-                        remove_nix=True,
-                        only_migrator_nix=True,
-                        reason_suffix=" (superseded by PuP-Pack ScoreView)",
-                    )
-                )
-                if plan.transfers:
-                    plans.append(plan)
-                continue
-            # Pure backglass-only PuP-Pack in 'nix' or 'none' mode (or no video): defer unpatch/REMOVE
-            # until after Case 4 runs EXTRACT/COPY so source media inside FullDMD_VPX109 is still on disk.
-            deferred_unpatch_trs = pup_trs
-
-        # Case 2: Active full-frame 3-screen .directb2s (eligible or needs_reapply) — uses shared scoreview.py rules
-        if policy.use_b2s_scoreview and tbl.b2s_path is not None and tbl.b2s_overlay_state in {"eligible", "needs_reapply"} and tbl.b2s_dmd_img_size:
-            sidecar_dest = tdir / f"{tbl.stem}{B2S_OVERLAY_SIDECAR_SUFFIX}"
-            ov_trs, _scaled, _dots = build_b2s_overlay_transfers(
-                tbl.b2s_path,
-                sidecar_dest,
-                (cw, ch),
-                cutout,
-                tbl.b2s_dmd_img_size,
-                force_update=True,
-                skip_unchanged=True,
-            )
-            plan.transfers.extend(ov_trs)
-            _append_ini_merge(plan, tdir, tbl.stem, "ScoreView", B2S_SCOREVIEW_INI_SETTINGS, "3-screen B2S ScoreView priority")
-            plan.transfers.extend(
-                build_fulldmd_cleanup_transfers(
-                    tdir,
-                    tbl.stem,
-                    remove_pup=True,
-                    remove_nix=True,
-                    reason_suffix=" (superseded by 3-screen B2S overlay)",
-                )
-            )
-            if plan.transfers:
-                plans.append(plan)
-            continue
-
-        # Case 3: Native / already-active 3-screen B2S -> ensure Priority.B2S = 40 if missing (unless ScoreView disabled)
-        if policy.use_b2s_scoreview and tbl.b2s_overlay_state in {"active", "native"}:
-            if not sv_disabled and ini_needs_b2s_scoreview_fix(ini_path):
-                _append_ini_merge(plan, tdir, tbl.stem, "ScoreView", B2S_SCOREVIEW_INI_SETTINGS, "3-screen B2S ScoreView priority")
-            if plan.transfers:
-                plans.append(plan)
-            continue
-
-        # Case 4: Standard table -> apply requested FullDMD mode (pup-video | nix | none) via shared scoreview.py
-        effective_mode = mode
-        if effective_mode == "pup-video":
-            if not tbl.rom or tbl.bg_media is None or tbl.bg_media_kind != "video":
-                effective_mode = "nix" if tbl.bg_media is not None else "none"
 
         preserve_vid = (
             tbl.bg_media
             if (tbl.bg_media is not None and tbl.bg_media_kind == "video" and tbl.bg_media_source == "fulldmd-pup")
             else None
         )
-
-        if effective_mode == "pup-video" and tbl.bg_media is not None and tbl.rom and not (tbl.pup_dir is not None and not tbl.pup_is_generated):
-            pup_target = tdir / "pupvideos" / tbl.rom
-            plan.transfers.extend(
-                build_fulldmd_pup_transfers(
-                    pup_target,
-                    tbl.bg_media,
-                    cutout,
-                    force_update=True,
-                    skip_unchanged=True,
-                )
+        sv_res = plan_scoreview_setup(
+            dest_dir=tdir,
+            stem=tbl.stem,
+            rom=tbl.rom or None,
+            effective_mode=mode,
+            policy=policy,
+            pup_off_fallback=eff_pup_off,
+            fallback_override=fb_override,
+            pup_screens=ps_real,
+            source_pup_dir=tbl.pup_dir if ps_real is not None else None,
+            dest_pup_dir=tbl.pup_dir if ps_real is not None else None,
+            is_native_pupdmd=tbl.is_native_pupdmd,
+            has_dmd=tbl.has_dmd,
+            dmd_disabled=sv_disabled if mode not in {"global-default", "nix", "pup-video"} else False,
+            has_global_dmd_default=global_dmd_active,
+            has_global_nodmd_default=global_nodmd_active,
+            dest_b2s=tbl.b2s_path,
+            b2s_img_size=tbl.b2s_dmd_img_size,
+            canvas=(cw, ch),
+            cutout=cutout,
+            topper_custompos=ctx.topper_on_sv,
+            table_static_img=tbl.bg_media if tbl.bg_media_kind == "image" else None,
+            table_video_bg=tbl.bg_media if tbl.bg_media_kind == "video" else None,
+            existing_nix_png=tdir / "medias" / f"(Nixie) {tbl.stem}.png",
+            preserve_video_src=preserve_vid if mode in {"nix", "none", "global-default", "plain-dmd", "blank-nodmd"} else None,
+            ffmpeg_path=ctx.ffmpeg,
+            force_update=True,
+            skip_unchanged=True,
+        )
+        if sv_res.backglass_ini:
+            _append_ini_merge(
+                plan, tdir, tbl.stem, "Backglass", sv_res.backglass_ini, sv_res.backglass_ini_note or "Update [Backglass] priority"
             )
-            _append_ini_merge(plan, tdir, tbl.stem, "ScoreView", PUP_SCOREVIEW_INI_SETTINGS, "VPX 10.9 FullDMD PuP ScoreView priority")
-            plan.transfers.extend(
-                build_fulldmd_cleanup_transfers(
-                    tdir,
-                    tbl.stem,
-                    remove_pup=False,
-                    remove_nix=True,
-                    only_migrator_nix=True,
-                    reason_suffix=" (switched to Animated Video)",
-                )
+        plan.transfers.extend(sv_res.transfers)
+        plan.warnings.extend(sv_res.warnings)
+        if sv_res.scoreview_ini:
+            _append_ini_merge(
+                plan, tdir, tbl.stem, "ScoreView", sv_res.scoreview_ini, sv_res.scoreview_ini_note or "Update [ScoreView] priority"
             )
-
-        elif effective_mode == "nix" and tbl.bg_media is not None:
-            nix_trs, nix_warns, nix_ok = build_nix_layout_transfers(
-                tdir,
-                tbl.stem,
-                (cw, ch),
-                cutout,
-                static_img=tbl.bg_media if tbl.bg_media_kind == "image" else None,
-                video_bg=tbl.bg_media if tbl.bg_media_kind == "video" else None,
-                ffmpeg_path=ctx.ffmpeg,
-                force_update=True,
-                skip_unchanged=True,
-            )
-            plan.warnings.extend(nix_warns)
-            if nix_ok:
-                if preserve_vid is not None:
-                    plan.transfers.extend(
-                        build_fulldmd_cleanup_transfers(
-                            tdir,
-                            tbl.stem,
-                            remove_pup=False,
-                            remove_nix=False,
-                            preserve_video_src=preserve_vid,
-                        )
-                    )
-                plan.transfers.extend(nix_trs)
-                plan.transfers.extend(
-                    build_fulldmd_cleanup_transfers(
-                        tdir,
-                        tbl.stem,
-                        remove_pup=True,
-                        remove_nix=False,
-                        reason_suffix=" (switched to Static PNG)",
-                    )
-                )
-                _append_ini_merge(plan, tdir, tbl.stem, "ScoreView", NIXIE_SCOREVIEW_INI_SETTINGS, "Prioritize Nixie static FullDMD layout on ScoreView")
-
-        else:
-            plan.transfers.extend(
-                build_fulldmd_cleanup_transfers(
-                    tdir,
-                    tbl.stem,
-                    remove_pup=True,
-                    remove_nix=True,
-                    only_migrator_nix=True,
-                    preserve_video_src=preserve_vid,
-                    reason_suffix=" (FullDMD set to Off)",
-                )
-            )
-            _append_ini_merge(plan, tdir, tbl.stem, "ScoreView", PLAIN_SCOREVIEW_INI_CLEANUP, "Clear Priority.PUP / Priority.Nixie (FullDMD set to Off)")
-
-        if deferred_unpatch_trs:
-            plan.transfers.extend(deferred_unpatch_trs)
 
         if plan.transfers or plan.warnings:
             plans.append(plan)
 
     return plans
+
+
+def manage_109_save_global_defaults_action(
+    dest_tables: Path,
+    ctx: Manage109Context,
+    *,
+    default_dmd_bg: Path | None = None,
+    default_nodmd_bg: Path | None = None,
+    dmd_rect: tuple[int, int, int, int] | None = None,
+    layout_folder: Path | None = None,
+    keep_existing_dmd_image: bool = False,
+    keep_existing_nodmd_image: bool = False,
+    update_vpx109_ini: bool = True,
+    dry_run: bool = False,
+) -> dict[str, Any]:
+    """Create or update centralized ``[Plugin.Nixie] LayoutFolder`` defaults & ``VPinballX.ini``."""
+
+    target_folder = layout_folder or ctx.nixie_layout_folder or resolve_nixie_layout_folder(
+        dest_tables, vpx109_ini_path=ctx.vpx109_ini_path
+    )
+    cw, ch, dx, dy, dw, dh = ctx.default_cutout
+    if dmd_rect is not None:
+        dx, dy, dw, dh = dmd_rect
+    elif ctx.default_dmd_rect is not None:
+        dx, dy, dw, dh = ctx.default_dmd_rect
+    elif ctx.nixie_defaults is not None and ctx.nixie_defaults.dmd_rect is not None:
+        dx, dy, dw, dh = ctx.nixie_defaults.dmd_rect
+
+    builtin_dir = find_vpx109_builtin_nixie_layouts(dest_tables)
+    sync_res = sync_nixie_layout_folder(
+        target_folder,
+        default_dmd_bg=default_dmd_bg,
+        default_nodmd_bg=default_nodmd_bg,
+        canvas_w=cw,
+        canvas_h=ch,
+        cut_x=dx,
+        cut_y=dy,
+        cut_w=dw,
+        cut_h=dh,
+        builtin_layouts_dir=builtin_dir,
+        ffmpeg_path=ctx.ffmpeg,
+        dry_run=dry_run,
+        keep_existing_dmd_image=keep_existing_dmd_image,
+        keep_existing_nodmd_image=keep_existing_nodmd_image,
+    )
+
+    ini_updated = False
+    ini_backup = ""
+    ini_path = ctx.vpx109_ini_path
+    want_ini_link = sync_res.dmd_active or sync_res.nodmd_active
+    if update_vpx109_ini and want_ini_link and ini_path is not None and ini_path.is_file():
+        chk = inspect_vpx109_ini(
+            ini_path,
+            dest_tables=dest_tables,
+            cabinet_profile=ctx.cabinet_profile,
+            nixie_layout_folder=target_folder,
+        )
+        nlf_fixes = [fx for fx in chk.fixes if fx.id == "nixie_layout_folder" and fx.needs_fix]
+        if nlf_fixes and not dry_run:
+            bak, _cnt = apply_vpx109_ini_fixes(ini_path, nlf_fixes)
+            ini_updated = True
+            ini_backup = bak.name
+
+    status = inspect_nixie_layout_folder(
+        target_folder,
+        vpx109_ini_path=ini_path,
+        builtin_source_dir=builtin_dir,
+    )
+    return {
+        "ok": True,
+        "dry_run": dry_run,
+        "layout_folder": str(target_folder),
+        "written": [str(p) for p in sync_res.written_files],
+        "removed": [str(p) for p in sync_res.removed_files],
+        "copied_builtins": list(sync_res.copied_builtins),
+        "warnings": list(sync_res.warnings),
+        "ini_updated": ini_updated,
+        "ini_backup": ini_backup,
+        "ini_path": str(ini_path) if ini_path is not None else "",
+        "nixie_defaults": status.to_dict(),
+    }
 
 
 def execute_109_plans(

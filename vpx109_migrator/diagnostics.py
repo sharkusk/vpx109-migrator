@@ -585,6 +585,7 @@ def inspect_vpx109_ini(
     display_ids_by_origin: dict[tuple[int, int], str] | None = None,
     off_cabinet: bool = False,
     cabinet_profile: str = "3-screen",
+    nixie_layout_folder: Path | None = None,
 ) -> Vpx109IniCheckResult:
     """Inspect VPX 10.9's global ``VPinballX.ini`` for common cabinet or desktop misconfigurations."""
 
@@ -785,6 +786,24 @@ def inspect_vpx109_ini(
                 {"DOFPath": dof_check.display_root},
                 "Points VPX 10.9's built-in DOF plugin at your global DirectOutput folder.",
                 needs_fix_override=not cur_dof_ok,
+            )
+        )
+
+    # Tier 1: [Plugin.Nixie] LayoutFolder (when centralized default ScoreView backgrounds are configured)
+    if nixie_layout_folder is not None and str(nixie_layout_folder).strip():
+        nlf_str = str(nixie_layout_folder)
+        cur_nlf = _get("Plugin.Nixie", "LayoutFolder")
+        cur_nlf_ok = bool(cur_nlf) and _norm_win_path_key(cur_nlf) == _norm_win_path_key(nlf_str)
+        fixes.append(
+            _make_fix(
+                "nixie_layout_folder",
+                f"Centralized Nixie Default Backgrounds ([Plugin.Nixie] LayoutFolder = {nlf_str})",
+                1,
+                "Plugin.Nixie",
+                {"LayoutFolder": nlf_str},
+                "Points VPX 10.9's Nixie plugin at your centralized Default ScoreView backgrounds "
+                "folder (automatically selects With-DMD vs Without-DMD per table with zero per-table copies).",
+                needs_fix_override=not cur_nlf_ok,
             )
         )
 

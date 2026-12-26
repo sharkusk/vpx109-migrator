@@ -1,6 +1,6 @@
 # VPX 10.9 Developer Guide & Technical Discoveries
 
-*Last updated for `v1.1.0` · **Tested against:** Visual Pinball X 10.9.0 Release Candidate 2 (RC2, Windows x64 BGFX).*
+*Last updated for `v1.2.0-dev` · **Tested against:** Visual Pinball X 10.9.0 Release Candidate 2 (RC2, Windows x64 BGFX, commit `24fe1d6c7`).*
 
 This guide documents empirical behaviors, file formats, coordinate systems, and workarounds discovered while migrating and managing full multi-screen PinUP Popper cabinets on **Visual Pinball X 10.9.0 RC2**. It focuses strictly on **how VPX 10.9 and its plugins work** and the **methods used to solve real-world display, B2S, PuP-Pack, Nixie, ROM, and DOF problems** so other tools can adopt or integrate these techniques directly.
 
@@ -65,7 +65,7 @@ This single rule explains almost every display quirk on VPX 10.9:
 
 | Window | Global Priorities | Why It Works |
 | --- | --- | --- |
-| **ScoreView** | `Nixie = 30`, `B2S = 20`, `PUP = 10`, `Frontend = 0` | Standard DMD tables & static `.nix` tables work out of the box via Nixie. 3-screen B2S tables override locally with `Priority.B2S = 40`. PuP ScoreView & animated FullDMD tables override locally with `Priority.PUP = 40`. |
+| **ScoreView** | `Nixie = 30`, `B2S = 20`, `PUP = 10`, `Frontend = 0` | Standard DMD tables & centralized `LayoutFolder` defaults work out of the box via Nixie. 3-screen B2S tables override locally with `Priority.B2S = 40`. PuP ScoreView & animated FullDMD tables override locally with `Priority.PUP = 40`, and optionally set a **PuP-Off fallback** at **`35`** (`Priority.B2S = 35` or `Priority.Nixie = 35`) for `-c Plugin.PUP.Enable=0` launches. |
 | **Backglass** | `PUP = 30`, `B2S = 20`, `Nixie = 10`, `Frontend = 0` | Live PuP-Pack backglasses win over `.directb2s` (so parked 10.8 backglasses like `.BG` can safely be restored as `.directb2s` for fallback), and `Frontend = 0` stops static frontend media from covering live backglasses. |
 | **Topper** | `PUP = 20`, `Nixie = 10`, `Frontend = 0` | Live PuP toppers take precedence over Nixie and static media. |
 
@@ -96,7 +96,11 @@ Enable = 1
 ### Key Global Settings Notes
 - **Windowed Floating ScoreView (`ScoreViewOutput = 1`, `ScoreViewFullScreen = 0`):** Required so per-table `ScoreViewWndX/Y/Width/Height` overrides and full-screen FullDMD windows size properly without exclusive fullscreen focus issues.
 - **`[Plugin.AlphaDMD] Enable = 1`:** Built-in VPX 10.9 plugin that converts pre-1991 alphanumeric segment displays (e.g., *Laser War* / *Iron Maiden Virtual Time* `lwar_a83`) into virtual `128×32` DMDs — matching Freezy `DmdDevice.dll` in 10.8 with no measurable overhead on native DMD tables.
-- **Per-table stale key cleanup:** Whenever a table claims `ScoreView` via `Priority.PUP = 40`, `Priority.B2S = 40`, or `Priority.Nixie = 40` in `<TableName>.ini`, **delete** the competing `Priority.*` keys and any legacy windowed geometry keys (`ScoreViewDisplay`, `ScoreViewWndX`, `ScoreViewWndY`, `ScoreViewWidth`, `ScoreViewHeight`, `ScoreViewFullScreen`, `ScoreViewOutput`) from `[ScoreView]`. Otherwise the full-screen PuP, B2S, or `.nix` ScoreView gets squished into an old 4:1 DMD box or hidden behind a stale priority override.
+- **Per-table stale key cleanup:** Whenever a table claims `ScoreView` via `Priority.PUP = 40`, `Priority.B2S = 40`, or `Priority.Nixie = 40` in `<TableName>.ini`, **delete** the competing `Priority.*` keys (except an intentional **`35`** PuP-Off fallback key alongside `Priority.PUP = 40`) and any legacy windowed geometry keys (`ScoreViewDisplay`, `ScoreViewWndX`, `ScoreViewWndY`, `ScoreViewWidth`, `ScoreViewHeight`, `ScoreViewFullScreen`, `ScoreViewOutput`) from `[ScoreView]`. Otherwise the full-screen PuP, B2S, or `.nix` ScoreView gets squished into an old 4:1 DMD box or hidden behind a stale priority override.
+- **Dual-State ScoreView (`PuP ON` + `PuP OFF` via `-c Plugin.PUP.Enable=0`):** Tables with a PuP-Pack or synthetic Animated FullDMD can support launching cleanly without PuP (e.g., Popper `[ALTMODE] = backglass`) using a `40 → 35 → 30` priority cascade in `<TableName>.ini`:
+  - **PuP + 3-Screen `.directb2s`:** `[ScoreView] Priority.PUP = 40`, `Priority.B2S = 35` (with `<DMD Target="ScoreView">` embedded in `.directb2s`). When PuP is enabled, `PUP (40)` wins; when disabled, `B2S (35) > global Nixie (30)` wins.
+  - **PuP / Animated FullDMD + Table Static PNG:** `[ScoreView] Priority.PUP = 40`, `Priority.Nixie = 35` alongside `<TableName>.nix`. When PuP is disabled, Nixie wins and loads `<TableName>.nix`.
+  - **PuP with no 3-screen B2S and no table `.nix`:** `[ScoreView] Priority.PUP = 40` only — when PuP is disabled, global `Priority.Nixie = 30` falls directly through to a centralized `[Plugin.Nixie] LayoutFolder` (see Section 5.3) with zero per-table files needed.
 
 ---
 
@@ -221,6 +225,34 @@ When animated `.mp4` decoding isn't wanted (or on non-ROM tables / static PNG ba
    - `Picture` loads an image path relative to the table folder (e.g., `medias/(Nixie) <Table>.png`).
 5. **Controller source URIs:** `DMD` and `Screen` default to `ctrl://default/display` (`?dmd_only=1` / `?dmd_only=0` filters exist). Explicit plugin URIs such as `ctrl://VPMU/display?id=0` are required for some VPMU tables, and VPMU resource IDs are table-specific (not aspect-ratio codes).
 6. **Popper media selection:** Check Popper's `Emulators.KeepDisplays` and per-game `Games.GKeepDisplays` (`5` maps to `POPMedia\...\Menu\`). Skip browsing-only `DMD` attract videos and tables with `GKeepDisplays = NONE`. Extract a single `.png` frame from `.mp4` via `ffmpeg` (`-ss 1 -vframes 1`) for `medias/(Nixie) <Table>.png`.
+
+### Centralized Default Layouts via `[Plugin.Nixie] LayoutFolder` (VPX 10.9.0 RC2)
+Verified directly in **Visual Pinball X 10.9.0 RC2** (`24fe1d6c7`, `plugins/nixie/NixiePlugin.cpp` & `plugins/nixie/Nixie.cpp`): VPX 10.9 natively supports a **single global Nixie folder** so cabinets do not need to duplicate default `.nix` and PNG artwork into dozens of table folders:
+
+```ini
+# Global %APPDATA%\VPinballX\10.9\VPinballX.ini
+[Plugin.Nixie]
+LayoutFolder = C:\VisualPinball109\NixieLayouts
+```
+
+1. **Exact 4-step `EnsureLayouts()` lookup order** (evaluated independently per window — `ScoreView`, `Backglass`, `Topper` — stopping at the first source that provides any layout targeting that window):
+   1. `<TableDir>\<TableName>.nix` *(per-table override)*
+   2. `<TableDir>\<ParentFolderName>.nix`
+   3. **`[Plugin.Nixie] LayoutFolder`** *(loads all `.nix` files in the folder; relative `Image:` paths resolve inside `LayoutFolder` via `m_bestLayout->path.parent_path()`)*
+   4. Built-in `<VPX 10.9>\plugins\nixie\layouts\`
+2. **Automatic With-DMD vs. Without-DMD selection (`Nixie::Select()`):**
+   - Every loaded `- ScoreView` layout is scored against the table's active display sources:
+     - Any layout with an unmatched `DMD` / `Screen` / `SegDisplay` (`unmatchedVisuals > 0`) is **discarded**.
+     - Each matched `DMD` adds **`+10`** (`matchedVisuals += 10`); each matched `Screen` or `SegDisplay` adds **`+1`**.
+     - **`Picture` adds `0` unmatched and `0` matched** — making a Picture-only `- ScoreView` block valid even when a table exposes zero displays!
+   - Placing both `default-dmd.nix` (`- Picture: default_dmd.png` + `- DMD:` for `128×32`, `128×16`, `192×64`) and Picture-only `default-nodmd.nix` (`- Picture: default_nodmd.png`, no `- DMD:`) in `LayoutFolder` automatically renders the bezel + live DMD on DMD tables (`+10` beats `0`) and full-screen artwork on EM / non-DMD tables (`default-dmd.nix` is discarded, leaving `default-nodmd.nix` with `0` unmatched).
+3. **Critical built-in layout sync caveat (`case 2` stops before `case 3`):**
+   - Because `EnsureLayouts()` stops as soon as `LayoutFolder` supplies any `- ScoreView` layout, VPX 10.9 will **not** load built-in `<VPX 10.9>\plugins\nixie\layouts\` for `ScoreView`.
+   - **Solution:** Copy VPX's built-in non-DMD layouts (`lay16x9-lcd.nix`, `lay192x256-crt.nix`, `lay256x248-crt.nix`, `lay640x480-crt.nix`, `lay4x1-alpha*.nix`, and `Glass-*.webp`) into `LayoutFolder` alongside `default-dmd.nix` / `default-nodmd.nix` — omitting `lay4x1-dmd*.nix` whenever `default-dmd.nix` is active (and restoring `lay4x1-dmd*.nix` if `default-dmd.nix` is removed while `default-nodmd.nix` remains).
+4. **Per-table opt-out from a global default:**
+   - **Plain DMD opt-out** (e.g., `GKeepDisplays = NONE` on a DMD table): place a minimal `<TableName>.nix` containing `- DMD:` blocks with **no `- Picture:`** element; step 1 overrides step 3 for just that table.
+   - **Blank ScoreView opt-out** (EM / non-DMD table skipping `default-nodmd.nix`): set `[ScoreView] ScoreViewOutput = 0` in `<TableName>.ini`.
+5. **Static images only:** Nixie's `Picture` visual loads textures (`png`/`jpg`/`webp`), not `.mp4` videos. To use a video as a centralized default, extract a still `.png` frame via `ffmpeg`.
 
 ---
 

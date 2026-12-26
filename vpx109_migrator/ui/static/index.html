@@ -115,7 +115,7 @@
         <strong>1-Screen Desktop profile active:</strong> 3-screen FullDMD backgrounds, 3-screen B2S overlays, PuP ScoreView patching, and multi-monitor <code>DmdDevice.ini</code> translations are skipped. All tables, ROMs, AltColor/<code>.pac</code>, NVRAM, FlexDMD, Music, POV, and <code>VPReg.stg</code> high scores still migrate normally.
       </div>
       <div id="fulldmd-3screen-controls">
-      <div class="muted" style="font-size:12px; margin-bottom:6px;">FullDMD background mode (from Popper <code>KeepDisplays</code> media):</div>
+      <div class="muted" style="font-size:12px; margin-bottom:6px;"><strong>A. Primary ScoreView Mode (<code>PuP ON</code>)</strong> &mdash; from Popper <code>KeepDisplays</code> media:</div>
       <div class="mode-grid" id="fulldmd-mode-grid" style="margin-bottom:10px;">
         <label class="mode-card active" data-fulldmd="pup-video">
           <input type="radio" name="fulldmd_mode" value="pup-video" checked>
@@ -135,9 +135,61 @@
           <input type="radio" name="fulldmd_mode" value="none">
           <div>
             <div class="mode-title">Off (Plain DMD)</div>
-            <div class="mode-desc">No generated FullDMD background (lowest GPU/disk usage; Popper can still play behind a 4:1 cutout).</div>
+            <div class="mode-desc">No per-table FullDMD background (tables can still inherit centralized Default backgrounds below).</div>
           </div>
         </label>
+      </div>
+
+      <div class="sv-subbox" style="margin-bottom:10px;">
+        <label class="opt-card" id="lbl-pup_off_fallback" style="border:none; background:transparent; padding:0;">
+          <input id="opt-pup_off_fallback" type="checkbox" checked>
+          <div>
+            <div class="opt-title"><strong>B. PuP-Off ScoreView Fallback</strong> (<code>-c Plugin.PUP.Enable=0</code>) <button type="button" class="info-btn" data-info="pup_off_fallback" title="How PuP-Off fallback priorities work in VPX 10.9" aria-label="How PuP-Off fallback priorities work in VPX 10.9">i</button></div>
+            <div class="opt-desc">Also prepares a clean fallback on PuP-Pack and Animated FullDMD tables so launching without PuP (e.g. Popper <code>[ALTMODE]</code>) still shows your DMD over artwork.</div>
+          </div>
+        </label>
+        <div class="cascade-strip" id="mig-pup-off-cascade">
+          <span class="cascade-step is-primary">40 PuP Primary</span>
+          <span class="cascade-arrow">&rarr;</span>
+          <span class="cascade-step">35 3-Screen B2S Overlay (if present)</span>
+          <span class="cascade-arrow">&rarr;</span>
+          <span class="cascade-step">35 Static .nix (Table Media)</span>
+          <span class="cascade-arrow">&rarr;</span>
+          <span class="cascade-step">30 Global Default (LayoutFolder)</span>
+        </div>
+      </div>
+
+      <div class="sv-subbox" style="margin-bottom:10px;">
+        <div class="row" style="justify-content:space-between; margin-bottom:6px; flex-wrap:wrap; gap:6px;">
+          <div class="opt-title"><strong>C. Centralized Default ScoreView Backgrounds</strong> (<code>[Plugin.Nixie] LayoutFolder</code>) <button type="button" class="info-btn" data-info="default_backgrounds" title="How centralized Nixie LayoutFolder defaults work in VPX 10.9" aria-label="How centralized Nixie LayoutFolder defaults work in VPX 10.9">i</button></div>
+          <span class="muted" style="font-size:11.5px;">Zero per-table copies &mdash; VPX 10.9 auto-selects With-DMD vs. Without-DMD</span>
+        </div>
+        <div class="default-bg-grid">
+          <div class="default-bg-card">
+            <div class="default-bg-thumb" id="prev-mig-dmd"><span class="muted">No image</span></div>
+            <div style="flex:1; min-width:0;">
+              <div class="opt-title" style="font-size:12.5px;">Default With-DMD <span class="badge b-split" style="margin-left:4px;">default-dmd.nix</span></div>
+              <div class="opt-desc" style="margin-bottom:6px;">Bezel + live DMD cutout for DMD tables without B2S, PuP, or table-specific media.</div>
+              <div class="input-row">
+                <input id="opt-default_dmd_bg" type="text" placeholder="Optional PNG / JPG / WebP (or .mp4 frame)">
+                <button type="button" class="btn-sm browse-btn" data-browse-input="opt-default_dmd_bg" data-kind="file">Browse&hellip;</button>
+                <button type="button" class="btn-sm" data-clear-input="opt-default_dmd_bg" title="Clear default With-DMD background">&times;</button>
+              </div>
+            </div>
+          </div>
+          <div class="default-bg-card">
+            <div class="default-bg-thumb" id="prev-mig-nodmd"><span class="muted">No image</span></div>
+            <div style="flex:1; min-width:0;">
+              <div class="opt-title" style="font-size:12.5px;">Default Without-DMD <span class="badge b-empty" style="margin-left:4px;">default-nodmd.nix</span></div>
+              <div class="opt-desc" style="margin-bottom:6px;">Full-screen art (no DMD cutout) for EM &amp; non-DMD tables without 3rd-screen artwork.</div>
+              <div class="input-row">
+                <input id="opt-default_nodmd_bg" type="text" placeholder="Optional PNG / JPG / WebP (or .mp4 frame)">
+                <button type="button" class="btn-sm browse-btn" data-browse-input="opt-default_nodmd_bg" data-kind="file">Browse&hellip;</button>
+                <button type="button" class="btn-sm" data-clear-input="opt-default_nodmd_bg" title="Clear default Without-DMD background">&times;</button>
+              </div>
+            </div>
+          </div>
+        </div>
       </div>
 
       <div class="toggle-grid" style="grid-template-columns:repeat(auto-fit,minmax(280px,1fr)); margin-bottom:8px;">
@@ -399,37 +451,95 @@
         <button id="btn-m109-scan" type="button" class="btn-primary">Scan 10.9 Tables</button>
       </div>
     </div>
-    <div class="muted" style="font-size:12px; margin-bottom:10px;">
-      Inspect and update already-migrated or brand-new tables directly in your VPX 10.9 <code>Tables</code> folder &mdash; switch FullDMD modes (Animated Video / Static PNG / Off), process new 3-screen B2S overlays or PuP-Packs, re-apply overlays after updating a <code>.directb2s</code>, and sync Popper media / <code>.info</code>.
+
+    <div id="m109-setup-body">
+      <div class="muted" style="font-size:12px; margin-bottom:10px;">
+        Inspect and update already-migrated or newly added VPX 10.9 tables directly &mdash; configure dual-state <strong>PuP ON / PuP OFF</strong> ScoreView priorities, centralized <strong>Global Default</strong> backgrounds, visual DMD positioning, 3-screen B2S overlays, media/<code>.info</code> sync, and <code>.pac</code> conversion.
+      </div>
+      <div class="grid-2" style="gap:10px; margin-bottom:12px;">
+        <div class="field">
+          <label><span>VPX 10.9 Tables Folder</span><span class="status-dot">required</span></label>
+          <div class="input-row">
+            <input id="m109-dest_tables" type="text" placeholder="C:\VisualPinball109\Tables">
+            <button type="button" class="btn-sm browse-btn" data-browse-input="m109-dest_tables" data-kind="dir">Browse&hellip;</button>
+          </div>
+        </div>
+        <div class="field">
+          <label><span>Popper Media Folder (<code>POPMedia</code>)</span><span class="status-dot">optional</span></label>
+          <div class="input-row">
+            <input id="m109-popper_media" type="text" placeholder="C:\PinUPSystem\POPMedia\Visual Pinball X">
+            <button type="button" class="btn-sm browse-btn" data-browse-input="m109-popper_media" data-kind="dir">Browse&hellip;</button>
+          </div>
+        </div>
+        <div class="field">
+          <label><span>Popper Database (<code>PUPDatabase.db</code>)</span><span class="status-dot">optional</span></label>
+          <div class="input-row">
+            <input id="m109-popper_db" type="text" placeholder="C:\PinUPSystem\PUPDatabase.db">
+            <button type="button" class="btn-sm browse-btn" data-browse-input="m109-popper_db" data-kind="file">Browse&hellip;</button>
+          </div>
+        </div>
+        <div class="field">
+          <label><span>DMD Monitor Origin (<code>X,Y</code>)</span><span class="status-dot">auto on Windows</span></label>
+          <input id="m109-dmd_origin" type="text" placeholder="Auto (e.g. 6400,0)">
+        </div>
+      </div>
+
+      <div class="sv-subbox" id="m109-defaults-box" style="margin-bottom:10px;">
+        <div class="row" style="justify-content:space-between; flex-wrap:wrap; gap:8px; margin-bottom:8px;">
+          <div class="row" style="gap:8px; flex-wrap:wrap;">
+            <strong style="font-size:13px;">Global Default ScoreView Backgrounds</strong>
+            <span class="badge b-empty" id="m109-nlf-status">Not configured</span>
+            <button type="button" class="info-btn" data-info="default_backgrounds" title="Details about centralized Nixie LayoutFolder defaults" aria-label="Details about centralized Nixie LayoutFolder defaults">i</button>
+          </div>
+          <div class="row" style="gap:6px; flex-wrap:wrap;">
+            <label class="toggle" style="font-size:12px;">
+              <input id="m109-pup_off_fallback" type="checkbox" checked>
+              <span>Enable PuP-Off fallback (<code>-c Plugin.PUP.Enable=0</code>)</span>
+            </label>
+            <button id="btn-m109-save-defaults" type="button" class="btn-primary btn-sm">Save Global Defaults</button>
+          </div>
+        </div>
+        <div class="default-bg-grid">
+          <div class="default-bg-card">
+            <div class="default-bg-thumb" id="prev-m109-dmd"><span class="muted">No image</span></div>
+            <div style="flex:1; min-width:0;">
+              <div class="row" style="justify-content:space-between; margin-bottom:2px;">
+                <span class="opt-title" style="font-size:12.5px;">Default With-DMD</span>
+                <button id="btn-m109-pos-default-dmd" type="button" class="btn-sm" disabled title="Visually position &amp; Auto-Detect the DMD cutout for default-dmd.nix">Position Default DMD&hellip;</button>
+              </div>
+              <div class="opt-desc" style="margin-bottom:6px;">Applied centrally to DMD tables without B2S, PuP, or table media.</div>
+              <div class="input-row">
+                <input id="m109-default_dmd_bg" type="text" placeholder="Optional PNG / JPG / WebP (or .mp4 frame)">
+                <button type="button" class="btn-sm browse-btn" data-browse-input="m109-default_dmd_bg" data-kind="file">Browse&hellip;</button>
+                <button type="button" class="btn-sm" data-clear-input="m109-default_dmd_bg" title="Clear default With-DMD">&times;</button>
+              </div>
+            </div>
+          </div>
+          <div class="default-bg-card">
+            <div class="default-bg-thumb" id="prev-m109-nodmd"><span class="muted">No image</span></div>
+            <div style="flex:1; min-width:0;">
+              <div class="opt-title" style="font-size:12.5px; margin-bottom:2px;">Default Without-DMD (EM / No-DMD)</div>
+              <div class="opt-desc" style="margin-bottom:6px;">Picture-only layout applied centrally to EM &amp; non-DMD tables.</div>
+              <div class="input-row">
+                <input id="m109-default_nodmd_bg" type="text" placeholder="Optional PNG / JPG / WebP (or .mp4 frame)">
+                <button type="button" class="btn-sm browse-btn" data-browse-input="m109-default_nodmd_bg" data-kind="file">Browse&hellip;</button>
+                <button type="button" class="btn-sm" data-clear-input="m109-default_nodmd_bg" title="Clear default Without-DMD">&times;</button>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="row" style="gap:8px; margin-top:8px; flex-wrap:wrap; align-items:center;">
+          <span class="muted" style="font-size:11.5px;">Central <code>LayoutFolder</code>:</span>
+          <code id="m109-nlf-path" style="font-size:11.5px;">&lt;10.9 Root&gt;\NixieLayouts</code>
+          <span style="flex:1;"></span>
+          <span id="m109-pac-badge" class="badge b-ok" style="display:none;"></span>
+          <input id="m109-pac-key" type="password" autocomplete="off" spellcheck="false" placeholder="Optional 32-char hex vni.key for .pac" style="width:230px; font-size:12px;">
+          <label class="toggle" style="font-size:11.5px;" title="Delete redundant 10.9 .pac copy after converting to .pal/.vni"><input id="m109-remove-pac" type="checkbox" checked><span>Clean up .pac</span></label>
+        </div>
+      </div>
     </div>
-    <div class="grid-2" style="gap:10px;">
-      <div class="field">
-        <label><span>VPX 10.9 Tables Folder</span><span class="status-dot">required</span></label>
-        <div class="input-row">
-          <input id="m109-dest_tables" type="text" placeholder="C:\VisualPinball109\Tables">
-          <button type="button" class="btn-sm browse-btn" data-browse-input="m109-dest_tables" data-kind="dir">Browse&hellip;</button>
-        </div>
-      </div>
-      <div class="field">
-        <label><span>Popper Media Folder (<code>POPMedia</code>)</span><span class="status-dot">optional</span></label>
-        <div class="input-row">
-          <input id="m109-popper_media" type="text" placeholder="C:\PinUPSystem\POPMedia\Visual Pinball X">
-          <button type="button" class="btn-sm browse-btn" data-browse-input="m109-popper_media" data-kind="dir">Browse&hellip;</button>
-        </div>
-      </div>
-      <div class="field">
-        <label><span>Popper Database (<code>PUPDatabase.db</code>)</span><span class="status-dot">optional</span></label>
-        <div class="input-row">
-          <input id="m109-popper_db" type="text" placeholder="C:\PinUPSystem\PUPDatabase.db">
-          <button type="button" class="btn-sm browse-btn" data-browse-input="m109-popper_db" data-kind="file">Browse&hellip;</button>
-        </div>
-      </div>
-      <div class="field">
-        <label><span>DMD Monitor Origin (<code>X,Y</code>)</span><span class="status-dot">auto on Windows</span></label>
-        <input id="m109-dmd_origin" type="text" placeholder="Auto (e.g. 6400,0)">
-      </div>
-    </div>
-    <div id="m109-progress-wrap" class="progress-wrap" style="margin-top:10px;">
+
+    <div id="m109-progress-wrap" class="progress-wrap" style="margin-top:8px;">
       <div class="progress-meta">
         <span id="m109-progress-msg">Scanning VPX 10.9 tables...</span>
         <span class="row" style="gap:8px;">
@@ -443,104 +553,88 @@
   </section>
 
   <section id="m109-results" style="display:none;">
-    <div id="m109-cards" class="m109-views" role="tablist" aria-label="Manage 10.9 table views"></div>
     <div id="m109-ini-slot"></div>
 
-    <div class="panel m109-context-panel">
-      <div class="panel-header" style="margin-bottom:8px;">
-        <h2 id="m109-view-title" style="margin:0;">All 10.9 Tables</h2>
-        <span id="m109-sel-summary" class="muted" style="font-size:12px;">0 selected</span>
-      </div>
-
-      <div class="m109-view-bar" data-m109-bar="all">
-        <div class="m109-bar-desc">Bulk-switch FullDMD backgrounds on checked (or visible) tables, or change any table individually using its row dropdown below. Existing DMD cutouts are preserved; 3-screen B2S and real PuP-Packs keep their own display setup.</div>
-        <div class="row" style="gap:8px; flex-wrap:wrap; align-items:center;">
-          <label for="m109-fulldmd-mode" class="muted" style="font-size:12px;">FullDMD Mode:</label>
-          <select id="m109-fulldmd-mode" style="width:auto; min-width:190px;">
-            <option value="pup-video">Animated Video (PuP-Pack)</option>
-            <option value="nix">Static PNG (.nix)</option>
-            <option value="none">Off (Plain DMD)</option>
-          </select>
-          <button id="btn-m109-display" type="button" class="btn-primary btn-sm">Preview &amp; Apply&hellip;</button>
-          <button type="button" class="info-btn" data-info="fulldmd_mode" title="Details about FullDMD background modes" aria-label="Details about FullDMD background modes">i</button>
-          <span id="m109-all-summary" class="muted" style="font-size:12px;"></span>
-        </div>
-      </div>
-
-      <div class="m109-view-bar" data-m109-bar="attention" style="display:none;">
-        <div class="m109-bar-desc">These tables have recommended VPX 10.9 repairs. <strong>Fix</strong> runs the exact same repairs as each table&#39;s individual <strong>Fix&hellip;</strong> button without changing existing FullDMD modes. Click the <strong>i</strong> button beside any fix for details.</div>
-        <div class="row" style="gap:8px; flex-wrap:wrap; align-items:center;">
-          <button id="btn-m109-fix-all" type="button" class="btn-primary btn-sm">Fix Checked / Visible&hellip;</button>
-          <span id="m109-attn-extra" class="muted" style="font-size:12px;"></span>
-        </div>
-      </div>
-
-      <div class="m109-view-bar" data-m109-bar="b2s" style="display:none;">
-        <div class="m109-bar-desc">Manage reversible <code>&lt;DMD Target=&quot;ScoreView&quot;&gt;</code> overlays on 3-screen <code>.directb2s</code> tables (re-apply after downloading updated backglasses, or restore original bytes).</div>
-        <div class="row" style="gap:8px; flex-wrap:wrap; align-items:center;">
-          <button id="btn-m109-b2s-reapply" type="button" class="btn-primary btn-sm">Apply / Re-apply Overlays&hellip;</button>
-          <button id="btn-m109-b2s-remove" type="button" class="btn-sm">Remove Overlays&hellip;</button>
-          <span id="m109-b2s-summary" class="muted" style="font-size:12px;"></span>
-        </div>
-      </div>
-
-      <div class="m109-view-bar" data-m109-bar="popper" style="display:none;">
-        <div class="m109-bar-desc">Refresh <code>medias/</code> artwork and <code>.info</code> metadata from Popper, or register new 10.9 tables in your PinUP Popper 10.9 emulator.</div>
-        <div class="row" style="gap:8px; flex-wrap:wrap; align-items:center;">
-          <label class="toggle" style="font-size:12px;"><input id="m109-update-media" type="checkbox" checked><span>Replace updated media</span></label>
-          <button id="btn-m109-sync-media" type="button" class="btn-primary btn-sm">Sync Media &amp; .info&hellip;</button>
-          <button id="btn-m109-popper-add" type="button" class="btn-sm">Add to Popper 10.9&hellip;</button>
-          <span id="m109-popper-summary" class="muted" style="font-size:12px;"></span>
-        </div>
-      </div>
-
-      <div class="m109-view-bar" data-m109-bar="pac" id="m109-pac-card" style="display:none;">
-        <div class="m109-bar-desc" id="m109-pac-desc">Convert encrypted Pin2DMD <code>.pac</code> files in 10.9 <code>vni/</code> folders into native <code>.pal</code> + <code>.vni</code> using your own 32-char hex key.</div>
-        <div class="row" style="gap:8px; flex-wrap:wrap; align-items:center;">
-          <span id="m109-pac-badge" class="badge b-ok" style="display:none;"></span>
-          <input id="m109-pac-key" type="password" autocomplete="off" spellcheck="false" placeholder="32-char hex vni.key" style="width:230px;">
-          <label class="toggle" style="font-size:12px;" title="Delete the redundant .pac copy inside 10.9 after .pal/.vni are written (never touches 10.8)"><input id="m109-remove-pac" type="checkbox" checked><span>Clean up .pac</span></label>
-          <button id="btn-m109-convert-pac" type="button" class="btn-primary btn-sm">Convert .pac&hellip;</button>
-          <button type="button" class="info-btn" data-info="pac_key" title="Details about converting encrypted .pac colorizations" aria-label="Details about converting encrypted .pac colorizations">i</button>
-          <span id="m109-pac-summary" class="muted" style="font-size:12px;"></span>
-        </div>
-      </div>
-    </div>
-
-    <div id="m109-pending-bar" class="m109-pending-bar">
-      <span id="m109-pending-text"></span>
-      <div class="row" style="gap:6px;">
-        <button id="btn-m109-pending-reset" type="button" class="btn-sm">Reset Pending</button>
-        <button id="btn-m109-pending-apply" type="button" class="btn-ok btn-sm">Preview &amp; Apply Pending&hellip;</button>
-      </div>
-    </div>
-
-    <div class="toolbar">
-      <input id="m109-q" type="search" placeholder="Filter 10.9 tables by name or ROM...">
-      <div id="m109-filter-pills" class="row"></div>
+    <div class="m109-topbar">
+      <input id="m109-q" type="search" placeholder="Search 10.9 tables or ROMs..." style="width:230px; max-width:100%;">
+      <div id="m109-filter-pills" class="row" style="gap:5px; flex-wrap:wrap;"></div>
       <div style="flex:1;"></div>
-      <button id="btn-m109-sel-vis" type="button" class="btn-sm">Select Visible</button>
-      <button id="btn-m109-desel-vis" type="button" class="btn-sm">Deselect</button>
+      <button id="btn-m109-toggle-setup" type="button" class="btn-sm">Defaults &amp; Paths &#9662;</button>
+      <button id="btn-m109-rescan" type="button" class="btn-sm">Rescan</button>
+      <div class="m109-bulk-wrap">
+        <button id="btn-m109-bulk-toggle" type="button" class="btn-primary btn-sm">Bulk Actions &#9662;</button>
+        <div id="m109-bulk-menu" class="m109-bulk-menu" role="menu">
+          <button type="button" class="m109-bulk-item" data-bulk="fix-attention" role="menuitem">Fix Attention Tables&hellip; <span class="muted" id="m109-bulk-cnt-attn"></span></button>
+          <button type="button" class="m109-bulk-item" data-bulk="switch-fulldmd" role="menuitem">Switch FullDMD / PuP-Off Fallback&hellip;</button>
+          <button type="button" class="m109-bulk-item" data-bulk="reset-global-default" role="menuitem">Reset Selected to Global Default&hellip;</button>
+          <div class="m109-bulk-sep"></div>
+          <button type="button" class="m109-bulk-item" data-bulk="b2s-reapply" role="menuitem">Apply / Re-apply 3-Screen B2S Overlays&hellip; <span class="muted" id="m109-bulk-cnt-b2s"></span></button>
+          <button type="button" class="m109-bulk-item" data-bulk="b2s-remove" role="menuitem">Remove 3-Screen B2S Overlays&hellip;</button>
+          <div class="m109-bulk-sep"></div>
+          <button type="button" class="m109-bulk-item" data-bulk="sync-media" role="menuitem">Sync Popper Media &amp; .info&hellip;</button>
+          <button type="button" class="m109-bulk-item" data-bulk="popper-add" role="menuitem">Add to Popper 10.9&hellip; <span class="muted" id="m109-bulk-cnt-pop"></span></button>
+          <button type="button" class="m109-bulk-item" data-bulk="convert-pac" role="menuitem">Convert Encrypted .pac&hellip; <span class="muted" id="m109-bulk-cnt-pac"></span></button>
+        </div>
+      </div>
     </div>
 
-    <div class="table-wrap">
-      <table>
-        <thead>
-          <tr>
-            <th class="chk-col"><input id="m109-chk-master" type="checkbox" title="Toggle all visible"></th>
-            <th>Table</th>
-            <th>ROM</th>
-            <th>ScoreView / FullDMD <button type="button" class="info-btn" data-info="manage109_columns" title="What each ScoreView mode and button means" aria-label="What each ScoreView mode and button means">i</button></th>
-            <th>B2S Overlay</th>
-            <th>Background Media</th>
-            <th>Media / .info</th>
-            <th>Popper 10.9</th>
-          </tr>
-        </thead>
-        <tbody id="m109-rows"></tbody>
-      </table>
+    <div class="m109-split">
+      <div class="m109-master">
+        <div class="m109-master-bar">
+          <span id="m109-sel-summary" class="muted" style="font-size:12px;">0 tables</span>
+          <div class="row" style="gap:6px;">
+            <button id="btn-m109-sel-vis" type="button" class="btn-sm">Select Visible</button>
+            <button id="btn-m109-desel-vis" type="button" class="btn-sm">Deselect</button>
+          </div>
+        </div>
+        <div class="table-wrap m109-master-table">
+          <table>
+            <thead>
+              <tr>
+                <th class="chk-col"><input id="m109-chk-master" type="checkbox" title="Toggle all visible"></th>
+                <th>Table</th>
+                <th>PuP ON</th>
+                <th>PuP OFF</th>
+              </tr>
+            </thead>
+            <tbody id="m109-rows"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <aside class="m109-inspector" id="m109-inspector" aria-label="Selected Table Inspector">
+        <div class="muted" style="padding:28px 16px; text-align:center;">Select any table on the left to inspect its PuP ON / PuP OFF ScoreView settings and DMD position.</div>
+      </aside>
     </div>
   </section>
+</div>
+
+<div id="m109-bulk-switch-modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="m109-bulk-switch-title">
+  <div class="modal" style="max-width:500px;">
+    <h3 id="m109-bulk-switch-title">Bulk Switch FullDMD &amp; PuP-Off Fallback</h3>
+    <div id="m109-bulk-switch-sub" class="muted" style="font-size:12.5px; margin-bottom:10px;"></div>
+    <div class="field" style="margin-bottom:10px;">
+      <label for="m109-fulldmd-mode"><span>Target Primary FullDMD Mode</span></label>
+      <select id="m109-fulldmd-mode">
+        <option value="pup-video">Animated Video (PuP-Pack)</option>
+        <option value="nix">Static PNG (.nix) — Table Media</option>
+        <option value="global-default">Use Global Default (LayoutFolder)</option>
+        <option value="none">Off (Plain DMD)</option>
+      </select>
+    </div>
+    <label class="opt-card" style="margin-bottom:10px;">
+      <input id="m109-bulk-pup-off" type="checkbox" checked>
+      <div>
+        <div class="opt-title">Configure PuP-Off Fallback (<code>-c Plugin.PUP.Enable=0</code>)</div>
+        <div class="opt-desc">Sets <code>Priority.B2S = 35</code> (3-screen B2S) or <code>Priority.Nixie = 35</code> (Static PNG <code>.nix</code>) on PuP-Pack and Animated FullDMD tables.</div>
+      </div>
+    </label>
+    <div id="m109-bulk-switch-hint" class="muted" style="font-size:12px;"></div>
+    <div class="modal-actions">
+      <button id="btn-m109-bulk-switch-cancel" type="button">Cancel</button>
+      <button id="btn-m109-bulk-switch-go" type="button" class="btn-primary">Preview Changes&hellip;</button>
+    </div>
+  </div>
 </div>
 
 <div id="manage-preview-modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="m109-modal-title">

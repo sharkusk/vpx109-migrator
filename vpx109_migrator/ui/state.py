@@ -150,6 +150,11 @@ class MigratorAppState:
         )
         args.fulldmd_mode = fulldmd_mode
         args.generate_nix = fulldmd_mode == "nix"
+        args.pup_off_fallback = bool(options.get("pup_off_fallback", args.profile != "desktop")) and args.profile != "desktop"
+        args.default_dmd_bg = str(options.get("default_dmd_bg") or "").strip() or None
+        args.default_nodmd_bg = str(options.get("default_nodmd_bg") or "").strip() or None
+        args.default_dmd_rect = str(options.get("default_dmd_rect") or "").strip() or None
+        args.nixie_layout_folder = str(options.get("nixie_layout_folder") or "").strip() or None
         args.migrate_dmd_positions = bool(options.get("migrate_dmd_positions", True))
         args.force_dmd_ini = bool(options.get("force_dmd_ini", False))
         args.dmd_origin = str(options.get("dmd_origin", "") or "").strip() or None
@@ -293,6 +298,11 @@ class MigratorAppState:
                 html_report=bool(self.options.get("html_report", True)),
                 fulldmd_mode=str(self.options.get("fulldmd_mode", "pup-video")),
                 cabinet_profile=str(self.options.get("cabinet_profile", "3-screen")),
+                pup_off_fallback=bool(self.options.get("pup_off_fallback", True)),
+                default_dmd_bg=str(self.options.get("default_dmd_bg", "") or ""),
+                default_nodmd_bg=str(self.options.get("default_nodmd_bg", "") or ""),
+                default_dmd_rect=str(self.options.get("default_dmd_rect", "") or ""),
+                nixie_layout_folder=str(self.options.get("nixie_layout_folder", "") or ""),
                 report=self.paths["report"],
                 exclude=self.exclude_entries or sorted(self.exclude),
                 rom_overrides=self.rom_overrides,
@@ -798,6 +808,26 @@ class MigratorAppState:
             self.last_report_paths = dict(out)
             return out
 
+    def _active_nixie_layout_folder(
+        self, dest_tables: Path | None, ini_path: Path | None, prof: str
+    ) -> Path | None:
+        if prof == "desktop" or dest_tables is None:
+            return None
+        def_dmd = str(self.options.get("default_dmd_bg") or "").strip()
+        def_nodmd = str(self.options.get("default_nodmd_bg") or "").strip()
+        explicit_nlf = str(self.options.get("nixie_layout_folder") or "").strip()
+        resolved = core.resolve_nixie_layout_folder(
+            dest_tables,
+            explicit_folder=explicit_nlf or None,
+            vpx109_ini_path=ini_path,
+        )
+        if def_dmd or def_nodmd or explicit_nlf:
+            return resolved
+        st = core.inspect_nixie_layout_folder(resolved, vpx109_ini_path=ini_path)
+        if st.has_dmd_default or st.has_nodmd_default:
+            return resolved
+        return None
+
     def check_vpx109_ini(
         self, ini_path_str: str = "", cabinet_profile: str | None = None
     ) -> dict[str, Any]:
@@ -814,6 +844,7 @@ class MigratorAppState:
             prof = core.normalize_cabinet_profile(
                 cabinet_profile if cabinet_profile is not None else str(self.options.get("cabinet_profile", "3-screen"))
             )
+            nlf = self._active_nixie_layout_folder(dest_tables, ini_path, prof)
             check = core.inspect_vpx109_ini(
                 ini_path,
                 dest_tables=dest_tables,
@@ -822,6 +853,7 @@ class MigratorAppState:
                 display_ids_by_origin=self.last_vpx109_display_ids,
                 off_cabinet=is_backup,
                 cabinet_profile=prof,
+                nixie_layout_folder=nlf,
             )
             self.last_vpx109_ini_check = check
             return {"vpx109_ini_check": core.vpx109_ini_check_to_dict(check)}
@@ -851,6 +883,7 @@ class MigratorAppState:
                 if self.last_vpx109_ini_check is not None
                 else str(self.options.get("cabinet_profile", "3-screen"))
             )
+            nlf = self._active_nixie_layout_folder(dest_tables, ini_path, prof)
             current_check = core.inspect_vpx109_ini(
                 ini_path,
                 dest_tables=dest_tables,
@@ -858,6 +891,7 @@ class MigratorAppState:
                 default_dmd_monitor=self.last_dmd_monitor,
                 display_ids_by_origin=self.last_vpx109_display_ids,
                 cabinet_profile=prof,
+                nixie_layout_folder=nlf,
             )
             selected = [fx for fx in current_check.fixes if fx.id in wanted]
             if not selected:
@@ -870,6 +904,7 @@ class MigratorAppState:
                 default_dmd_monitor=self.last_dmd_monitor,
                 display_ids_by_origin=self.last_vpx109_display_ids,
                 cabinet_profile=prof,
+                nixie_layout_folder=nlf,
             )
             self.last_vpx109_ini_check = refreshed
             return {
@@ -1369,6 +1404,36 @@ class MigratorAppState:
                         self.partial_new_counts.pop(plan.stem, None)
                         plan.selected = False
 
+            # Sync centralized [Plugin.Nixie] LayoutFolder defaults when configured in Migrate Step 2
+            cab = self.last_cabinet
+            if (
+                cab is not None
+                and not self.last_media_only
+                and cab.cabinet_profile != "desktop"
+                and cab.nixie_layout_folder is not None
+                and (cab.default_dmd_bg is not None or cab.default_nodmd_bg is not None)
+            ):
+                try:
+                    cw, ch, dx, dy, dw, dh = cab.default_dmd_cutout
+                    if cab.default_dmd_rect is not None:
+                        dx, dy, dw, dh = cab.default_dmd_rect
+                    core.sync_nixie_layout_folder(
+                        cab.nixie_layout_folder,
+                        default_dmd_bg=cab.default_dmd_bg,
+                        default_nodmd_bg=cab.default_nodmd_bg,
+                        canvas_w=cw,
+                        canvas_h=ch,
+                        cut_x=dx,
+                        cut_y=dy,
+                        cut_w=dw,
+                        cut_h=dh,
+                        builtin_layouts_dir=core.find_vpx109_builtin_nixie_layouts(cab.dest),
+                        ffmpeg_path=cab.ffmpeg_path,
+                        dry_run=False,
+                    )
+                except Exception:
+                    pass
+
             # Write cumulative execution CSV + HTML reports (preserving any pre-session report on disk)
             report_csv = core.layout_for(args).report
             with self.lock:
@@ -1457,7 +1522,14 @@ class MigratorAppState:
             "rom": t.rom or "",
             "uses_vpinmame": bool(t.uses_vpinmame),
             "is_native_pupdmd": bool(t.is_native_pupdmd),
+            "has_dmd": bool(t.has_dmd),
             "scoreview_mode": t.scoreview_mode,
+            "nix_has_dmd": t.nix_has_dmd,
+            "nix_bg_source": t.nix_bg_source,
+            "pup_off_mode": t.pup_off_mode,
+            "pup_off_supported": bool(t.pup_off_supported),
+            "b2s_fallback_capable": bool(t.b2s_fallback_capable),
+            "ini_priorities": dict(t.ini_priorities),
             "b2s_overlay_state": t.b2s_overlay_state,
             "has_nix": bool(t.has_nix),
             "has_info": bool(t.has_info),
@@ -1487,11 +1559,16 @@ class MigratorAppState:
             "total": len(tables),
             "pup_video": 0,
             "nix": 0,
+            "nix_nodmd": 0,
+            "plain_dmd": 0,
+            "global_default_dmd": 0,
+            "global_default_nodmd": 0,
             "b2s_overlay": 0,
             "b2s_native": 0,
             "b2s_needs_overlay": 0,
             "pup_real": 0,
             "plain": 0,
+            "no_dmd": 0,
             "needs_attention": 0,
             "not_in_popper": 0,
             "pac_only": 0,
@@ -1500,6 +1577,8 @@ class MigratorAppState:
             key = t.scoreview_mode.replace("-", "_")
             if key in counts:
                 counts[key] += 1
+            if not t.has_dmd:
+                counts["no_dmd"] += 1
             if t.needs_attention:
                 counts["needs_attention"] += 1
             if t.in_popper_109 is False:
@@ -1517,6 +1596,9 @@ class MigratorAppState:
         return {
             "dest_tables": str(dest),
             "cabinet_profile": ctx.cabinet_profile,
+            "pup_off_fallback": bool(ctx.pup_off_fallback),
+            "default_cutout": list(ctx.default_cutout),
+            "nixie_defaults": ctx.nixie_defaults.to_dict() if ctx.nixie_defaults is not None else None,
             "tables": [self._serialize_manage109_table(t) for t in tables],
             "counts": counts,
             "has_ffmpeg": bool(ctx.ffmpeg),
@@ -1577,7 +1659,12 @@ class MigratorAppState:
         progress_cb: Any = None,
         cancel_check: Any = None,
     ) -> dict[str, Any] | None:
+        with self.lock:
+            opts_snap = dict(self.options)
         dmd_orig = core.parse_dmd_origin(origin_raw) if origin_raw else None
+        def_dmd_raw = str(opts_snap.get("default_dmd_bg") or "").strip()
+        def_nodmd_raw = str(opts_snap.get("default_nodmd_bg") or "").strip()
+        nlf_raw = str(opts_snap.get("nixie_layout_folder") or "").strip()
         ctx = core.build_manage109_context(
             dest,
             popper_media=Path(media_raw) if media_raw else None,
@@ -1587,6 +1674,11 @@ class MigratorAppState:
             scan_root=scan_root_p,
             dmd_origin=dmd_orig,
             cabinet_profile=prof,
+            pup_off_fallback=bool(opts_snap.get("pup_off_fallback", prof != "desktop")),
+            default_dmd_bg=Path(def_dmd_raw) if def_dmd_raw else None,
+            default_nodmd_bg=Path(def_nodmd_raw) if def_nodmd_raw else None,
+            default_dmd_rect=core.parse_rect_4(opts_snap.get("default_dmd_rect")),
+            nixie_layout_folder=Path(nlf_raw) if nlf_raw else None,
         )
         tables = core.scan_109_tables(dest, ctx, progress_cb=progress_cb, cancel_check=cancel_check)
         if cancel_check is not None and cancel_check():
@@ -1604,6 +1696,15 @@ class MigratorAppState:
                     dof_chk = None
             ini_path = core.find_vpx109_ini(dest_tables=dest)
             _sv_orig, disp_ids = core.load_vpx109_display_origins(dest)
+            nlf_for_check = (
+                ctx.nixie_layout_folder
+                if (
+                    prof != "desktop"
+                    and ctx.nixie_defaults is not None
+                    and (ctx.nixie_defaults.has_dmd_default or ctx.nixie_defaults.has_nodmd_default or def_dmd_raw or def_nodmd_raw)
+                )
+                else None
+            )
             ini_check = core.inspect_vpx109_ini(
                 ini_path,
                 dest_tables=dest,
@@ -1612,6 +1713,7 @@ class MigratorAppState:
                 display_ids_by_origin=disp_ids,
                 off_cabinet=(sys.platform != "win32") or bool(scan_root_p),
                 cabinet_profile=prof,
+                nixie_layout_folder=nlf_for_check,
             )
         except Exception:
             ini_check = None
@@ -1736,19 +1838,32 @@ class MigratorAppState:
         fulldmd_mode: str = "pup-video",
         stems: list[str] | None = None,
         overrides: dict[str, str] | None = None,
+        pup_off_fallback: bool | None = None,
+        fallback_overrides: dict[str, str] | None = None,
         dry_run: bool = True,
     ) -> dict[str, Any]:
-        """Preview or apply FullDMD / ScoreView / 3-screen B2S / PuP-Pack display actions on 10.9 tables."""
+        """Preview or apply FullDMD / ScoreView / PuP-Off fallback / 3-screen B2S / PuP-Pack display actions."""
         with self.lock:
             ctx = self.manage109_ctx
             tables = list(self.manage109_tables)
         if ctx is None:
             raise ValueError("Scan your 10.9 Tables folder first.")
 
-        mode = core.normalize_fulldmd_mode(fulldmd_mode)
+        ext_modes = {"global-default", "plain-dmd", "blank-nodmd"}
+
+        def _norm_m(raw: str) -> str:
+            low = (raw or "").strip().casefold()
+            return low if low in ext_modes else core.normalize_fulldmd_mode(low)
+
+        mode = _norm_m(fulldmd_mode)
         clean_overrides = (
-            {str(k): core.normalize_fulldmd_mode(str(v)) for k, v in overrides.items() if str(k).strip()}
+            {str(k): _norm_m(str(v)) for k, v in overrides.items() if str(k).strip()}
             if isinstance(overrides, dict) and overrides
+            else None
+        )
+        clean_fb = (
+            {str(k): str(v).strip().casefold() for k, v in fallback_overrides.items() if str(k).strip()}
+            if isinstance(fallback_overrides, dict) and fallback_overrides
             else None
         )
         plans = core.plan_109_display_actions(
@@ -1757,15 +1872,160 @@ class MigratorAppState:
             fulldmd_mode=mode,
             stems=stems or (),
             mode_overrides=clean_overrides,
+            pup_off_fallback=pup_off_fallback,
+            fallback_overrides=clean_fb,
         )
         res = core.execute_109_plans(plans, dry_run=dry_run)
-        payload: dict[str, Any] = {"fulldmd_mode": mode, "overrides": clean_overrides or {}, "result": res}
+        payload: dict[str, Any] = {
+            "fulldmd_mode": mode,
+            "overrides": clean_overrides or {},
+            "fallback_overrides": clean_fb or {},
+            "result": res,
+        }
         if not dry_run:
             fresh = core.scan_109_tables(ctx.dest_tables, ctx)
             with self.lock:
                 self.manage109_tables = fresh
             payload["scan"] = self._manage109_summary(ctx.dest_tables, fresh, ctx, self.last_vpx109_ini_check)
         return payload
+
+    def manage109_save_global_defaults(
+        self,
+        *,
+        default_dmd_bg: str | None = None,
+        default_nodmd_bg: str | None = None,
+        dmd_rect: list[int] | None = None,
+        nixie_layout_folder: str | None = None,
+        pup_off_fallback: bool | None = None,
+        keep_existing_dmd_image: bool = False,
+        keep_existing_nodmd_image: bool = False,
+        update_vpx109_ini: bool = True,
+        dry_run: bool = False,
+    ) -> dict[str, Any]:
+        """Save centralized ``[Plugin.Nixie] LayoutFolder`` global defaults & sync ``VPinballX.ini``."""
+        with self.lock:
+            ctx = self.manage109_ctx
+            dest_raw = (self.paths.get("dest_tables") or "").strip()
+            if pup_off_fallback is not None:
+                self.options["pup_off_fallback"] = bool(pup_off_fallback)
+            if default_dmd_bg is not None:
+                self.options["default_dmd_bg"] = default_dmd_bg.strip()
+            if default_nodmd_bg is not None:
+                self.options["default_nodmd_bg"] = default_nodmd_bg.strip()
+            if nixie_layout_folder is not None:
+                self.options["nixie_layout_folder"] = nixie_layout_folder.strip()
+            parsed_rect = core.parse_rect_4(dmd_rect) if dmd_rect is not None else None
+            if parsed_rect is not None:
+                self.options["default_dmd_rect"] = core.format_rect_4(parsed_rect)
+            opts_snap = dict(self.options)
+
+        dest = ctx.dest_tables if ctx is not None else (Path(dest_raw) if dest_raw else None)
+        if dest is None:
+            raise ValueError("Configure your VPX 10.9 Tables folder first.")
+        if ctx is None:
+            ctx = core.build_manage109_context(
+                dest,
+                cabinet_profile=str(opts_snap.get("cabinet_profile", "3-screen")),
+                pup_off_fallback=bool(opts_snap.get("pup_off_fallback", True)),
+            )
+
+        dmd_str = (default_dmd_bg if default_dmd_bg is not None else str(opts_snap.get("default_dmd_bg") or "")).strip()
+        nodmd_str = (default_nodmd_bg if default_nodmd_bg is not None else str(opts_snap.get("default_nodmd_bg") or "")).strip()
+        nlf_str = (nixie_layout_folder if nixie_layout_folder is not None else str(opts_snap.get("nixie_layout_folder") or "")).strip()
+
+        res = core.manage_109_save_global_defaults_action(
+            dest,
+            ctx,
+            default_dmd_bg=Path(dmd_str) if dmd_str else None,
+            default_nodmd_bg=Path(nodmd_str) if nodmd_str else None,
+            dmd_rect=parsed_rect,
+            layout_folder=Path(nlf_str) if nlf_str else None,
+            keep_existing_dmd_image=bool(keep_existing_dmd_image),
+            keep_existing_nodmd_image=bool(keep_existing_nodmd_image),
+            update_vpx109_ini=bool(update_vpx109_ini),
+            dry_run=bool(dry_run),
+        )
+        if not dry_run:
+            # Refresh context + rescan Manage 10.9 tables so Global Default badges update immediately
+            ctx.pup_off_fallback = bool(opts_snap.get("pup_off_fallback", True)) and ctx.cabinet_profile != "desktop"
+            ctx.default_dmd_bg = Path(dmd_str) if dmd_str else None
+            ctx.default_nodmd_bg = Path(nodmd_str) if nodmd_str else None
+            ctx.default_dmd_rect = parsed_rect or ctx.default_dmd_rect
+            ctx.nixie_layout_folder = Path(res["layout_folder"])
+            ctx.nixie_defaults = core.inspect_nixie_layout_folder(
+                ctx.nixie_layout_folder,
+                vpx109_ini_path=ctx.vpx109_ini_path,
+                builtin_source_dir=core.find_vpx109_builtin_nixie_layouts(dest),
+            )
+            try:
+                core.save_last_scan_options(dest, opts_snap)
+            except OSError:
+                pass
+            if self.manage109_ctx is not None:
+                fresh = core.scan_109_tables(dest, ctx)
+                with self.lock:
+                    self.manage109_ctx = ctx
+                    self.manage109_tables = fresh
+                res["scan"] = self._manage109_summary(dest, fresh, ctx, self.last_vpx109_ini_check)
+        res["options"] = opts_snap
+        return res
+
+    def get_default_bg_preview(
+        self, kind: str, *, path_override: str = ""
+    ) -> dict[str, Any] | None:
+        """Stream a preview image (or extracted video frame) for Default With-DMD / Without-DMD."""
+        k = (kind or "").strip().casefold()
+        if k not in {"dmd", "nodmd"}:
+            return None
+        with self.lock:
+            ctx = self.manage109_ctx
+            opts = dict(self.options)
+            dest_raw = (self.paths.get("dest_tables") or "").strip()
+            vpx_raw = (self.paths.get("source_vpx") or "").strip()
+            pup_raw = (self.paths.get("pupvideos") or "").strip()
+            media_raw = (self.paths.get("popper_media") or "").strip()
+
+        opt_key = "default_dmd_bg" if k == "dmd" else "default_nodmd_bg"
+        candidate_str = (path_override or "").strip() or str(opts.get(opt_key) or "").strip()
+        cand: Path | None = Path(candidate_str) if candidate_str else None
+
+        # Fall back to the staged image already inside centralized LayoutFolder
+        if (cand is None or not cand.is_file()) and ctx is not None and ctx.nixie_defaults is not None:
+            staged = ctx.nixie_defaults.dmd_image_path if k == "dmd" else ctx.nixie_defaults.nodmd_image_path
+            if staged and Path(staged).is_file():
+                cand = Path(staged)
+        if (cand is None or not cand.is_file()) and dest_raw:
+            dest_p = Path(dest_raw)
+            nlf = core.resolve_nixie_layout_folder(
+                dest_p, explicit_folder=str(opts.get("nixie_layout_folder") or "").strip() or None
+            )
+            st = core.inspect_nixie_layout_folder(nlf)
+            staged = st.dmd_image_path if k == "dmd" else st.nodmd_image_path
+            if staged and Path(staged).is_file():
+                cand = Path(staged)
+
+        if cand is None or not cand.is_file():
+            return None
+        suf = cand.suffix.casefold()
+        if suf in core.NIX_IMAGE_EXT:
+            mime_map = {
+                ".png": "image/png",
+                ".jpg": "image/jpeg",
+                ".jpeg": "image/jpeg",
+                ".webp": "image/webp",
+            }
+            return {"file": cand, "mime": mime_map.get(suf, "image/png"), "label": cand.name}
+        if suf in core.NIX_VIDEO_EXT:
+            ffmpeg = (ctx.ffmpeg if ctx is not None else None) or core.find_ffmpeg(
+                pup_root=Path(pup_raw) if pup_raw else None,
+                media_root=Path(media_raw) if media_raw else None,
+                vpx_root=Path(vpx_raw) if vpx_raw else None,
+            )
+            if ffmpeg:
+                frame = core.extract_video_frame_bytes(ffmpeg, cand)
+                if frame:
+                    return {"bytes": frame, "mime": "image/png", "label": cand.name}
+        return None
 
     def manage109_b2s_overlays(
         self,

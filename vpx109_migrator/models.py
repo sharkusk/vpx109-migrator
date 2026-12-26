@@ -66,6 +66,38 @@ def normalize_cabinet_profile(value: str | None) -> str:
         return "desktop"
     return "3-screen"
 
+
+def parse_rect_4(value: Any) -> tuple[int, int, int, int] | None:
+    """Parse ``'X,Y,W,H'`` or a 4-item sequence into ``(x, y, w, h)`` with positive width/height."""
+
+    if value is None:
+        return None
+    if isinstance(value, (list, tuple)) and len(value) == 4:
+        try:
+            x, y, w, h = (int(round(float(v))) for v in value)
+            return (x, y, w, h) if w > 0 and h > 0 else None
+        except (TypeError, ValueError):
+            return None
+    text = str(value).strip()
+    if not text:
+        return None
+    parts = [p.strip() for p in re.split(r"[,;\s]+", text) if p.strip()]
+    if len(parts) != 4:
+        return None
+    try:
+        x, y, w, h = (int(round(float(p))) for p in parts)
+        return (x, y, w, h) if w > 0 and h > 0 else None
+    except ValueError:
+        return None
+
+
+def format_rect_4(rect: tuple[int, int, int, int] | None) -> str:
+    """Format ``(x, y, w, h)`` as ``'X,Y,W,H'`` (or empty string when None)."""
+
+    if rect is None:
+        return ""
+    return f"{int(rect[0])},{int(rect[1])},{int(rect[2])},{int(rect[3])}"
+
 # Shipped with VPX. Referenced by GetTextFile, but they belong to the 10.9
 # install rather than to one table. Names are compared case-insensitively.
 CORE_VBS = {
@@ -232,6 +264,10 @@ SAVEVALUE_RE = re.compile(r"(?i)(?<![\w])(?:SaveValue|LoadValue)\b")
 
 VPINSPA_RE = re.compile(r'(?i)CreateObject\s*\(\s*"VPinSPA\.Controller"\s*\)')
 
+FLEXDMD_RE = re.compile(r'(?i)(?:CreateObject\s*\(\s*"FlexDMD\.FlexDMD"\s*\)|\bFlexDMD\s*\.\s*(?:Run|Init|GameName)\b)')
+
+ULTRADMD_RE = re.compile(r'(?i)(?:CreateObject\s*\(\s*"UltraDMD\.DMDObject"\s*\)|\bLoadUltraDMD\b|\bUltraDMD\s*\.\s*(?:Init|SetProjectFolder)\b)')
+
 LOADVPM_CALL_RE = re.compile(r"(?i)^(?:Call\s+)?LoadVPM\b")
 
 SELECT_CASE_RE = re.compile(r"(?i)^Select\s+Case\s+([A-Za-z_][\w]*)\b")
@@ -275,6 +311,7 @@ class ScriptInfo:
     uses_vpreg: bool = False
     uses_vpinmame: bool = False
     uses_vpinspa: bool = False
+    uses_flex_or_ultradmd: bool = False
 
 
 @dataclass

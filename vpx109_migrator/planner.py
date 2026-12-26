@@ -39,6 +39,7 @@ from .displays import (
     directb2s_dmd_image_size,
     directb2s_dmd_info,
     find_ffmpeg,
+    find_vpx109_builtin_nixie_layouts,
     ini_section_matches,
     keep_displays_media_folders,
     load_b2s_hide_dmd_roms,
@@ -52,6 +53,7 @@ from .displays import (
     parse_dmd_origin,
     resolve_cabinet_monitors,
     resolve_default_dmd_cutout,
+    resolve_nixie_layout_folder,
 )
 from .scoreview import (
     B2S_BACKGLASS_INI_SETTINGS,
@@ -60,16 +62,12 @@ from .scoreview import (
     PLAIN_SCOREVIEW_INI_CLEANUP,
     PUP_BACKGLASS_INI_CLEANUP,
     PUP_SCOREVIEW_INI_SETTINGS,
-    build_b2s_overlay_transfers,
-    build_fulldmd_cleanup_transfers,
-    build_fulldmd_pup_transfers,
-    build_nix_layout_transfers,
-    build_real_pup_scoreview_transfers,
     ini_needs_b2s_backglass_fix,
     ini_needs_b2s_scoreview_fix,
     ini_needs_nixie_scoreview_fix,
     ini_needs_pup_scoreview_fix,
     is_native_pupdmd_script,
+    plan_scoreview_setup,
     resolve_cutout_with_override,
     resolve_display_policy,
 )
@@ -118,6 +116,7 @@ from .models import (
     media_folder_label,
     normalize_cabinet_profile,
     parse_parked_b2s,
+    parse_rect_4,
     read_text,
     resolve_under,
     safe_parts,
@@ -150,6 +149,7 @@ from .script_parser import (
     merge_included_scripts,
     parse_script,
     select_script_rom,
+    table_has_dmd,
 )
 
 def load_pinmame_clones(vpinmame_dir: Path) -> dict[str, str]:
@@ -976,6 +976,18 @@ def _table_file_transfers(
         )
     is_pupdmd_table = is_native_pupdmd_script(script_text, info.uses_vpinmame)
     dmd_is_disabled = bool(matched_dmd_ov and matched_dmd_ov.enabled is False)
+    has_dmd = table_has_dmd(
+        info, script_text, rom=plan.rom, dmd_disabled=dmd_is_disabled, is_native_pupdmd=is_pupdmd_table
+    )
+    keep_folders = keep_displays_media_folders(
+        popper.keep_displays if popper else "", cabinet.keep_displays
+    )
+    keep_displays_none = keep_folders == []
+    table_static_img, table_video_bg, existing_nix_bg_rel = (
+        (None, None, None) if is_desktop else _find_dmd_bg_media()
+    )
+    has_global_dmd_default = bool((not is_desktop) and cabinet.default_dmd_bg is not None)
+    has_global_nodmd_default = bool((not is_desktop) and cabinet.default_nodmd_bg is not None)
     policy = resolve_display_policy(
         pup_screens=pup_screens,
         is_native_pupdmd=is_pupdmd_table,
@@ -987,37 +999,11 @@ def _table_file_transfers(
         dmd_disabled=dmd_is_disabled,
         topper_on_scoreview=bool(cabinet.pinup_topper_custompos),
         ini_path=dest / f"{plan.stem}.ini",
+        pup_off_fallback=bool((not is_desktop) and cabinet.pup_off_fallback),
+        has_dmd=has_dmd,
+        has_table_media=bool(table_static_img or table_video_bg or existing_nix_bg_rel),
+        has_global_dmd_default=has_global_dmd_default,
     )
-    if (not is_desktop) and policy.backglass_needs_b2s_priority and pup_screens is not None and b2s_tr is not None:
-        _apply_table_ini_section(
-            "Backglass",
-            B2S_BACKGLASS_INI_SETTINGS,
-            "Priority.B2S=40 (PuP Screen 2 has no background; prioritize .directb2s)",
-            "Prioritize .directb2s over empty/popup-only PuP-Pack Backglass",
-            "B2S Backglass",
-            force_update=bool(cabinet.force_dmd_ini) or ini_needs_b2s_backglass_fix(dest / f"{plan.stem}.ini"),
-        )
-        if pup_screens.backglass_popup_child_count > 0:
-            plan.warnings.append(
-                f"detected PuP-Pack Backglass Screen 2 with no background "
-                f"({pup_screens.backglass_popup_child_count} ForcePop overlay screen(s)) alongside {b2s_tr.dest.name}: "
-                f"set [Backglass] Priority.B2S=40 in {plan.stem}.ini so VPX 10.9 renders the .directb2s backglass "
-                "instead of black (VPX 10.9 RC2 cannot composite PuP ForcePop clips over live B2S)"
-            )
-        else:
-            plan.warnings.append(
-                f"detected PuP-Pack Backglass Screen 2 active/ForceBack with no media or triggers alongside {b2s_tr.dest.name}: "
-                f"set [Backglass] Priority.B2S=40 in {plan.stem}.ini so VPX 10.9 renders the .directb2s backglass instead of black"
-            )
-    elif (not is_desktop) and policy.backglass_clear_stale_b2s:
-        _apply_table_ini_section(
-            "Backglass",
-            PUP_BACKGLASS_INI_CLEANUP,
-            "clear stale [Backglass] Priority.B2S=40 (active Backglass PuP-Pack)",
-            "Restore Backglass PuP-Pack priority",
-            "PuP Backglass",
-            force_update=True,
-        )
 
     use_pup_scoreview = (not is_desktop) and policy.use_pup_scoreview
     b2s_type_b_fullframe = (not is_desktop) and policy.b2s_type_b_fullframe
@@ -1027,235 +1013,174 @@ def _table_file_transfers(
         cabinet.default_dmd_cutout, matched_sv_plan
     )
     cutout_rect = (cut_x, cut_y, cut_w, cut_h)
-
-    if b2s_type_b_fullframe and b2s_tr is not None and b2s_dmd_img_size is not None:
-        # Never hardlink a .directb2s that we patch in the 10.9 destination
-        b2s_tr.kind = "directb2s_mutable"
-        dest_b2s = b2s_tr.dest
-        sidecar_dest = dest / f"{plan.stem}{B2S_OVERLAY_SIDECAR_SUFFIX}"
-        ov_trs, (bx, by, bw, bh), _dots = build_b2s_overlay_transfers(
-            dest_b2s,
-            sidecar_dest,
-            (cw, ch),
-            cutout_rect,
-            b2s_dmd_img_size,
-            force_update=bool(cabinet.force_dmd_ini),
-        )
-        plan.transfers.extend(ov_trs)
-        _apply_scoreview_ini(
-            B2S_SCOREVIEW_INI_SETTINGS,
-            f"Priority.B2S=40 (3-screen B2S with DMD overlay {bx},{by} {bw}x{bh})",
-            "Prioritize 3-screen B2S on ScoreView (DMD overlay embedded in .directb2s)",
-            "3-screen B2S",
-            force_update=bool(cabinet.force_dmd_ini) or ini_needs_b2s_scoreview_fix(dest / f"{plan.stem}.ini"),
-        )
-        dmd_ini_handled = True
-        plan.warnings.append(
-            f"detected 3-screen B2S ({b2s_dmd_img_size[0]}x{b2s_dmd_img_size[1]}): "
-            f"embedded VPX 10.9 <DMD Target=\"ScoreView\"> overlay ({bx},{by} {bw}x{bh}) in migrated "
-            f"{dest_b2s.name} and set Priority.B2S=40 in {plan.stem}.ini (ignored Popper Menu video)"
-        )
-
-    def _apply_pup_scoreview_ini(desc: str, header_comment: str, origin_label: str) -> None:
-        _apply_scoreview_ini(
-            PUP_SCOREVIEW_INI_SETTINGS,
-            desc,
-            header_comment,
-            origin_label,
-            force_update=bool(cabinet.force_dmd_ini) or ini_needs_pup_scoreview_fix(dest / f"{plan.stem}.ini"),
-        )
-
     existing_nix_png = dest / "medias" / f"(Nixie) {plan.stem}.png"
-
-    if use_pup_scoreview and plan.pup_dir is not None and pup_screens is not None:
-        dmd_ini_handled = True
-        _apply_pup_scoreview_ini(
-            f"Priority.PUP=40 (PuP-Pack ScoreView Screen {pup_screens.scoreview_screen_num})",
-            "Prioritize PuP-Pack videos on ScoreView",
-            "PuP-Pack",
-        )
-        sv_static_img: Path | None = None
-        sv_bg_video: Path | None = None
-        if pup_screens.scoreview_is_popup_only and not is_pupdmd_table and effective_fulldmd in {"pup-video", "nix"}:
-            sv_static_img, sv_bg_video, _ex_sv = _find_dmd_bg_media()
-        pup_trs, displays_note, topper_note, _did = build_real_pup_scoreview_transfers(
-            plan.pup_dir,
-            dest / "pupvideos" / plan.pup_dir.name,
-            pup_screens,
-            is_native_pupdmd=is_pupdmd_table,
-            cutout=cutout_rect,
-            topper_custompos=cabinet.pinup_topper_custompos,
-            bg_video=sv_bg_video,
-            bg_static_img=sv_static_img,
-            existing_nix_png=existing_nix_png,
-            ffmpeg_path=cabinet.ffmpeg_path,
-            bg_mode=effective_fulldmd,
-            dmd_disabled=dmd_is_disabled,
-            force_update=bool(cabinet.force_dmd_ini),
-        )
-        plan.transfers.extend(pup_trs)
-        plan.warnings.append(
-            f"detected PuP-Pack ScoreView (Screen {pup_screens.scoreview_screen_num}): "
-            f"set Priority.PUP=40 in {plan.stem}.ini [ScoreView]{displays_note}{topper_note}"
-        )
-
-    # Plan optional animated video FullDMD PuP-Pack (single-config animated background + displays.pup DMD overlay)
     pup_video_planned = False
-    if (
-        effective_fulldmd == "pup-video"
-        and plan.rom
-        and plan.pup_dir is None
-        and not use_b2s_scoreview
-        and not use_pup_scoreview
-        and not dmd_is_disabled
-    ):
-        _static_img, video_bg, _existing_bg = _find_dmd_bg_media()
-        pup_gen_dir = dest / "pupvideos" / plan.rom
-        has_real_user_pup = (
-            pup_gen_dir.is_dir()
-            and not (pup_gen_dir / FULLDMD_PUP_MARKER).is_file()
-            and _dir_has_real_files(pup_gen_dir)
-        )
-        if video_bg is not None and not has_real_user_pup:
-            plan.transfers.extend(
-                build_fulldmd_pup_transfers(
-                    pup_gen_dir,
-                    video_bg,
-                    cutout_rect,
-                    force_update=bool(cabinet.force_dmd_ini),
-                )
-            )
-            _apply_pup_scoreview_ini(
-                "Priority.PUP=40 (FullDMD video PuP-Pack)",
-                "Prioritize FullDMD video PuP-Pack on ScoreView",
-                "FullDMD PuP-Pack",
-            )
-            pup_video_planned = True
-            dmd_ini_handled = True
-            plan.warnings.append(
-                f"generated pupvideos/{plan.rom} FullDMD video PuP-Pack from {video_bg.name} "
-                f"(Priority.PUP=40; DMD overlay {cut_x},{cut_y} {cut_w}x{cut_h})"
-            )
+    nix_planned = False
 
-    # Patch existing backglass-only PuP-Packs (virtual Topper remap and/or FullDMD background injection)
-    if (
-        not is_desktop
-        and not pup_video_planned
-        and plan.pup_dir is not None
-        and pup_screens is not None
-        and not use_pup_scoreview
-        and not use_b2s_scoreview
-        and not dmd_is_disabled
-    ):
-        patch_static_img: Path | None = None
-        patch_video_bg: Path | None = None
-        if effective_fulldmd in {"pup-video", "nix"}:
-            patch_static_img, patch_video_bg, _ex_bg = _find_dmd_bg_media()
-        bg_trs, _dn, patch_note, did_patch = build_real_pup_scoreview_transfers(
-            plan.pup_dir,
-            dest / "pupvideos" / plan.pup_dir.name,
-            pup_screens,
+    if not is_desktop:
+        # Guard against overwriting an existing user-installed PuP-Pack under dest/pupvideos/<rom>
+        eff_mode_for_sv = effective_fulldmd
+        if eff_mode_for_sv == "pup-video" and plan.pup_dir is None and plan.rom:
+            pup_gen_dir = dest / "pupvideos" / plan.rom
+            if (
+                pup_gen_dir.is_dir()
+                and not (pup_gen_dir / FULLDMD_PUP_MARKER).is_file()
+                and _dir_has_real_files(pup_gen_dir)
+            ):
+                eff_mode_for_sv = "nix"
+
+        sv_res = plan_scoreview_setup(
+            dest_dir=dest,
+            stem=plan.stem,
+            rom=plan.rom,
+            effective_mode=eff_mode_for_sv,
+            policy=policy,
+            pup_off_fallback=bool(cabinet.pup_off_fallback),
+            pup_screens=pup_screens,
+            source_pup_dir=plan.pup_dir,
+            dest_pup_dir=(dest / "pupvideos" / plan.pup_dir.name) if plan.pup_dir is not None else None,
             is_native_pupdmd=is_pupdmd_table,
+            has_dmd=has_dmd,
+            dmd_disabled=dmd_is_disabled,
+            keep_displays_none=keep_displays_none,
+            has_global_dmd_default=has_global_dmd_default,
+            has_global_nodmd_default=has_global_nodmd_default,
+            dest_b2s=b2s_tr.dest if b2s_tr is not None else None,
+            b2s_img_size=b2s_dmd_img_size,
+            canvas=(cw, ch),
             cutout=cutout_rect,
             topper_custompos=cabinet.pinup_topper_custompos,
-            bg_video=patch_video_bg,
-            bg_static_img=patch_static_img,
+            table_static_img=table_static_img,
+            table_video_bg=table_video_bg,
+            existing_nix_bg_rel=existing_nix_bg_rel,
             existing_nix_png=existing_nix_png,
-            ffmpeg_path=cabinet.ffmpeg_path,
-            bg_mode=effective_fulldmd,
-            dmd_disabled=dmd_is_disabled,
-            force_update=bool(cabinet.force_dmd_ini),
-        )
-        if did_patch and bg_trs:
-            plan.transfers.extend(bg_trs)
-            _apply_pup_scoreview_ini(
-                "Priority.PUP=40 (PuP-Pack ScoreView)",
-                "Prioritize PuP-Pack on ScoreView",
-                "PuP-Pack",
-            )
-            pup_video_planned = True
-            dmd_ini_handled = True
-            plan.warnings.append(
-                f"patched migrated pupvideos/{plan.pup_dir.name}: "
-                f"{patch_note} (Priority.PUP=40; DMD overlay {cut_x},{cut_y} {cut_w}x{cut_h})"
-            )
-        elif not did_patch and bg_trs and cabinet.force_dmd_ini:
-            plan.transfers.extend(bg_trs)
-
-    # Clean up obsolete migrator FullDMD PuP-Packs and stale migrator .nix / _Popper.ini files
-    if use_pup_scoreview or pup_video_planned or use_b2s_scoreview:
-        plan.transfers.extend(
-            build_fulldmd_cleanup_transfers(
-                dest,
-                plan.stem,
-                remove_pup=use_b2s_scoreview,
-                remove_nix=True,
-                only_migrator_nix=True,
-                reason_suffix=" (ScoreView owned by PuP/B2S)",
-            )
-        )
-    elif effective_fulldmd in {"none", "nix"} and cabinet.force_dmd_ini:
-        plan.transfers.extend(
-            build_fulldmd_cleanup_transfers(
-                dest,
-                plan.stem,
-                remove_pup=True,
-                remove_nix=(effective_fulldmd == "none"),
-                only_migrator_nix=True,
-            )
-        )
-        if effective_fulldmd == "none":
-            ini_existing = dest / f"{plan.stem}.ini"
-            if ini_existing.is_file():
-                try:
-                    cur_sv = read_ini_values(ini_existing).get("scoreview", {})
-                except OSError:
-                    cur_sv = {}
-                if cur_sv.get("priority.pup") or cur_sv.get("priority.nixie"):
-                    _apply_scoreview_ini(
-                        PLAIN_SCOREVIEW_INI_CLEANUP,
-                        "clear Priority.PUP / Priority.Nixie (FullDMD Off)",
-                        "Restore global ScoreView priorities",
-                        "FullDMD Off",
-                        force_update=True,
-                    )
-
-    # Plan optional static PNG Nixie .nix FullDMD layout (static background image + DMD cutout)
-    nix_planned = False
-    if (
-        effective_fulldmd in {"nix", "pup-video"}
-        and not pup_video_planned
-        and not use_b2s_scoreview
-        and not use_pup_scoreview
-        and not dmd_is_disabled
-    ):
-        static_img, video_bg, existing_bg_rel = _find_dmd_bg_media()
-        nix_trs, nix_warns, nix_planned = build_nix_layout_transfers(
-            dest,
-            plan.stem,
-            (cw, ch),
-            cutout_rect,
-            static_img=static_img,
-            video_bg=video_bg,
-            existing_bg_rel=existing_bg_rel,
             planned_transfers=plan.transfers,
             ffmpeg_path=cabinet.ffmpeg_path,
             force_update=bool(cabinet.force_dmd_ini),
+            skip_unchanged=False,
         )
-        plan.transfers.extend(nix_trs)
-        plan.warnings.extend(nix_warns)
-        if nix_planned:
+
+        # Backglass priority INI
+        if sv_res.backglass_ini:
+            if policy.backglass_needs_b2s_priority and pup_screens is not None and b2s_tr is not None:
+                _apply_table_ini_section(
+                    "Backglass",
+                    sv_res.backglass_ini,
+                    "Priority.B2S=40 (PuP Screen 2 has no background; prioritize .directb2s)",
+                    "Prioritize .directb2s over empty/popup-only PuP-Pack Backglass",
+                    "B2S Backglass",
+                    force_update=bool(cabinet.force_dmd_ini) or ini_needs_b2s_backglass_fix(dest / f"{plan.stem}.ini"),
+                )
+                if pup_screens.backglass_popup_child_count > 0:
+                    plan.warnings.append(
+                        f"detected PuP-Pack Backglass Screen 2 with no background "
+                        f"({pup_screens.backglass_popup_child_count} ForcePop overlay screen(s)) alongside {b2s_tr.dest.name}: "
+                        f"set [Backglass] Priority.B2S=40 in {plan.stem}.ini so VPX 10.9 renders the .directb2s backglass "
+                        "instead of black (VPX 10.9 RC2 cannot composite PuP ForcePop clips over live B2S)"
+                    )
+                else:
+                    plan.warnings.append(
+                        f"detected PuP-Pack Backglass Screen 2 active/ForceBack with no media or triggers alongside {b2s_tr.dest.name}: "
+                        f"set [Backglass] Priority.B2S=40 in {plan.stem}.ini so VPX 10.9 renders the .directb2s backglass instead of black"
+                    )
+            else:
+                _apply_table_ini_section(
+                    "Backglass",
+                    sv_res.backglass_ini,
+                    "clear stale [Backglass] Priority.B2S=40 (active Backglass PuP-Pack)",
+                    "Restore Backglass PuP-Pack priority",
+                    "PuP Backglass",
+                    force_update=True,
+                )
+
+        # Never hardlink a .directb2s that we patch in the 10.9 destination (primary OR PuP-Off fallback)
+        if sv_res.used_b2s_overlay and b2s_tr is not None:
+            b2s_tr.kind = "directb2s_mutable"
+
+        # Add planned transfers & warnings (skip plain-mode removals unless force_dmd_ini is set on re-runs)
+        if sv_res.used_pup_scoreview or use_b2s_scoreview or sv_res.used_nix or cabinet.force_dmd_ini:
+            plan.transfers.extend(sv_res.transfers)
+        else:
+            # Even without force_dmd_ini, keep non-cleanup transfers (if any)
+            plan.transfers.extend(tr for tr in sv_res.transfers if tr.action != "REMOVE")
+        plan.warnings.extend(sv_res.warnings)
+
+        # Apply [ScoreView] INI section
+        ini_dest = dest / f"{plan.stem}.ini"
+        if sv_res.used_pup_scoreview:
+            pup_video_planned = True
+            dmd_ini_handled = True
             _apply_scoreview_ini(
-                NIXIE_SCOREVIEW_INI_SETTINGS,
-                "Priority.Nixie=40 (Static PNG .nix FullDMD)",
+                sv_res.scoreview_ini or PUP_SCOREVIEW_INI_SETTINGS,
+                sv_res.scoreview_ini_note or "Priority.PUP=40",
+                "Prioritize PuP-Pack on ScoreView",
+                "PuP-Pack",
+                force_update=bool(cabinet.force_dmd_ini)
+                or ini_needs_pup_scoreview_fix(ini_dest, expected_fallback=sv_res.pup_off_mode_applied),
+            )
+            fb_msg = (
+                f" (PuP-Off fallback: {sv_res.pup_off_mode_applied})"
+                if sv_res.pup_off_mode_applied in {"b2s", "nix", "global-default"}
+                else ""
+            )
+            if use_pup_scoreview and pup_screens is not None:
+                plan.warnings.append(
+                    f"detected PuP-Pack ScoreView (Screen {pup_screens.scoreview_screen_num}): "
+                    f"set Priority.PUP=40 in {plan.stem}.ini [ScoreView]{fb_msg}"
+                )
+            elif plan.pup_dir is None and plan.rom:
+                plan.warnings.append(
+                    f"generated pupvideos/{plan.rom} FullDMD video PuP-Pack "
+                    f"(Priority.PUP=40; DMD overlay {cut_x},{cut_y} {cut_w}x{cut_h}){fb_msg}"
+                )
+        elif b2s_type_b_fullframe and sv_res.used_b2s_overlay and b2s_tr is not None and b2s_dmd_img_size is not None:
+            dmd_ini_handled = True
+            _apply_scoreview_ini(
+                sv_res.scoreview_ini or B2S_SCOREVIEW_INI_SETTINGS,
+                "Priority.B2S=40 (3-screen B2S with DMD overlay)",
+                "Prioritize 3-screen B2S on ScoreView (DMD overlay embedded in .directb2s)",
+                "3-screen B2S",
+                force_update=bool(cabinet.force_dmd_ini) or ini_needs_b2s_scoreview_fix(ini_dest),
+            )
+            plan.warnings.append(
+                f"detected 3-screen B2S ({b2s_dmd_img_size[0]}x{b2s_dmd_img_size[1]}): "
+                f"embedded VPX 10.9 <DMD Target=\"ScoreView\"> overlay in migrated "
+                f"{b2s_tr.dest.name} and set Priority.B2S=40 in {plan.stem}.ini (ignored Popper Menu video)"
+            )
+        elif sv_res.used_nix:
+            nix_planned = True
+            dmd_ini_handled = True
+            _apply_scoreview_ini(
+                sv_res.scoreview_ini or NIXIE_SCOREVIEW_INI_SETTINGS,
+                sv_res.scoreview_ini_note or "Priority.Nixie=40 (Static PNG .nix FullDMD)",
                 "Prioritize Nixie static FullDMD layout on ScoreView",
                 "Nixie FullDMD",
-                force_update=bool(cabinet.force_dmd_ini) or ini_needs_nixie_scoreview_fix(dest / f"{plan.stem}.ini"),
+                force_update=bool(cabinet.force_dmd_ini) or ini_needs_nixie_scoreview_fix(ini_dest),
             )
-            dmd_ini_handled = True
             plan.warnings.append(
-                f"generated {plan.stem}.nix FullDMD layout (Priority.Nixie=40; static background; cutout {cut_x},{cut_y} {cut_w}x{cut_h})"
+                f"generated {plan.stem}.nix ({sv_res.scoreview_ini_note}; cutout {cut_x},{cut_y} {cut_w}x{cut_h})"
             )
+        elif sv_res.scoreview_ini and ini_dest.is_file():
+            try:
+                cur_sv = read_ini_values(ini_dest).get("scoreview", {})
+            except OSError:
+                cur_sv = {}
+            needs_cleanup = bool(
+                cur_sv.get("priority.pup")
+                or cur_sv.get("priority.nixie")
+                or (
+                    (has_global_dmd_default or has_global_nodmd_default)
+                    and (cur_sv.get("priority.b2s") or cur_sv.get("scoreviewwndx"))
+                )
+            )
+            if needs_cleanup and (cabinet.force_dmd_ini or has_global_dmd_default or has_global_nodmd_default):
+                _apply_scoreview_ini(
+                    sv_res.scoreview_ini,
+                    sv_res.scoreview_ini_note or "clear ScoreView priorities",
+                    "Restore global ScoreView priorities",
+                    "ScoreView Cleanup",
+                    force_update=True,
+                )
 
     if not is_desktop and not use_pup_scoreview and not b2s_type_b_fullframe and (
         matched_dmd_ov is not None
@@ -1328,7 +1253,7 @@ def _table_file_transfers(
                 # `<TableName>.nix` already positions the DMD inside the full 3rd-screen ScoreView, so
                 # skip writing a windowed 4:1 cutout into `<TableName>.ini`.
                 is_windowed_cutout = sv.settings.get("ScoreViewFullScreen") == "0" and "ScoreViewDisplay" not in sv.settings
-                if not ((pup_video_planned or nix_planned) and is_windowed_cutout):
+                if not ((pup_video_planned or nix_planned or (has_dmd and has_global_dmd_default)) and is_windowed_cutout):
                     target_ini = f"{plan.stem}.ini"
                     _apply_scoreview_ini(
                         sv.settings,
@@ -2540,6 +2465,11 @@ class Cabinet:
     force_dmd_ini: bool = False
     fulldmd_mode: str = "none"
     cabinet_profile: str = "3-screen"
+    pup_off_fallback: bool = False
+    default_dmd_bg: Path | None = None
+    default_nodmd_bg: Path | None = None
+    default_dmd_rect: tuple[int, int, int, int] | None = None
+    nixie_layout_folder: Path | None = None
     generate_nix: bool = False
     ffmpeg_path: str | None = None
     default_dmd_cutout: tuple[int, int, int, int, int, int] = (1920, 1080, 72, 588, 1776, 444)
@@ -2593,6 +2523,13 @@ class Cabinet:
             )
         )
         gen_nix = fulldmd_mode in {"nix", "pup-video"}
+        pup_off_fallback = (not is_desktop) and bool(getattr(args, "pup_off_fallback", False))
+        raw_def_dmd = getattr(args, "default_dmd_bg", None)
+        raw_def_nodmd = getattr(args, "default_nodmd_bg", None)
+        default_dmd_bg_p = Path(str(raw_def_dmd)) if (not is_desktop and raw_def_dmd and str(raw_def_dmd).strip()) else None
+        default_nodmd_bg_p = Path(str(raw_def_nodmd)) if (not is_desktop and raw_def_nodmd and str(raw_def_nodmd).strip()) else None
+        default_dmd_rect = parse_rect_4(getattr(args, "default_dmd_rect", None))
+        raw_nlf = getattr(args, "nixie_layout_folder", None)
         raw_dmd_origin = getattr(args, "dmd_origin", None)
         explicit_dmd_origin: tuple[int, int] | None = None
         if raw_dmd_origin:
@@ -2641,12 +2578,24 @@ class Cabinet:
                 sv_origin = ini_sv_origin
                 if sv_origin is None and default_dmd_mon is not None:
                     sv_origin = (default_dmd_mon.left, default_dmd_mon.top)
-        if gen_nix and not media_only:
+        need_ffmpeg = gen_nix or (
+            default_dmd_bg_p is not None and default_dmd_bg_p.suffix.casefold() in NIX_VIDEO_EXT
+        ) or (
+            default_nodmd_bg_p is not None and default_nodmd_bg_p.suffix.casefold() in NIX_VIDEO_EXT
+        )
+        if need_ffmpeg and not media_only:
             ffmpeg_bin = find_ffmpeg(
                 pup_root=layout.pup_root,
                 media_root=layout.media_root,
                 vpx_root=layout.vpx_root,
                 scan_root=Path(args.scan_root) if getattr(args, "scan_root", None) else None,
+            )
+        resolved_nixie_folder: Path | None = None
+        if (not is_desktop) and (default_dmd_bg_p is not None or default_nodmd_bg_p is not None or (raw_nlf and str(raw_nlf).strip())):
+            resolved_nixie_folder = resolve_nixie_layout_folder(
+                layout.dest,
+                explicit_folder=raw_nlf,
+                vpx109_ini_path=detected_vpx109_ini,
             )
         default_cutout = resolve_default_dmd_cutout(
             default_dmd_mon, dmd_global_ov, pinup_dmd_rect, sv_origin
@@ -2682,6 +2631,7 @@ class Cabinet:
                 display_ids_by_origin=vpx_display_ids,
                 off_cabinet=is_backup,
                 cabinet_profile=cabinet_profile,
+                nixie_layout_folder=resolved_nixie_folder,
             )
         )
         raw_pac_key = getattr(args, "pac_key", None)
@@ -2738,6 +2688,11 @@ class Cabinet:
             force_dmd_ini=force_dmd,
             fulldmd_mode=fulldmd_mode,
             cabinet_profile=cabinet_profile,
+            pup_off_fallback=pup_off_fallback,
+            default_dmd_bg=default_dmd_bg_p,
+            default_nodmd_bg=default_nodmd_bg_p,
+            default_dmd_rect=default_dmd_rect,
+            nixie_layout_folder=resolved_nixie_folder,
             generate_nix=gen_nix,
             ffmpeg_path=ffmpeg_bin,
             default_dmd_cutout=default_cutout,

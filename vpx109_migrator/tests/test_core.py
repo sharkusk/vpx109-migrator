@@ -3599,5 +3599,196 @@ def run_self_test() -> int:
         jp_res = execute_109_plans(jp_plans, dry_run=False)
         assert jp_res["counts"]["removed"] >= 1 and not (jp_pup / "displays.pup").exists(), jp_res
         assert scan_109_tables(jp_dest, jp_ctx)[0].needs_attention is False
+
+        # 16) Centralized [Plugin.Nixie] LayoutFolder sync + built-in non-DMD preservation + VPinballX.ini Health Check
+        from ..displays import (
+            inspect_nixie_layout_folder,
+            sync_nixie_layout_folder,
+        )
+        from ..script_parser import table_has_dmd
+
+        nlf_root = sv_root / "nixie_defaults_test"
+        builtin_dir = nlf_root / "vpx109" / "plugins" / "nixie" / "layouts"
+        builtin_dir.mkdir(parents=True)
+        (builtin_dir / "lay4x1-dmd128x32.nix").write_text("- ScoreView\n\tWidth: 128\n", encoding="utf-8")
+        (builtin_dir / "lay16x9-lcd.nix").write_text("- ScoreView\n\tWidth: 16\n", encoding="utf-8")
+        (builtin_dir / "Glass-LCD.webp").write_bytes(b"RIFFWEBP")
+        def_dmd_img = nlf_root / "my_dmd_bezel.png"
+        def_nodmd_img = nlf_root / "my_em_bg.png"
+        def_dmd_img.write_bytes(png_1920)
+        def_nodmd_img.write_bytes(png_1920)
+        layout_folder = nlf_root / "vpx109" / "NixieLayouts"
+        vpx_ini_nlf = nlf_root / "VPinballX.ini"
+        vpx_ini_nlf.write_text("[ScoreView]\nPriority.Nixie = 30\n", encoding="utf-8")
+
+        sync1 = sync_nixie_layout_folder(
+            layout_folder,
+            default_dmd_bg=def_dmd_img,
+            default_nodmd_bg=def_nodmd_img,
+            canvas_w=1920,
+            canvas_h=1080,
+            cut_x=100,
+            cut_y=500,
+            cut_w=1720,
+            cut_h=430,
+            builtin_layouts_dir=builtin_dir,
+        )
+        assert sync1.dmd_active and sync1.nodmd_active, sync1
+        assert (layout_folder / "default-dmd.nix").is_file()
+        assert (layout_folder / "default-nodmd.nix").is_file()
+        assert (layout_folder / "lay16x9-lcd.nix").is_file() and (layout_folder / "Glass-LCD.webp").is_file()
+        assert not (layout_folder / "lay4x1-dmd128x32.nix").exists()
+        dmd_nix_txt = (layout_folder / "default-dmd.nix").read_text(encoding="utf-8")
+        nodmd_nix_txt = (layout_folder / "default-nodmd.nix").read_text(encoding="utf-8")
+        assert "- Picture:" in dmd_nix_txt and "- DMD:" in dmd_nix_txt and "Rect: [100, 500, 1720, 430]" in dmd_nix_txt
+        assert "- Picture:" in nodmd_nix_txt and "- DMD:" not in nodmd_nix_txt
+
+        # Tier-1 VPinballX.ini check detects missing [Plugin.Nixie] LayoutFolder and fixes it cleanly
+        chk_nlf = inspect_vpx109_ini(vpx_ini_nlf, nixie_layout_folder=layout_folder)
+        nlf_fix = next((fx for fx in chk_nlf.fixes if fx.id == "nixie_layout_folder"), None)
+        assert nlf_fix is not None and nlf_fix.needs_fix and nlf_fix.tier == 1, chk_nlf
+        apply_vpx109_ini_fixes(vpx_ini_nlf, [nlf_fix])
+        nlf_status = inspect_nixie_layout_folder(layout_folder, vpx109_ini_path=vpx_ini_nlf, builtin_source_dir=builtin_dir)
+        assert nlf_status.ini_matches and nlf_status.has_dmd_default and nlf_status.has_nodmd_default
+        assert nlf_status.dmd_rect == (100, 500, 1720, 430)
+
+        # Clearing Default With-DMD removes default-dmd.nix and restores built-in lay4x1-dmd128x32.nix
+        sync2 = sync_nixie_layout_folder(
+            layout_folder,
+            default_dmd_bg=None,
+            default_nodmd_bg=def_nodmd_img,
+            builtin_layouts_dir=builtin_dir,
+        )
+        assert not sync2.dmd_active and sync2.nodmd_active
+        assert not (layout_folder / "default-dmd.nix").exists()
+        assert (layout_folder / "lay4x1-dmd128x32.nix").is_file()
+        assert (layout_folder / "default-nodmd.nix").is_file()
+
+        # Re-enable both defaults for Test 17
+        sync_nixie_layout_folder(
+            layout_folder,
+            default_dmd_bg=def_dmd_img,
+            default_nodmd_bg=def_nodmd_img,
+            builtin_layouts_dir=builtin_dir,
+        )
+
+        # 17) Dual-State ScoreView (PuP ON + PuP OFF 40->35->30) + EM No-DMD + Plain-DMD Opt-Out across Migrate & Manage 10.9
+        # Verify table_has_dmd() accurately distinguishes PinMAME, FlexDMD, and EM tables
+        em_script = "Option Explicit\nSub Table1_Init()\n  Score = 0\nEnd Sub\n"
+        flex_script = 'Set FlexDMD = CreateObject("FlexDMD.FlexDMD")\nFlexDMD.Run = True\n'
+        assert table_has_dmd(parse_script(em_script), em_script) is False
+        assert table_has_dmd(parse_script(flex_script), flex_script) is True
+
+        ds_root = sv_root / "dual_state_test"
+        ds_src_tables = ds_root / "src108" / "Tables"
+        ds_src_pup = ds_root / "PinUPSystem" / "PUPVideos"
+        ds_src_media = ds_root / "PinUPSystem" / "POPMedia" / "Visual Pinball X" / "Menu"
+        ds_dest_mig = ds_root / "dest_mig" / "Tables"
+        ds_dest_m109 = ds_root / "dest_m109" / "Tables"
+        for d in (ds_src_tables, ds_src_pup / "taf_l7", ds_src_media, ds_dest_mig, ds_dest_m109):
+            d.mkdir(parents=True, exist_ok=True)
+
+        # Table A: Real PuP-Pack + 3-screen Type B .directb2s (should get Priority.PUP=40, Priority.B2S=35 + B2S <DMD> overlay)
+        taf_vpx_bytes = build_compound_file(
+            {"GameStg": {"GameData": b'Const cGameName = "taf_l7"\nLoadVPM "01560000", "wpc.vbs", 3.26\n'}}
+        )
+        (ds_src_tables / "AddamsDual.vpx").write_bytes(taf_vpx_bytes)
+        taf_b2s_xml = (
+            '<DirectB2SData Version="1.0"><Images><DMDImage Value="'
+            + base64.b64encode(png_1920).decode("ascii")
+            + '" /></Images></DirectB2SData>'
+        )
+        (ds_src_tables / "AddamsDual.directb2s").write_text(taf_b2s_xml, encoding="utf-8")
+        (ds_src_pup / "taf_l7" / "screens.pup").write_text(
+            "ScreenNum,ScreenDes,PlayList,PlayFile,Loopit,Active,Priority,CustomPos\r\n"
+            "2,Backglass,BG,bg.mp4,1,ForceBack,,\r\n"
+            "5,FullDMD,DMD,sv.mp4,1,ForceBack,,\r\n",
+            encoding="utf-8",
+        )
+        # Table B: Standard DMD with NO table media (inherits centralized default-dmd.nix)
+        (ds_src_tables / "PlainDmdCab.vpx").write_bytes(
+            build_compound_file({"GameStg": {"GameData": b'Const cGameName = "afm_113b"\nLoadVPM "01560000", "wpc.vbs", 3.26\n'}})
+        )
+        # Table C: EM / No-DMD table with NO table media (inherits centralized default-nodmd.nix)
+        (ds_src_tables / "ClassicEM.vpx").write_bytes(
+            build_compound_file({"GameStg": {"GameData": em_script.encode("utf-8")}})
+        )
+
+        # Run Migrate with pup_off_fallback=True and global defaults
+        ds_cab = make_cabinet(
+            tables=ds_src_tables,
+            dest=ds_dest_mig,
+            pupvideos={"taf_l7": ds_src_pup / "taf_l7"},
+            fulldmd_mode="pup-video",
+            pup_off_fallback=True,
+            default_dmd_bg=def_dmd_img,
+            default_nodmd_bg=def_nodmd_img,
+            nixie_layout_folder=layout_folder,
+            copy_media=False,
+        )
+        p_taf = analyze_table(ds_src_tables / "AddamsDual.vpx", ds_cab, {})
+        b2s_tr_taf = next(tr for tr in p_taf.transfers if tr.dest.name == "AddamsDual.directb2s" and tr.action != "UPDATE")
+        assert b2s_tr_taf.kind == "directb2s_mutable", b2s_tr_taf
+        assert any(tr.kind == "directb2s_overlay" for tr in p_taf.transfers), p_taf.transfers
+        for tr in p_taf.transfers:
+            execute_transfer(tr, dry_run=False)
+        taf_sv_ini = read_ini_values(ds_dest_mig / "AddamsDual" / "AddamsDual.ini").get("scoreview", {})
+        assert taf_sv_ini.get("priority.pup") == "40" and taf_sv_ini.get("priority.b2s") == "35", taf_sv_ini
+
+        # Parity check in Manage 10.9 on identical 10.9 folders
+        for stem_cp in ("PlainDmdCab", "ClassicEM"):
+            (ds_dest_mig / stem_cp).mkdir(parents=True, exist_ok=True)
+            (ds_dest_mig / stem_cp / f"{stem_cp}.vpx").write_bytes((ds_src_tables / f"{stem_cp}.vpx").read_bytes())
+
+        ds_ctx = build_manage109_context(
+            ds_dest_mig,
+            pup_off_fallback=True,
+            default_dmd_bg=def_dmd_img,
+            default_nodmd_bg=def_nodmd_img,
+            nixie_layout_folder=layout_folder,
+            vpx109_ini_path=vpx_ini_nlf,
+        )
+        ds_scan = {t.stem: t for t in scan_109_tables(ds_dest_mig, ds_ctx)}
+        assert ds_scan["AddamsDual"].scoreview_mode == "pup-real", ds_scan["AddamsDual"]
+        assert ds_scan["AddamsDual"].pup_off_mode == "b2s-overlay", ds_scan["AddamsDual"]
+        assert ds_scan["PlainDmdCab"].scoreview_mode == "global-default-dmd", ds_scan["PlainDmdCab"]
+        assert ds_scan["ClassicEM"].has_dmd is False and ds_scan["ClassicEM"].scoreview_mode == "global-default-nodmd", ds_scan["ClassicEM"]
+
+        # Per-table Plain-DMD opt-out overrides LayoutFolder with picture-less .nix, then Global Default reset cleans it back up
+        optout_plans = plan_109_display_actions(
+            [ds_scan["PlainDmdCab"]], ds_ctx, mode_overrides={"PlainDmdCab": "plain-dmd"}
+        )
+        execute_109_plans(optout_plans, dry_run=False)
+        plain_nix = (ds_dest_mig / "PlainDmdCab" / "PlainDmdCab.nix").read_text(encoding="utf-8")
+        assert "# bg-source: plain-dmd" in plain_nix and "- DMD:" in plain_nix and "- Picture:" not in plain_nix
+        assert scan_109_tables(ds_dest_mig, ds_ctx, only=["PlainDmdCab"])[0].scoreview_mode == "plain-dmd"
+
+        reset_plans = plan_109_display_actions(
+            scan_109_tables(ds_dest_mig, ds_ctx, only=["PlainDmdCab"]),
+            ds_ctx,
+            mode_overrides={"PlainDmdCab": "global-default"},
+        )
+        execute_109_plans(reset_plans, dry_run=False)
+        assert not (ds_dest_mig / "PlainDmdCab" / "PlainDmdCab.nix").exists()
+        assert scan_109_tables(ds_dest_mig, ds_ctx, only=["PlainDmdCab"])[0].scoreview_mode == "global-default-dmd"
+
+        # Config INI round-trip for v1.2.0 options
+        cfg_120 = render_config_ini(
+            {},
+            dest_tables=str(ds_dest_mig),
+            pup_off_fallback=True,
+            default_dmd_bg=str(def_dmd_img),
+            default_nodmd_bg=str(def_nodmd_img),
+            default_dmd_rect="100,500,1720,430",
+            nixie_layout_folder=str(layout_folder),
+        )
+        cfg_120_path = ds_root / "migrate_vpx109.ini"
+        cfg_120_path.write_text(cfg_120, encoding="utf-8")
+        loaded_120 = load_config_ini(cfg_120_path)
+        assert loaded_120.options.get("pup_off_fallback") is True
+        assert loaded_120.options.get("default_dmd_bg") == str(def_dmd_img)
+        assert loaded_120.options.get("default_nodmd_bg") == str(def_nodmd_img)
+        assert loaded_120.options.get("default_dmd_rect") == "100,500,1720,430"
+        assert loaded_120.options.get("nixie_layout_folder") == str(layout_folder)
     print("self-test passed")
     return 0

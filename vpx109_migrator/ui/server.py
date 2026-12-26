@@ -264,6 +264,19 @@ def make_handler(state: MigratorAppState, shutdown_fn: Any) -> type[BaseHTTPRequ
             if path == "/api/retired":
                 self._send_json(state.list_retired())
                 return
+            if path == "/api/manage109/preview-default":
+                qs = parse_qs(urlparse(self.path).query)
+                kind = (qs.get("kind") or [""])[0].strip()
+                path_ov = (qs.get("path") or [""])[0].strip()
+                prev = state.get_default_bg_preview(kind, path_override=path_ov)
+                if prev is None:
+                    self._send_json({"error": "No default background preview available."}, HTTPStatus.NOT_FOUND)
+                    return
+                if "bytes" in prev:
+                    self._send_bytes(prev["bytes"], prev["mime"])
+                else:
+                    self._send_file_range(prev["file"], prev["mime"])
+                return
             if path == "/api/manage109/dmd-preview":
                 qs = parse_qs(urlparse(self.path).query)
                 stem = (qs.get("stem") or [""])[0].strip()
@@ -522,11 +535,32 @@ def make_handler(state: MigratorAppState, shutdown_fn: Any) -> type[BaseHTTPRequ
                     overrides = body.get("overrides")
                     if overrides is not None and not isinstance(overrides, dict):
                         raise ValueError("overrides must be an object mapping table stem to mode.")
+                    fb_overrides = body.get("fallback_overrides")
+                    if fb_overrides is not None and not isinstance(fb_overrides, dict):
+                        raise ValueError("fallback_overrides must be an object mapping table stem to fallback mode.")
+                    pup_off_arg = body.get("pup_off_fallback")
                     res = state.manage109_display(
                         fulldmd_mode=str(body.get("fulldmd_mode") or "pup-video"),
                         stems=[str(s) for s in stems],
                         overrides={str(k): str(v) for k, v in overrides.items()} if overrides else None,
+                        pup_off_fallback=bool(pup_off_arg) if pup_off_arg is not None else None,
+                        fallback_overrides={str(k): str(v) for k, v in fb_overrides.items()} if fb_overrides else None,
                         dry_run=bool(body.get("dry_run", True)),
+                    )
+                    self._send_json(res)
+                    return
+                if path == "/api/manage109/global-defaults":
+                    dmd_rect_arg = body.get("dmd_rect")
+                    res = state.manage109_save_global_defaults(
+                        default_dmd_bg=body.get("default_dmd_bg") if "default_dmd_bg" in body else None,
+                        default_nodmd_bg=body.get("default_nodmd_bg") if "default_nodmd_bg" in body else None,
+                        dmd_rect=[int(v) for v in dmd_rect_arg] if isinstance(dmd_rect_arg, list) else None,
+                        nixie_layout_folder=body.get("nixie_layout_folder") if "nixie_layout_folder" in body else None,
+                        pup_off_fallback=bool(body["pup_off_fallback"]) if "pup_off_fallback" in body else None,
+                        keep_existing_dmd_image=bool(body.get("keep_existing_dmd_image", False)),
+                        keep_existing_nodmd_image=bool(body.get("keep_existing_nodmd_image", False)),
+                        update_vpx109_ini=bool(body.get("update_vpx109_ini", True)),
+                        dry_run=bool(body.get("dry_run", False)),
                     )
                     self._send_json(res)
                     return
