@@ -3410,5 +3410,62 @@ def run_self_test() -> int:
         assert fp_res["FlashNonDmd"].scoreview_mode == "b2s-native" and not fp_res["FlashNonDmd"].needs_attention, fp_res["FlashNonDmd"]
         assert fp_res["TaxiTopperB2S"].scoreview_mode == "b2s-native" and not fp_res["TaxiTopperB2S"].needs_attention, fp_res["TaxiTopperB2S"]
         assert fp_res["BeatlesPlain"].scoreview_mode == "plain" and not fp_res["BeatlesPlain"].needs_attention, fp_res["BeatlesPlain"]
+
+        # 14) Shared Migrate / Manage 10.9 parity:
+        #     (a) Manage 10.9 resolves conditional/last cGameName + local scripts/*.vbs includes
+        #     (b) Manage 10.9 detects missing <Table>.ini on standalone native 3-screen B2S and creates Priority.B2S=40
+        #     (c) Manage 10.9 detects underscore-prefix ROM zips needing pinmame/alias.txt (e.g. poto -> poto_a32)
+        par_dest = sv_root / "m109_parity_dest"
+        # (a) Local scripts/*.vbs + conditional ROM + prefix zip (poto -> poto_a32)
+        par_a = par_dest / "PhantomDirect"
+        (par_a / "scripts").mkdir(parents=True)
+        (par_a / "pinmame" / "roms").mkdir(parents=True)
+        (par_a / "scripts" / "phantom_defs.vbs").write_text(
+            'If True Then\n  cGameName = "poto"\nEnd If\n', encoding="utf-8"
+        )
+        (par_a / "PhantomDirect.vpx").write_bytes(
+            build_compound_file(
+                {
+                    "GameStg": {
+                        "GameData": (
+                            b'ExecuteGlobal GetTextFile("phantom_defs.vbs")\n'
+                            b'LoadVPM "01560000", "de.vbs", 3.26\n'
+                        )
+                    }
+                }
+            )
+        )
+        (par_a / "pinmame" / "roms" / "poto_a32.zip").write_bytes(b"PK\x05\x06" + b"\x00" * 18)
+        # (b) Standalone native 3-screen B2S with NO .ini file at all
+        par_b = par_dest / "DinerNoIni"
+        par_b.mkdir(parents=True)
+        (par_b / "DinerNoIni.vpx").write_bytes(
+            build_compound_file({"GameStg": {"GameData": b'Const cGameName = "diner_l4"\n'}})
+        )
+        b2s_self_contained_xml = (
+            '<DirectB2SData Version="1.0"><Scores><Score Parent="DMD" Digits="7" /></Scores>'
+            '<Images><DMDImage Value="' + base64.b64encode(png_1920).decode("ascii") + '" /></Images></DirectB2SData>'
+        )
+        (par_b / "DinerNoIni.directb2s").write_text(b2s_self_contained_xml, encoding="utf-8")
+
+        par_ctx = build_manage109_context(par_dest)
+        par_scan = {t.stem: t for t in scan_109_tables(par_dest, par_ctx)}
+        assert par_scan["PhantomDirect"].rom == "poto", par_scan["PhantomDirect"]
+        assert par_scan["PhantomDirect"].needs_attention is True, par_scan["PhantomDirect"]
+        assert "poto_a32" in par_scan["PhantomDirect"].attention_reason, par_scan["PhantomDirect"]
+        assert par_scan["DinerNoIni"].scoreview_mode == "b2s-native", par_scan["DinerNoIni"]
+        assert par_scan["DinerNoIni"].needs_attention is True, par_scan["DinerNoIni"]
+        assert "Priority.B2S" in par_scan["DinerNoIni"].attention_reason, par_scan["DinerNoIni"]
+
+        par_res = execute_109_plans(
+            plan_109_display_actions(list(par_scan.values()), par_ctx, fulldmd_mode="none"),
+            dry_run=False,
+        )
+        assert par_res["counts"]["failed"] == 0, par_res
+        assert "poto,poto_a32" in (par_a / "pinmame" / "alias.txt").read_text(encoding="utf-8")
+        assert read_ini_values(par_b / "DinerNoIni.ini").get("scoreview", {}).get("priority.b2s") == "40"
+        par_rescan = {t.stem: t for t in scan_109_tables(par_dest, par_ctx)}
+        assert not par_rescan["PhantomDirect"].needs_attention, par_rescan["PhantomDirect"]
+        assert not par_rescan["DinerNoIni"].needs_attention, par_rescan["DinerNoIni"]
     print("self-test passed")
     return 0

@@ -18,6 +18,7 @@ from .models import (
     CGAME_ASSIGN_RE,
     CGAME_COMPARE_RE,
     CONTROL_RE,
+    CORE_VBS,
     ELSE_RE,
     END_IF_RE,
     END_SELECT_RE,
@@ -597,6 +598,123 @@ def parse_script(text: str) -> ScriptInfo:
 
     info.alternate_roms.extend(commented_rom_names(text))
     return info
+
+
+def merge_included_scripts(
+    text: str,
+    info: ScriptInfo,
+    scripts_map: dict[str, Path],
+    *,
+    max_includes: int = 30,
+) -> tuple[str, list[str], list[str]]:
+    """Follow non-core ``ExecuteGlobal GetTextFile(...)`` includes and merge into ``info``.
+
+    Shared by both Migrate (``planner.py``) and Manage 10.9 (``manage109.py``) so
+    tables that declare ``cGameName`` or PuP/DMD helpers inside external ``.vbs``
+    files resolve identically in both workflows.
+
+    Returns ``(combined_script_text, included_filenames, missing_filenames)``.
+    """
+
+    included: list[str] = []
+    missing: list[str] = []
+    seen_includes: set[str] = set()
+    queue = list(info.includes)
+    combined = text
+    while queue and len(seen_includes) < max_includes:
+        filename = queue.pop(0)
+        key = filename.casefold()
+        if key in seen_includes:
+            continue
+        seen_includes.add(key)
+        if key in CORE_VBS:
+            continue
+        path = scripts_map.get(key)
+        if path is None:
+            missing.append(filename)
+            continue
+        included.append(filename)
+        try:
+            extra_text = read_text(path)
+        except OSError:
+            continue
+        extra = parse_script(extra_text)
+        info.music.extend(extra.music)
+        info.music_folders.extend(extra.music_folders)
+        info.music_prefixes.extend(extra.music_prefixes)
+        info.dynamic_music += extra.dynamic_music
+        info.project_folders.extend(extra.project_folders)
+        info.quoted.extend(extra.quoted)
+        info.pup_packs.extend(extra.pup_packs)
+        info.conditional_roms.extend(extra.conditional_roms)
+        info.alternate_roms.extend(extra.alternate_roms)
+        info.vpreg_keys.extend(extra.vpreg_keys)
+        info.uses_vpreg = info.uses_vpreg or extra.uses_vpreg
+        info.uses_vpinmame = info.uses_vpinmame or extra.uses_vpinmame
+        info.uses_vpinspa = info.uses_vpinspa or extra.uses_vpinspa
+        if not info.roms:
+            info.roms.extend(extra.roms)
+        if not info.game_name_literals:
+            info.game_name_literals.extend(extra.game_name_literals)
+        queue.extend(extra.includes)
+        combined = combined + "\n" + extra_text
+    return combined, included, missing
+
+
+def select_script_rom(
+    info: ScriptInfo, *, preferred_rom: str | None = None
+) -> tuple[str | None, str, list[str], str | None]:
+    """Select the primary ROM from parsed ``ScriptInfo`` using one shared precedence rule.
+
+    Precedence:
+      1. Active ``cGameName`` assignments (``preferred_rom`` if among multiple, else last assignment).
+      2. Conditional ``cGameName`` assignments (``preferred_rom`` if among multiple, else first).
+      3. Direct ``.GameName = "..."`` literals (last assignment).
+
+    Returns ``(rom, source_label, extra_alternate_roms, warning_or_none)``.
+    """
+
+    active_candidates = list(dict.fromkeys(info.roms))
+    conditional_candidates = list(dict.fromkeys(info.conditional_roms))
+    if active_candidates:
+        distinct_ci = {name.casefold(): name for name in active_candidates}
+        if len(distinct_ci) > 1 and preferred_rom and preferred_rom.casefold() in distinct_ci:
+            rom = distinct_ci[preferred_rom.casefold()]
+        else:
+            rom = active_candidates[-1]
+        warning = (
+            "multiple cGameName values ({}); active {} (all potential ROMs copied)".format(
+                ", ".join(active_candidates), rom
+            )
+            if len(distinct_ci) > 1
+            else None
+        )
+        extras = [c for c in active_candidates + conditional_candidates if c.casefold() != rom.casefold()]
+        return rom, "script", extras, warning
+
+    if conditional_candidates:
+        distinct_ci = {name.casefold(): name for name in conditional_candidates}
+        if preferred_rom and preferred_rom.casefold() in distinct_ci:
+            rom = distinct_ci[preferred_rom.casefold()]
+        else:
+            rom = conditional_candidates[0]
+        warning = (
+            "conditional cGameName values ({}); active {} (all potential ROMs copied)".format(
+                ", ".join(conditional_candidates), rom
+            )
+            if len(distinct_ci) > 1
+            else None
+        )
+        extras = [c for c in conditional_candidates if c.casefold() != rom.casefold()]
+        return rom, "script (conditional)", extras, warning
+
+    if info.game_name_literals:
+        literals = list(dict.fromkeys(info.game_name_literals))
+        rom = literals[-1]
+        extras = [c for c in literals[:-1] if c.casefold() != rom.casefold()]
+        return rom, "script .GameName", extras, None
+
+    return None, "", [], None
 
 
 _COMMENT_CGAME_RE = re.compile(r'(?i)(?<![\w])(?<!if\s)cGameName\s*=\s*"([^"]+)"')

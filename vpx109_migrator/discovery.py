@@ -220,6 +220,42 @@ def load_aliases(
     return mapping
 
 
+def select_prefix_rom_zip(
+    rom_name: str,
+    zips: dict[str, Path],
+    nvram: dict[str, Path] | None = None,
+    gamelist_families: dict[str, tuple[str, bool]] | None = None,
+) -> Path | None:
+    """Pick the best ``<rom>_*.zip`` match for PinMAME's native underscore-prefix lookup.
+
+    Shared by Migrate (``planner.resolve_rom``) and Manage 10.9 (``manage109``) so
+    both generate identical ``pinmame/alias.txt`` entries (e.g. ``poto -> poto_a32``).
+    """
+
+    prefix = (rom_name or "").casefold()
+    if len(prefix) < 3:
+        return None
+    under = prefix + "_"
+    candidates = [path for key, path in zips.items() if key.startswith(under)]
+    if not candidates:
+        return None
+    nv_map = nvram or {}
+    gl_map = gamelist_families or {}
+
+    def score(path: Path) -> tuple[int, int, int, str]:
+        key = path.stem.casefold()
+        has_nv = 1 if key in nv_map else 0
+        is_non_proto = 0 if (key in gl_map and gl_map[key][1]) else 1
+        try:
+            size = path.stat().st_size
+        except OSError:
+            size = 0
+        return (has_nv, is_non_proto, size, key)
+
+    candidates.sort(key=score, reverse=True)
+    return candidates[0]
+
+
 @dataclass
 class DiscoveredPath:
     """One auto-discovered cabinet path with its provenance and item summary."""

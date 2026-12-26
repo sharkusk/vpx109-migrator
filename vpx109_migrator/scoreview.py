@@ -7,6 +7,7 @@ rules can never drift between workflows.
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 import json
 import os
 import re
@@ -60,6 +61,10 @@ B2S_SCOREVIEW_INI_SETTINGS: dict[str, str] = {
 B2S_BACKGLASS_INI_SETTINGS: dict[str, str] = {
     "Priority.B2S": "40",
     "Priority.PUP": INI_DELETE_KEY,
+}
+
+PUP_BACKGLASS_INI_CLEANUP: dict[str, str] = {
+    "Priority.B2S": INI_DELETE_KEY,
 }
 
 NIXIE_SCOREVIEW_INI_SETTINGS: dict[str, str] = {
@@ -188,32 +193,36 @@ def is_migrator_generated_nix(nix_path: Path) -> bool:
 
 
 def ini_needs_b2s_scoreview_fix(ini_path: Path) -> bool:
-    """Return True when an existing ``<TableName>.ini`` lacks ``Priority.B2S=40`` or has stale PuP/Nixie/windowed keys."""
+    """Return True when ``<TableName>.ini`` is missing or lacks ``Priority.B2S=40`` / has stale PuP/Nixie/windowed keys."""
     if not ini_path.is_file():
-        return False
+        return True
     try:
         cur_sv = read_ini_values(ini_path).get("scoreview", {})
         return (
             cur_sv.get("priority.b2s", "") != "40"
             or bool(cur_sv.get("priority.pup", ""))
             or bool(cur_sv.get("priority.nixie", ""))
+            or bool(cur_sv.get("scoreviewdisplay", ""))
             or bool(cur_sv.get("scoreviewwidth", ""))
+            or bool(cur_sv.get("scoreviewheight", ""))
             or bool(cur_sv.get("scoreviewwndx", ""))
+            or bool(cur_sv.get("scoreviewwndy", ""))
         )
     except OSError:
         return True
 
 
 def ini_needs_pup_scoreview_fix(ini_path: Path) -> bool:
-    """Return True when an existing ``<TableName>.ini`` lacks ``Priority.PUP=40`` or has stale B2S/Nixie/windowed keys."""
+    """Return True when ``<TableName>.ini`` is missing or lacks ``Priority.PUP=40`` / has stale B2S/Nixie/windowed keys."""
     if not ini_path.is_file():
-        return False
+        return True
     try:
         cur_sv = read_ini_values(ini_path).get("scoreview", {})
         return (
             cur_sv.get("priority.pup", "") != "40"
             or bool(cur_sv.get("priority.b2s", ""))
             or bool(cur_sv.get("priority.nixie", ""))
+            or bool(cur_sv.get("scoreviewdisplay", ""))
             or bool(cur_sv.get("scoreviewwidth", ""))
             or bool(cur_sv.get("scoreviewheight", ""))
             or bool(cur_sv.get("scoreviewwndx", ""))
@@ -224,15 +233,16 @@ def ini_needs_pup_scoreview_fix(ini_path: Path) -> bool:
 
 
 def ini_needs_nixie_scoreview_fix(ini_path: Path) -> bool:
-    """Return True when an existing ``<TableName>.ini`` lacks ``Priority.Nixie=40`` or has stale PuP/B2S/windowed keys."""
+    """Return True when ``<TableName>.ini`` is missing or lacks ``Priority.Nixie=40`` / has stale PuP/B2S/windowed keys."""
     if not ini_path.is_file():
-        return False
+        return True
     try:
         cur_sv = read_ini_values(ini_path).get("scoreview", {})
         return (
             cur_sv.get("priority.nixie", "") != "40"
             or bool(cur_sv.get("priority.pup", ""))
             or bool(cur_sv.get("priority.b2s", ""))
+            or bool(cur_sv.get("scoreviewdisplay", ""))
             or bool(cur_sv.get("scoreviewwidth", ""))
             or bool(cur_sv.get("scoreviewheight", ""))
             or bool(cur_sv.get("scoreviewwndx", ""))
@@ -251,6 +261,120 @@ def ini_needs_b2s_backglass_fix(ini_path: Path) -> bool:
         return cur_bg.get("priority.b2s", "") != "40" or bool(cur_bg.get("priority.pup", ""))
     except OSError:
         return True
+
+
+def ini_has_stale_b2s_backglass(ini_path: Path | None) -> bool:
+    """Return True when an existing ``<TableName>.ini`` sets ``[Backglass] Priority.B2S = 40``."""
+    if ini_path is None or not ini_path.is_file():
+        return False
+    try:
+        return read_ini_values(ini_path).get("backglass", {}).get("priority.b2s", "") == "40"
+    except OSError:
+        return False
+
+
+@dataclass(frozen=True)
+class DisplayPolicy:
+    """Single-source-of-truth Backglass & ScoreView ownership policy for Migrate and Manage 10.9."""
+
+    backglass_needs_b2s_priority: bool
+    backglass_clear_stale_b2s: bool
+    use_pup_scoreview: bool
+    use_b2s_scoreview: bool
+    b2s_type_b_fullframe: bool
+    want_pup_topper: bool
+    is_pure_bg_only_pup: bool
+
+    @property
+    def scoreview_owner(self) -> str:
+        """One of ``'pup'``, ``'b2s'``, or ``'fulldmd'``."""
+        if self.use_pup_scoreview:
+            return "pup"
+        if self.use_b2s_scoreview:
+            return "b2s"
+        return "fulldmd"
+
+
+def resolve_display_policy(
+    *,
+    pup_screens: PupScreensInfo | None,
+    is_native_pupdmd: bool,
+    has_b2s: bool,
+    b2s_has_3rd_dmd: bool = False,
+    b2s_self_contained_dmd: bool = False,
+    b2s_dmd_img_size: tuple[int, int] | None = None,
+    b2s_is_parked: bool = False,
+    b2s_scoreview_claimed: bool = False,
+    dmd_disabled: bool = False,
+    scoreview_disabled: bool = False,
+    topper_on_scoreview: bool = False,
+    ini_path: Path | None = None,
+) -> DisplayPolicy:
+    """Compute Backglass and ScoreView ownership using one shared rule set.
+
+    Called by ``planner.py`` (Migrate), ``manage109.scan_109_tables``, and
+    ``manage109.plan_109_display_actions`` so display priority decisions stay
+    identical across both workflows.
+    """
+
+    backglass_needs_b2s_priority = bool(
+        pup_screens is not None and has_b2s and pup_screens.backglass_claims_empty
+    )
+    backglass_clear_stale_b2s = bool(
+        pup_screens is not None
+        and not backglass_needs_b2s_priority
+        and pup_screens.has_active_backglass
+        and ini_has_stale_b2s_backglass(ini_path)
+    )
+    use_pup_scoreview = bool(
+        pup_screens is not None
+        and pup_screens.has_active_scoreview
+        and not (pup_screens.scoreview_claims_empty and not is_native_pupdmd)
+    )
+    b2s_type_b_fullframe = bool(
+        (not use_pup_scoreview)
+        and has_b2s
+        and b2s_has_3rd_dmd
+        and not b2s_self_contained_dmd
+        and not (b2s_is_parked and pup_screens is not None)
+        and not dmd_disabled
+        and not scoreview_disabled
+        and is_fullframe_b2s_dmd_image(b2s_dmd_img_size)
+    )
+    use_b2s_scoreview = bool(
+        (not use_pup_scoreview)
+        and has_b2s
+        and (
+            b2s_scoreview_claimed
+            or (
+                b2s_has_3rd_dmd
+                and not scoreview_disabled
+                and (b2s_self_contained_dmd or b2s_type_b_fullframe or dmd_disabled)
+            )
+        )
+    )
+    want_pup_topper = bool(
+        pup_screens is not None
+        and not use_pup_scoreview
+        and not use_b2s_scoreview
+        and pup_screens.has_active_topper
+        and topper_on_scoreview
+    )
+    is_pure_bg_only_pup = bool(
+        pup_screens is not None
+        and not use_pup_scoreview
+        and not use_b2s_scoreview
+        and not want_pup_topper
+    )
+    return DisplayPolicy(
+        backglass_needs_b2s_priority=backglass_needs_b2s_priority,
+        backglass_clear_stale_b2s=backglass_clear_stale_b2s,
+        use_pup_scoreview=use_pup_scoreview,
+        use_b2s_scoreview=use_b2s_scoreview,
+        b2s_type_b_fullframe=b2s_type_b_fullframe,
+        want_pup_topper=want_pup_topper,
+        is_pure_bg_only_pup=is_pure_bg_only_pup,
+    )
 
 
 def _file_needs_media_refresh(src: Path, dest: Path) -> bool:
