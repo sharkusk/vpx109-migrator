@@ -30,6 +30,7 @@ class PupScreensInfo:
     retarget_s5_children_to_s1: list[int] = field(default_factory=list)
     backglass_claims_empty: bool = False
     backglass_popup_child_count: int = 0
+    has_active_backglass: bool = False
     scoreview_claims_empty: bool = False
 
 
@@ -326,6 +327,16 @@ def inspect_pup_screens(pup_dir: Path) -> PupScreensInfo:
             if not c2_has_startup_bg and c2_all_popup:
                 info.backglass_claims_empty = True
                 info.backglass_popup_child_count = len(c2_active)
+    if not info.backglass_claims_empty:
+        for bg_id in (2, 6):
+            bg_direct = bg_id in screens and screens[bg_id][1] is None and _is_visual_active(screens[bg_id][0])
+            bg_kids = any(
+                sn != bg_id and parent == bg_id and _is_visual_active(act)
+                for sn, (act, parent) in screens.items()
+            )
+            if bg_direct or bg_kids:
+                info.has_active_backglass = True
+                break
     return info
 
 

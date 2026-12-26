@@ -3265,9 +3265,9 @@ def run_self_test() -> int:
         mg_ini_vals = read_ini_values(mg_out / "MegadethOpt4.ini")
         assert mg_ini_vals.get("scoreview", {}).get("priority.b2s") == "40", mg_ini_vals
         assert '<DMD Target="ScoreView"' in (mg_out / "MegadethOpt4.directb2s").read_text(encoding="utf-8")
-        # Manage 10.9 detects already-migrated Megadeth Option 4 (old Priority.PUP=40 + unpatched .directb2s) and fixes it
+        # Manage 10.9 detects already-migrated Megadeth Option 4 (old Priority.PUP=40 + stale [Backglass] Priority.B2S=40 + unpatched .directb2s) and fixes BOTH
         (mg_out / "MegadethOpt4.directb2s").write_text(b2s_xml_plain, encoding="utf-8")
-        (mg_out / "MegadethOpt4.ini").write_text("[ScoreView]\nPriority.PUP = 40\n", encoding="utf-8")
+        (mg_out / "MegadethOpt4.ini").write_text("[ScoreView]\nPriority.PUP = 40\n\n[Backglass]\nPriority.B2S = 40\n", encoding="utf-8")
         if (mg_out / "MegadethOpt4.b2s-overlay.json").is_file():
             (mg_out / "MegadethOpt4.b2s-overlay.json").unlink()
         mg_m_ctx = build_manage109_context(mg_dest, pup_root=mg_pups)
@@ -3277,7 +3277,9 @@ def run_self_test() -> int:
         mg_m_plans = plan_109_display_actions(mg_m_scan, mg_m_ctx, fulldmd_mode="pup-video")
         mg_m_res = execute_109_plans(mg_m_plans, dry_run=False)
         assert mg_m_res["counts"]["failed"] == 0, mg_m_res
-        assert read_ini_values(mg_out / "MegadethOpt4.ini").get("scoreview", {}).get("priority.b2s") == "40"
+        mg_fixed_ini = read_ini_values(mg_out / "MegadethOpt4.ini")
+        assert mg_fixed_ini.get("scoreview", {}).get("priority.b2s") == "40", mg_fixed_ini
+        assert "priority.b2s" not in mg_fixed_ini.get("backglass", {}), mg_fixed_ini
         assert '<DMD Target="ScoreView"' in (mg_out / "MegadethOpt4.directb2s").read_text(encoding="utf-8")
         assert scan_109_tables(mg_dest, mg_m_ctx)[0].needs_attention is False
 

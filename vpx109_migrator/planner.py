@@ -1028,9 +1028,18 @@ def _table_file_transfers(
                     b2s_has_dmd=b2s_has_3rd_dmd,
                 )
 
+    eff_pup_inspect_dir: Path | None = None
+    if plan.pup_dir is not None:
+        dest_pup_dir = dest / "pupvideos" / plan.pup_dir.name
+        # If the user already migrated and customized 10.9's screens.pup (e.g. switched PuP-Pack Option .bat
+        # in 10.9), inspect 10.9's copy so .ini priorities always match the screens.pup that VPX 10.9 will run.
+        eff_pup_inspect_dir = dest_pup_dir if (dest_pup_dir / "screens.pup").is_file() else plan.pup_dir
     pup_screens: PupScreensInfo | None = (
-        inspect_pup_screens(plan.pup_dir) if plan.pup_dir is not None else None
+        inspect_pup_screens(eff_pup_inspect_dir) if eff_pup_inspect_dir is not None else None
     )
+    if pup_screens is not None and plan.pup_dir is not None and eff_pup_inspect_dir != plan.pup_dir:
+        # Preserve whether the *source* community PuP-Pack authored its own displays.pup
+        pup_screens.has_displays_pup = (plan.pup_dir / "displays.pup").is_file()
     if pup_screens is not None and pup_screens.custompos_issue:
         plan.warnings.append(
             f"{pup_screens.custompos_issue}; review in VPX 10.9 (or report upstream to vpinball)"
@@ -1059,6 +1068,25 @@ def _table_file_transfers(
             plan.warnings.append(
                 f"detected PuP-Pack Backglass Screen 2 active/ForceBack with no media or triggers alongside {b2s_tr.dest.name}: "
                 f"set [Backglass] Priority.B2S=40 in {plan.stem}.ini so VPX 10.9 renders the .directb2s backglass instead of black"
+            )
+    elif (
+        pup_screens is not None
+        and pup_screens.has_active_backglass
+        and not pup_screens.backglass_claims_empty
+        and (dest / f"{plan.stem}.ini").is_file()
+    ):
+        try:
+            cur_bg_ini = read_ini_values(dest / f"{plan.stem}.ini").get("backglass", {})
+        except OSError:
+            cur_bg_ini = {}
+        if cur_bg_ini.get("priority.b2s") == "40":
+            _apply_table_ini_section(
+                "Backglass",
+                {"Priority.B2S": INI_DELETE_KEY},
+                "clear stale [Backglass] Priority.B2S=40 (active Backglass PuP-Pack)",
+                "Restore Backglass PuP-Pack priority",
+                "PuP Backglass",
+                force_update=True,
             )
     is_pupdmd_table = is_native_pupdmd_script(script_text, info.uses_vpinmame)
     use_pup_scoreview = bool(

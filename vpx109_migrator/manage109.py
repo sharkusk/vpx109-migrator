@@ -532,14 +532,17 @@ def scan_109_tables(
             b2s_path = None
 
         ini_path = table_dir / f"{stem}.ini"
-        sv_ini: dict[str, str] = {}
+        ini_all: dict[str, dict[str, str]] = {}
         if ini_path.is_file():
             try:
-                sv_ini = read_ini_values(ini_path).get("scoreview", {})
+                ini_all = read_ini_values(ini_path)
             except OSError:
-                sv_ini = {}
+                ini_all = {}
+        sv_ini = ini_all.get("scoreview", {})
+        bg_ini = ini_all.get("backglass", {})
         sv_disabled = sv_ini.get("scoreviewoutput") == "0"
         sv_has_b2s_prio = sv_ini.get("priority.b2s") == "40"
+        bg_has_b2s_prio = bg_ini.get("priority.b2s") == "40"
 
         ps_real: PupScreensInfo | None = (
             inspect_pup_screens(pup_dir) if (pup_dir is not None and not pup_is_generated) else None
@@ -686,6 +689,10 @@ def scan_109_tables(
                     )
                 else:
                     notes.append("Empty PuP Screen 2 alongside .directb2s (uses [Backglass] Priority.B2S = 40)")
+            elif ps.has_active_backglass and bg_has_b2s_prio:
+                if not needs_attention:
+                    needs_attention = True
+                    attention_reason = "Active Backglass PuP-Pack blocked by stale [Backglass] Priority.B2S = 40"
         elif b2s_overlay_state == "active":
             scoreview_mode = "b2s-overlay"
         elif b2s_overlay_state == "native" or is_b2s_self_contained:
@@ -1007,6 +1014,20 @@ def plan_109_display_actions(
                     B2S_BACKGLASS_INI_SETTINGS,
                     "Prioritize .directb2s over empty/popup-only PuP-Pack Backglass",
                 )
+            elif ps.has_active_backglass and (tdir / f"{tbl.stem}.ini").is_file():
+                try:
+                    cur_bg_p = read_ini_values(tdir / f"{tbl.stem}.ini").get("backglass", {}).get("priority.b2s")
+                except OSError:
+                    cur_bg_p = None
+                if cur_bg_p == "40":
+                    _append_ini_merge(
+                        plan,
+                        tdir,
+                        tbl.stem,
+                        "Backglass",
+                        {"Priority.B2S": INI_DELETE_KEY},
+                        "Restore Backglass PuP-Pack priority (clear stale Priority.B2S)",
+                    )
             eff_has_active_sv = bool(
                 ps.has_active_scoreview and not (ps.scoreview_claims_empty and not tbl.is_native_pupdmd)
             )
