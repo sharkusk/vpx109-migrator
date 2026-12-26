@@ -23,6 +23,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Sequence
 
+from .diagnostics import read_ini_values
 from .discovery import BUILTIN_VPM_ALIASES
 from .displays import (
     B2S_OVERLAY_SIDECAR_SUFFIX,
@@ -61,6 +62,7 @@ from .planner import discover_dest_tables, index_media
 from .popper import load_popper_109_status
 from .pup import (
     FULLDMD_PUP_MARKER,
+    PupScreensInfo,
     _dir_has_real_files,
     inspect_pup_screens,
     normalize_fulldmd_mode,
@@ -529,6 +531,16 @@ def scan_109_tables(
         if not (b2s_path.is_file() and is_directb2s_file(b2s_path)):
             b2s_path = None
 
+        ini_path = table_dir / f"{stem}.ini"
+        sv_ini: dict[str, str] = {}
+        if ini_path.is_file():
+            try:
+                sv_ini = read_ini_values(ini_path).get("scoreview", {})
+            except OSError:
+                sv_ini = {}
+        sv_disabled = sv_ini.get("scoreviewoutput") == "0"
+        sv_has_b2s_prio = sv_ini.get("priority.b2s") == "40"
+
         ps_real: PupScreensInfo | None = (
             inspect_pup_screens(pup_dir) if (pup_dir is not None and not pup_is_generated) else None
         )
@@ -551,12 +563,16 @@ def scan_109_tables(
             elif sidecar_exists:
                 b2s_overlay_state = "needs_reapply"
             elif has_dmd_img:
-                pup_allows_b2s_sv = (
-                    ps_real is None
-                    or (ps_real.scoreview_claims_empty and not is_native_pupdmd and not (ps_real.has_active_topper and ctx.topper_on_sv))
-                )
-                if is_fullframe_b2s_dmd_image(b2s_dmd_img_size) and pup_allows_b2s_sv:
-                    b2s_overlay_state = "eligible"
+                if sv_has_b2s_prio:
+                    # Migrated as a non-DMD 3-screen B2S artwork/speaker panel (e.g. classic alphanumeric tables)
+                    b2s_overlay_state = "native"
+                else:
+                    pup_allows_b2s_sv = (
+                        ps_real is None
+                        or (ps_real.scoreview_claims_empty and not is_native_pupdmd and not (ps_real.has_active_topper and ctx.topper_on_sv))
+                    )
+                    if is_fullframe_b2s_dmd_image(b2s_dmd_img_size) and pup_allows_b2s_sv and not sv_disabled:
+                        b2s_overlay_state = "eligible"
 
         # Check for unconverted encrypted .pac colorizations inside 10.9 vni/
         pac_files: list[Path] = []
@@ -584,13 +600,15 @@ def scan_109_tables(
         needs_attention = False
         attention_reason = ""
         if pup_dir is not None and not pup_is_generated:
-            ps = inspect_pup_screens(pup_dir)
+            ps = ps_real if ps_real is not None else inspect_pup_screens(pup_dir)
             want_topper = bool(ps.has_active_topper and ctx.topper_on_sv)
             eff_has_active_sv = bool(
                 ps.has_active_scoreview and not (ps.scoreview_claims_empty and not is_native_pupdmd)
             )
             is_pure_bg_only = (not eff_has_active_sv) and (not want_topper)
-            if is_pure_bg_only and b2s_overlay_state in {"active", "native", "needs_reapply", "eligible"}:
+            # Match planner.py: when PuP has no active ScoreView videos, a 3-screen B2S owns ScoreView
+            # (even when the PuP-Pack defines a Screen 0 Topper, e.g. Taxi / Tom & Jerry / Attack & Revenge).
+            if (not eff_has_active_sv) and b2s_overlay_state in {"active", "native", "needs_reapply", "eligible"}:
                 if ps.scoreview_claims_empty:
                     notes.append(
                         f"PuP-Pack ({pup_dir.name}) Screen {ps.scoreview_screen_num} is empty ForceBack; "
@@ -598,21 +616,21 @@ def scan_109_tables(
                     )
                 if b2s_overlay_state == "active":
                     scoreview_mode = "b2s-overlay"
-                    if ini_needs_b2s_scoreview_fix(table_dir / f"{stem}.ini"):
+                    if ini_needs_b2s_scoreview_fix(ini_path):
                         needs_attention = True
-                        attention_reason = "3-screen B2S ScoreView missing Priority.B2S = 40 (click Patch)"
+                        attention_reason = "3-screen B2S ScoreView missing Priority.B2S = 40"
                 elif b2s_overlay_state == "native" or is_b2s_self_contained:
                     scoreview_mode = "b2s-native"
-                    if ini_needs_b2s_scoreview_fix(table_dir / f"{stem}.ini"):
+                    if ini_needs_b2s_scoreview_fix(ini_path):
                         needs_attention = True
-                        attention_reason = "3-screen B2S ScoreView missing Priority.B2S = 40 (click Patch)"
+                        attention_reason = "3-screen B2S ScoreView missing Priority.B2S = 40"
                 else:
                     scoreview_mode = "b2s-needs-overlay"
                     needs_attention = True
                     attention_reason = (
-                        "Updated .directb2s missing saved DMD overlay (click Re-apply)"
+                        "Updated .directb2s missing saved DMD overlay"
                         if b2s_overlay_state == "needs_reapply"
-                        else "3-screen B2S speaker panel without ScoreView <DMD> overlay (click Patch)"
+                        else "3-screen B2S speaker panel without ScoreView <DMD> overlay"
                     )
             elif is_pure_bg_only:
                 if ps.has_injected_bg:
@@ -620,49 +638,47 @@ def scan_109_tables(
                     notes.append(f"Backglass PuP-Pack ({pup_dir.name}) + injected FullDMD ({ps.injected_bg_file})")
                     if ps.injected_bg_invalid:
                         needs_attention = True
-                        attention_reason = "Injected FullDMD targets remapped Screen 5 (re-apply Animated Video to move to Screen 1)"
+                        attention_reason = "Injected FullDMD targets remapped Screen 5 (moves to Screen 1)"
                     elif has_nix and is_migrator_generated_nix(table_dir / f"{stem}.nix"):
                         needs_attention = True
-                        attention_reason = "Stale migrator .nix alongside FullDMD PuP background (re-apply Animated Video to clean up)"
+                        attention_reason = "Stale migrator .nix alongside FullDMD PuP background"
                 elif has_nix:
                     scoreview_mode = "nix"
                     notes.append(f"Backglass PuP-Pack ({pup_dir.name}) + Static .nix ScoreView")
                 else:
                     scoreview_mode = "plain"
                     notes.append(f"Backglass-only PuP-Pack ({pup_dir.name})")
-                    if bg_media is not None:
-                        needs_attention = True
-                        attention_reason = "Backglass-only PuP-Pack has no ScoreView background (choose Animated Video or Static .nix)"
             else:
                 scoreview_mode = "pup-real"
                 if ps.has_injected_bg:
                     notes.append(f"PuP-Pack ScoreView background injected ({ps.injected_bg_file})")
                 if is_native_pupdmd and is_migrator_generated_displays_pup(pup_dir / "displays.pup"):
                     needs_attention = True
-                    attention_reason = "Native PuPDMD original has stale generated displays.pup (click Patch)"
+                    attention_reason = "Native PuPDMD original has stale generated displays.pup"
                 elif ps.retarget_s5_children_to_s1:
                     needs_attention = True
                     ch_s = ", ".join(str(s) for s in ps.retarget_s5_children_to_s1)
-                    attention_reason = f"PuP-Pack child screen(s) ({ch_s}) target remapped Screen 5 (click Patch to move to Screen 1)"
-                elif not is_native_pupdmd and not (pup_dir / "displays.pup").is_file():
+                    attention_reason = f"PuP-Pack child screen(s) ({ch_s}) target remapped Screen 5 (moves to Screen 1)"
+                elif not is_native_pupdmd and not sv_disabled and not (pup_dir / "displays.pup").is_file():
                     needs_attention = True
                     attention_reason = "Real PuP-Pack missing displays.pup"
                 elif (
                     (ps.scoreview_is_popup_only or (not eff_has_active_sv and want_topper))
                     and not is_native_pupdmd
+                    and not sv_disabled
                     and not ps.has_injected_bg
                     and bg_media is not None
                 ):
                     needs_attention = True
-                    attention_reason = "PuP-Pack needs ScoreView background behind Topper/popups (click Patch)"
+                    attention_reason = "PuP-Pack needs ScoreView background behind Topper/popups"
                 elif has_nix and is_migrator_generated_nix(table_dir / f"{stem}.nix"):
                     needs_attention = True
-                    attention_reason = "Stale migrator .nix alongside PuP-Pack ScoreView (click Patch to clean up)"
+                    attention_reason = "Stale migrator .nix alongside PuP-Pack ScoreView"
             if b2s_path is not None and ps.backglass_claims_empty:
-                if ini_needs_b2s_backglass_fix(table_dir / f"{stem}.ini"):
+                if ini_needs_b2s_backglass_fix(ini_path):
                     if not needs_attention:
                         needs_attention = True
-                        attention_reason = "PuP-Pack Screen 2 blanks .directb2s backglass (click Patch to set [Backglass] Priority.B2S = 40)"
+                        attention_reason = "PuP-Pack Screen 2 blanks .directb2s backglass (sets [Backglass] Priority.B2S = 40)"
                 if ps.backglass_popup_child_count > 0:
                     notes.append(
                         f"Hybrid PuP + .directb2s backglass ({ps.backglass_popup_child_count} ForcePop screen(s); "
@@ -678,7 +694,7 @@ def scan_109_tables(
             scoreview_mode = "b2s-needs-overlay"
             needs_attention = True
             attention_reason = (
-                "Updated .directb2s missing saved DMD overlay (click Re-apply)"
+                "Updated .directb2s missing saved DMD overlay"
                 if b2s_overlay_state == "needs_reapply"
                 else "3-screen B2S speaker panel without ScoreView <DMD> overlay"
             )
@@ -698,7 +714,7 @@ def scan_109_tables(
                 if not needs_attention:
                     needs_attention = True
                     attention_reason = (
-                        f"ROM '{rom}' needs pinmame/alias.txt -> '{alias_tgt}' for VPX 10.9 PinMAME (re-migrate or apply Display/Patch)"
+                        f"ROM '{rom}' needs pinmame/alias.txt -> '{alias_tgt}' for VPX 10.9 PinMAME"
                     )
 
         if has_pac_only and not needs_attention:
@@ -994,13 +1010,11 @@ def plan_109_display_actions(
             eff_has_active_sv = bool(
                 ps.has_active_scoreview and not (ps.scoreview_claims_empty and not tbl.is_native_pupdmd)
             )
-            want_topper_case1 = bool(ps.has_active_topper and ctx.topper_on_sv)
             if (
                 not eff_has_active_sv
-                and not want_topper_case1
                 and tbl.b2s_overlay_state in {"eligible", "needs_reapply", "active", "native"}
             ):
-                # Backglass-only (or empty-ScoreView) PuP-Pack alongside a 3-screen .directb2s:
+                # Backglass-only (or empty-ScoreView / Topper-only) PuP-Pack alongside a 3-screen .directb2s:
                 # let Case 2/3 own ScoreView with Priority.B2S = 40 instead of injecting PuP ScoreView.
                 pass
             else:
@@ -1245,6 +1259,21 @@ def manage_109_b2s_overlays_action(
 ) -> dict[str, Any]:
     """Re-apply (including brand-new eligible 3-screen B2S tables) or remove B2S ScoreView overlays."""
     res = manage_b2s_overlays(dest_tables, action, only=stems, dry_run=dry_run)
+    # On 'remove', also clear Priority.B2S from <Table>.ini so the table is no longer locked to B2S ScoreView
+    if action == "remove" and not dry_run and int((res.get("counts") or {}).get("removed", 0)) > 0:
+        only_cf = {s.casefold() for s in stems if s}
+        for tdir, vpx in discover_dest_tables(dest_tables):
+            if only_cf and vpx.stem.casefold() not in only_cf and tdir.name.casefold() not in only_cf:
+                continue
+            ini_p = tdir / f"{vpx.stem}.ini"
+            if ini_p.is_file() and not (tdir / f"{vpx.stem}{B2S_OVERLAY_SIDECAR_SUFFIX}").is_file():
+                try:
+                    existing_txt = read_text(ini_p)
+                    if read_ini_values(ini_p).get("scoreview", {}).get("priority.b2s") == "40":
+                        merged = merge_ini_section(existing_txt, "ScoreView", {"Priority.B2S": INI_DELETE_KEY})
+                        ini_p.write_text(merged, encoding="utf-8")
+                except OSError:
+                    pass
     # On 'reapply', also catch brand-new eligible 3-screen .directb2s tables that don't have a sidecar yet
     if action == "reapply" and ctx is not None:
         scanned = scan_109_tables(dest_tables, ctx, only=stems)

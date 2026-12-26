@@ -1825,6 +1825,25 @@
         </ul>
       `,
     },
+    manage109_columns: {
+      title: 'Per-Table ScoreView Modes & Buttons Explained',
+      body: `
+        <p><strong>ScoreView / FullDMD modes:</strong></p>
+        <ul>
+          <li><strong>Animated Video:</strong> Loops a FullDMD <code>.mp4</code> behind your DMD via a lightweight per-table PuP-Pack (<code>Priority.PUP = 40</code>).</li>
+          <li><strong>Static PNG (.nix):</strong> Draws a static bezel image behind your DMD via VPX 10.9's Nixie plugin (<code>Priority.Nixie = 40</code>, zero video decode overhead).</li>
+          <li><strong>Off (Plain DMD):</strong> No generated FullDMD background — VPX 10.9 renders the DMD by itself.</li>
+          <li><strong>Real PuP-Pack:</strong> Table has its own community PuP-Pack driving ScoreView (videos, topper, or popups).</li>
+          <li><strong>3-Screen B2S:</strong> Table's <code>.directb2s</code> file includes a 3rd-screen speaker/artwork panel (<em>Native</em> = built-in scores or non-DMD artwork; <em>Active</em> = migrator embedded a <code>&lt;DMD&gt;</code> overlay; <em>Needs Overlay</em> = speaker panel ready for a <code>&lt;DMD&gt;</code> overlay).</li>
+        </ul>
+        <p><strong>Per-row buttons:</strong></p>
+        <ul>
+          <li><strong>Fix&hellip;</strong> (shown right next to any <em>Needs Attention</em> warning): Previews and applies the exact repair for that table (missing <code>displays.pup</code>, PinMAME <code>alias.txt</code>, Backglass/ScoreView priority, 3-screen B2S overlay + <code>.ini</code>, or <code>.pac</code> conversion) without changing its current mode.</li>
+          <li><strong>DMD Pos&hellip;</strong>: Adjust the DMD rectangle coordinates on ScoreView (or inside a 3-screen <code>.directb2s</code>).</li>
+          <li><strong>Apply / Remove (B2S Overlay):</strong> Embeds or cleanly strips the reversible <code>&lt;DMD Target="ScoreView"&gt;</code> overlay from the table's 10.9 <code>.directb2s</code>.</li>
+        </ul>
+      `,
+    },
     pac_key: {
       title: 'Encrypted .pac Colorization Key (vni.key)',
       body: `
@@ -2111,20 +2130,43 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
       updateM109SelectionSummary();
       return;
     }
+    const bgSourceLabels = {
+      'table-medias': 'medias/',
+      'fulldmd-pup': 'FullDMD PuP',
+      'pup-injected': 'PuP BG',
+      popper: 'Popper',
+      'nix-png': 'Nixie PNG',
+    };
     tbody.innerHTML = vis.map((t) => {
       const checked = m109Selected.has(t.stem) ? 'checked' : '';
+      const bgKindLbl = t.bg_media_kind === 'video' ? 'Video' : (t.bg_media_kind === 'image' ? 'Image' : t.bg_media_kind);
+      const bgSrcLbl = bgSourceLabels[t.bg_media_source] || t.bg_media_source;
       const bgLbl = t.bg_media_kind
-        ? `<span class="badge b-empty">${esc(t.bg_media_kind)} (${esc(t.bg_media_source)})</span>`
-        : '<span class="muted">none</span>';
+        ? `<span class="badge b-empty">${esc(bgKindLbl)} &middot; ${esc(bgSrcLbl)}</span>`
+        : '<span class="muted">None</span>';
       const medLbl = `${t.media_count} file(s)` + (t.has_info ? ' &middot; <span class="badge b-ok">.info</span>' : ' &middot; <span class="badge b-warn">no .info</span>');
       const popLbl = t.in_popper_109 === true
         ? '<span class="badge b-popper">In Popper 10.9</span>'
         : (t.in_popper_109 === false ? '<span class="badge b-warn">Not in Popper</span>' : '<span class="muted">&mdash;</span>');
-      const attn = t.attention_reason ? `<div class="sub" style="color:var(--warn); margin-top:2px;">${esc(t.attention_reason)}</div>` : '';
 
       const curEdit = m109CurrentEditableMode(t);
       const pendingVal = m109PendingModes[t.stem];
       const isDirty = Boolean(pendingVal && pendingVal !== curEdit);
+      // Single clear one-click Fix button right next to any repairable attention reason
+      const isPathOnlyWarn = Boolean(t.attention_reason && t.attention_reason.includes('260-char path limit'));
+      const isPacOnlyWarn = Boolean(t.attention_reason && t.attention_reason.includes('.pac colorization'));
+      let fixBtnHtml = '';
+      if (t.needs_attention && !isPathOnlyWarn) {
+        if (isPacOnlyWarn) {
+          fixBtnHtml = ` <button type="button" class="btn-primary btn-sm m109-row-pac" data-stem="${esc(t.stem)}" title="Preview and convert encrypted .pac to .pal/.vni">Fix: Convert .pac&hellip;</button>`;
+        } else {
+          fixBtnHtml = ` <button type="button" class="btn-primary btn-sm m109-row-fix" data-stem="${esc(t.stem)}" title="Preview and apply the recommended fix for this table without changing its mode">Fix&hellip;</button>`;
+        }
+      }
+      const attn = t.attention_reason
+        ? `<div class="sub" style="color:var(--warn); margin-top:3px;">${esc(t.attention_reason)}${fixBtnHtml}</div>`
+        : '';
+
       let svCell = '';
       const dmdTargetKeys = Object.keys(t.dmd_targets || {});
       const dmdPosBtn = dmdTargetKeys.length
@@ -2142,15 +2184,13 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
           ? `<button type="button" class="btn-ok btn-sm m109-row-apply" data-stem="${esc(t.stem)}" title="Preview and apply this table's mode change">Apply</button>`
           : '';
         svCell = `<div class="m109-row-ctrl">
-          <select class="m109-row-mode" data-stem="${esc(t.stem)}" aria-label="FullDMD mode for ${esc(t.stem)}">
+          <select class="m109-row-mode" data-stem="${esc(t.stem)}" aria-label="FullDMD mode for ${esc(t.stem)}" title="Switch this table's FullDMD ScoreView background mode">
             <option value="pup-video" ${chosen === 'pup-video' ? 'selected' : ''} ${vidDis}>Animated Video${vidTitle}</option>
             <option value="nix" ${chosen === 'nix' ? 'selected' : ''} ${nixDis}>Static PNG (.nix)${nixTitle}</option>
             <option value="none" ${chosen === 'none' ? 'selected' : ''}>Off (Plain DMD)</option>
           </select>
           ${applyBtn}${dmdPosBtn}
         </div>`;
-      } else if (t.scoreview_mode === 'pup-real' && t.needs_attention) {
-        svCell = `<div class="m109-row-ctrl">${m109ModeBadge(t.scoreview_mode)} <button type="button" class="btn-primary btn-sm m109-row-patch" data-stem="${esc(t.stem)}">Patch</button>${dmdPosBtn}</div>`;
       } else if (dmdPosBtn) {
         svCell = `<div class="m109-row-ctrl">${m109ModeBadge(t.scoreview_mode)} ${dmdPosBtn}</div>`;
       } else {
@@ -2159,14 +2199,14 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
 
       let b2sCell = m109B2sBadge(t.b2s_overlay_state);
       if (t.b2s_overlay_state === 'needs_reapply' || t.b2s_overlay_state === 'eligible') {
-        b2sCell = `<div class="m109-row-ctrl">${b2sCell} <button type="button" class="btn-primary btn-sm m109-row-b2s" data-stem="${esc(t.stem)}" data-b2s-act="reapply">Apply</button></div>`;
+        b2sCell = `<div class="m109-row-ctrl">${b2sCell} <button type="button" class="btn-sm m109-row-fix" data-stem="${esc(t.stem)}" title="Embed <DMD Target=&quot;ScoreView&quot;> in .directb2s and set Priority.B2S = 40 in .ini">Apply</button></div>`;
       } else if (t.b2s_overlay_state === 'active') {
-        b2sCell = `<div class="m109-row-ctrl">${b2sCell} <button type="button" class="btn-sm m109-row-b2s" data-stem="${esc(t.stem)}" data-b2s-act="remove">Remove</button></div>`;
+        b2sCell = `<div class="m109-row-ctrl">${b2sCell} <button type="button" class="btn-sm m109-row-b2s" data-stem="${esc(t.stem)}" data-b2s-act="remove" title="Strip embedded <DMD> overlay and restore original .directb2s bytes">Remove</button></div>`;
       }
 
-      const pacTag = t.has_pac_only
+      const pacTag = t.has_pac_only && !isPacOnlyWarn
         ? ` <span class="badge b-warn">.pac</span> <button type="button" class="btn-sm m109-row-pac" data-stem="${esc(t.stem)}" title="Convert encrypted .pac to .pal/.vni">Convert .pac</button>`
-        : '';
+        : (t.has_pac_only ? ' <span class="badge b-warn">.pac</span>' : '');
       const lpTag = (t.long_path_count || 0) > 0
         ? ` <span class="badge b-warn" title="${esc(t.long_path_count)} file(s) exceed Windows 260-char path limit (max ${esc(t.max_path_len)} chars)">260+ path</span>`
         : '';
@@ -2216,15 +2256,23 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
         );
       });
     });
-    tbody.querySelectorAll('.m109-row-patch').forEach((btn) => {
+    tbody.querySelectorAll('.m109-row-fix').forEach((btn) => {
       btn.addEventListener('click', () => {
         const stem = btn.dataset.stem;
-        const selMode = (document.getElementById('m109-fulldmd-mode') || {}).value || 'pup-video';
+        const tbl = m109Tables.find((x) => x.stem === stem);
+        const curEdit = tbl ? m109CurrentEditableMode(tbl) : null;
+        const selMode = curEdit !== null
+          ? curEdit
+          : ((document.getElementById('m109-fulldmd-mode') || {}).value || 'pup-video');
+        const payload = curEdit !== null
+          ? { fulldmd_mode: selMode, stems: [stem], overrides: { [stem]: selMode } }
+          : { fulldmd_mode: selMode, stems: [stem] };
+        const reason = (tbl && tbl.attention_reason) || 'Recommended display / ROM alias repair';
         openM109Preview(
-          `Patch PuP-Pack ScoreView ("${stem}")`,
-          'Updates displays.pup, ScoreView background/priority, and cleans up stale migrator .nix files on this PuP-Pack table.',
+          `Fix "${stem}"`,
+          reason,
           '/api/manage109/display',
-          { fulldmd_mode: selMode, stems: [stem] },
+          payload,
           false
         );
       });

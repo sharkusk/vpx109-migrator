@@ -3364,5 +3364,49 @@ def run_self_test() -> int:
         tc_m_res = execute_109_plans(plan_109_display_actions(tc_m_scan, tc_m_ctx, fulldmd_mode="pup-video"), dry_run=False)
         assert tc_m_res["counts"]["failed"] == 0 and tc_disp.is_file()
         assert scan_109_tables(tc_dest, tc_m_ctx)[0].needs_attention is False
+
+        # 13) Manage 10.9 false-positive guards:
+        #     (a) Non-DMD 3-screen B2S artwork panel already having [ScoreView] Priority.B2S=40 (e.g. Flash/Xenon/Defender)
+        #     (b) Topper-only PuP-Pack alongside Native 3-screen B2S (e.g. Taxi/Tom & Jerry)
+        #     (c) Backglass-only PuP-Pack in Plain mode (e.g. Beatles with ScoreViewOutput=0)
+        fp_dest = sv_root / "m109_fp_dest"
+        # (a) Non-DMD 3-screen B2S artwork panel
+        fp_a = fp_dest / "FlashNonDmd"
+        fp_a.mkdir(parents=True)
+        (fp_a / "FlashNonDmd.vpx").write_bytes(build_compound_file({"GameStg": {"GameData": b'Const cGameName = "flash_l1"\n'}}))
+        (fp_a / "FlashNonDmd.directb2s").write_text(b2s_xml_plain, encoding="utf-8")
+        (fp_a / "FlashNonDmd.ini").write_text("[ScoreView]\nPriority.B2S = 40\n", encoding="utf-8")
+        # (b) Topper-only PuP + Native 3-screen B2S
+        fp_b = fp_dest / "TaxiTopperB2S"
+        (fp_b / "pupvideos" / "taxi_l4").mkdir(parents=True)
+        (fp_b / "TaxiTopperB2S.vpx").write_bytes(build_compound_file({"GameStg": {"GameData": b'Const cGameName = "taxi_l4"\n'}}))
+        (fp_b / "TaxiTopperB2S.directb2s").write_text(b2s_xml_plain, encoding="utf-8")
+        (fp_b / "TaxiTopperB2S.ini").write_text("[ScoreView]\nPriority.B2S = 40\n", encoding="utf-8")
+        (fp_b / "pupvideos" / "taxi_l4" / "screens.pup").write_text(
+            "ScreenNum,ScreenDes,PlayList,PlayFile,Loopit,Active,Priority,CustomPos\r\n"
+            "0,Topper,,,0,ForceBack,,\r\n"
+            "2,Backglass,BG,bg.mp4,1,ForceBack,,\r\n"
+            "5,FullDMD,,,0,off,,\r\n",
+            encoding="utf-8",
+        )
+        # (c) Backglass-only PuP in Plain mode with browsing video in medias/ + ScoreViewOutput=0
+        fp_c = fp_dest / "BeatlesPlain"
+        (fp_c / "pupvideos" / "seawitfp").mkdir(parents=True)
+        (fp_c / "medias").mkdir(parents=True)
+        (fp_c / "BeatlesPlain.vpx").write_bytes(build_compound_file({"GameStg": {"GameData": b'Const cGameName = "seawitfp"\n'}}))
+        (fp_c / "BeatlesPlain.ini").write_text("[ScoreView]\nScoreViewOutput = 0\n", encoding="utf-8")
+        (fp_c / "medias" / "(ScoreView) BeatlesPlain.mp4").write_bytes(b"MP4")
+        (fp_c / "pupvideos" / "seawitfp" / "screens.pup").write_text(
+            "ScreenNum,ScreenDes,PlayList,PlayFile,Loopit,Active,Priority,CustomPos\r\n"
+            "2,Backglass,,,0,ForceBack,,\r\n"
+            "5,FullDMD,,,0,off,,\r\n",
+            encoding="utf-8",
+        )
+        fp_ctx = build_manage109_context(fp_dest)
+        fp_ctx.topper_on_sv = "5,10,2,80,35"
+        fp_res = {t.stem: t for t in scan_109_tables(fp_dest, fp_ctx)}
+        assert fp_res["FlashNonDmd"].scoreview_mode == "b2s-native" and not fp_res["FlashNonDmd"].needs_attention, fp_res["FlashNonDmd"]
+        assert fp_res["TaxiTopperB2S"].scoreview_mode == "b2s-native" and not fp_res["TaxiTopperB2S"].needs_attention, fp_res["TaxiTopperB2S"]
+        assert fp_res["BeatlesPlain"].scoreview_mode == "plain" and not fp_res["BeatlesPlain"].needs_attention, fp_res["BeatlesPlain"]
     print("self-test passed")
     return 0
