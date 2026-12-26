@@ -1455,6 +1455,7 @@ class MigratorAppState:
             "in_popper_109": t.in_popper_109,
             "needs_attention": bool(t.needs_attention),
             "attention_reason": t.attention_reason,
+            "fix_details": list(t.fix_details),
             "notes": list(t.notes),
             "dmd_targets": dict(t.dmd_targets),
         }

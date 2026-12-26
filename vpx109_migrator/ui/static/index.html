@@ -409,60 +409,62 @@
   </section>
 
   <section id="m109-results" style="display:none;">
-    <div id="m109-cards" class="cards"></div>
+    <div id="m109-cards" class="m109-views" role="tablist" aria-label="Manage 10.9 table views"></div>
     <div id="m109-ini-slot"></div>
 
-    <div class="panel">
+    <div class="panel m109-context-panel">
       <div class="panel-header" style="margin-bottom:8px;">
-        <h2 style="margin:0;">Actions on Selected 10.9 Tables</h2>
+        <h2 id="m109-view-title" style="margin:0;">All 10.9 Tables</h2>
         <span id="m109-sel-summary" class="muted" style="font-size:12px;">0 selected</span>
       </div>
-      <div class="m109-actions">
-        <div class="m109-card">
-          <div>
-            <div class="m109-card-title">Display &amp; FullDMD Mode <button type="button" class="info-btn" data-info="fulldmd_mode" title="Details about FullDMD background modes" aria-label="Details about FullDMD background modes">i</button></div>
-            <div class="m109-card-desc">Switch FullDMD backgrounds on existing tables or process display setup on brand-new 10.9 tables (3-screen B2S overlays, real PuP-Packs, or FullDMD).</div>
-          </div>
-          <div class="row" style="gap:6px; flex-wrap:wrap;">
-            <select id="m109-fulldmd-mode" style="flex:1; min-width:155px;">
-              <option value="pup-video">Animated Video (PuP-Pack)</option>
-              <option value="nix">Static PNG (.nix)</option>
-              <option value="none">Off (Plain DMD)</option>
-            </select>
-            <button id="btn-m109-display" type="button" class="btn-primary btn-sm">Preview &amp; Apply&hellip;</button>
-          </div>
+
+      <div class="m109-view-bar" data-m109-bar="all">
+        <div class="m109-bar-desc">Bulk-switch FullDMD backgrounds on checked (or visible) tables, or change any table individually using its row dropdown below. Existing DMD cutouts are preserved; 3-screen B2S and real PuP-Packs keep their own display setup.</div>
+        <div class="row" style="gap:8px; flex-wrap:wrap; align-items:center;">
+          <label for="m109-fulldmd-mode" class="muted" style="font-size:12px;">FullDMD Mode:</label>
+          <select id="m109-fulldmd-mode" style="width:auto; min-width:190px;">
+            <option value="pup-video">Animated Video (PuP-Pack)</option>
+            <option value="nix">Static PNG (.nix)</option>
+            <option value="none">Off (Plain DMD)</option>
+          </select>
+          <button id="btn-m109-display" type="button" class="btn-primary btn-sm">Preview &amp; Apply&hellip;</button>
+          <button type="button" class="info-btn" data-info="fulldmd_mode" title="Details about FullDMD background modes" aria-label="Details about FullDMD background modes">i</button>
         </div>
-        <div class="m109-card">
-          <div>
-            <div class="m109-card-title">3-Screen B2S ScoreView Overlays</div>
-            <div class="m109-card-desc">Re-apply saved <code>&lt;DMD&gt;</code> overlays after downloading an updated <code>.directb2s</code> (or on new 3-screen tables), or cleanly restore original bytes.</div>
-          </div>
-          <div class="row" style="gap:6px; flex-wrap:wrap;">
-            <button id="btn-m109-b2s-reapply" type="button" class="btn-sm">Re-apply Overlays&hellip;</button>
-            <button id="btn-m109-b2s-remove" type="button" class="btn-sm">Remove Overlays&hellip;</button>
-          </div>
+      </div>
+
+      <div class="m109-view-bar" data-m109-bar="attention" style="display:none;">
+        <div class="m109-bar-desc">These tables have recommended VPX 10.9 repairs. <strong>Fix Checked / Visible&hellip;</strong> runs the exact same repairs as each table&#39;s individual <strong>Fix&hellip;</strong> button without changing existing FullDMD modes. Click the <strong>i</strong> button beside any fix for details.</div>
+        <div class="row" style="gap:8px; flex-wrap:wrap; align-items:center;">
+          <button id="btn-m109-fix-all" type="button" class="btn-primary btn-sm">Fix Checked / Visible&hellip;</button>
+          <span id="m109-attn-extra" class="muted" style="font-size:12px;"></span>
         </div>
-        <div class="m109-card">
-          <div>
-            <div class="m109-card-title">Popper Media, <code>.info</code> &amp; Popper 10.9</div>
-            <div class="m109-card-desc">Sync updated Popper artwork &amp; metadata into 10.9 table folders, or register new 10.9 tables in PinUP Popper.</div>
-          </div>
-          <div class="row" style="gap:6px; flex-wrap:wrap; align-items:center;">
-            <label class="toggle" style="font-size:12px;"><input id="m109-update-media" type="checkbox" checked><span>Replace updated</span></label>
-            <button id="btn-m109-sync-media" type="button" class="btn-sm">Sync Media &amp; .info&hellip;</button>
-            <button id="btn-m109-popper-add" type="button" class="btn-sm">Add to Popper 10.9&hellip;</button>
-          </div>
+      </div>
+
+      <div class="m109-view-bar" data-m109-bar="b2s" style="display:none;">
+        <div class="m109-bar-desc">Manage reversible <code>&lt;DMD Target=&quot;ScoreView&quot;&gt;</code> overlays on 3-screen <code>.directb2s</code> tables (re-apply after downloading updated backglasses, or restore original bytes).</div>
+        <div class="row" style="gap:8px; flex-wrap:wrap; align-items:center;">
+          <button id="btn-m109-b2s-reapply" type="button" class="btn-primary btn-sm">Apply / Re-apply Overlays&hellip;</button>
+          <button id="btn-m109-b2s-remove" type="button" class="btn-sm">Remove Overlays&hellip;</button>
         </div>
-        <div class="m109-card" id="m109-pac-card">
-          <div>
-            <div class="m109-card-title">Encrypted <code>.pac</code> Colorizations <button type="button" class="info-btn" data-info="pac_key" title="Details about converting encrypted .pac colorizations" aria-label="Details about converting encrypted .pac colorizations">i</button> <span id="m109-pac-badge" class="badge b-ok" style="display:none; margin-left:6px;"></span></div>
-            <div class="m109-card-desc" id="m109-pac-desc">Convert encrypted Pin2DMD <code>.pac</code> files in 10.9 <code>vni/</code> folders into native <code>.pal</code> + <code>.vni</code> using your own 32-char hex key.</div>
-          </div>
-          <div class="row" style="gap:6px; flex-wrap:wrap; align-items:center;">
-            <input id="m109-pac-key" type="password" autocomplete="off" spellcheck="false" placeholder="32-char hex vni.key" style="flex:1; min-width:155px;">
-            <label class="toggle" style="font-size:12px;" title="Delete the redundant .pac copy inside 10.9 after .pal/.vni are written (never touches 10.8)"><input id="m109-remove-pac" type="checkbox" checked><span>Clean up .pac</span></label>
-            <button id="btn-m109-convert-pac" type="button" class="btn-sm">Convert .pac&hellip;</button>
-          </div>
+      </div>
+
+      <div class="m109-view-bar" data-m109-bar="popper" style="display:none;">
+        <div class="m109-bar-desc">Refresh <code>medias/</code> artwork and <code>.info</code> metadata from Popper, or register new 10.9 tables in your PinUP Popper 10.9 emulator.</div>
+        <div class="row" style="gap:8px; flex-wrap:wrap; align-items:center;">
+          <label class="toggle" style="font-size:12px;"><input id="m109-update-media" type="checkbox" checked><span>Replace updated media</span></label>
+          <button id="btn-m109-sync-media" type="button" class="btn-primary btn-sm">Sync Media &amp; .info&hellip;</button>
+          <button id="btn-m109-popper-add" type="button" class="btn-sm">Add to Popper 10.9&hellip;</button>
+        </div>
+      </div>
+
+      <div class="m109-view-bar" data-m109-bar="pac" id="m109-pac-card" style="display:none;">
+        <div class="m109-bar-desc" id="m109-pac-desc">Convert encrypted Pin2DMD <code>.pac</code> files in 10.9 <code>vni/</code> folders into native <code>.pal</code> + <code>.vni</code> using your own 32-char hex key.</div>
+        <div class="row" style="gap:8px; flex-wrap:wrap; align-items:center;">
+          <span id="m109-pac-badge" class="badge b-ok" style="display:none;"></span>
+          <input id="m109-pac-key" type="password" autocomplete="off" spellcheck="false" placeholder="32-char hex vni.key" style="width:230px;">
+          <label class="toggle" style="font-size:12px;" title="Delete the redundant .pac copy inside 10.9 after .pal/.vni are written (never touches 10.8)"><input id="m109-remove-pac" type="checkbox" checked><span>Clean up .pac</span></label>
+          <button id="btn-m109-convert-pac" type="button" class="btn-primary btn-sm">Convert .pac&hellip;</button>
+          <button type="button" class="info-btn" data-info="pac_key" title="Details about converting encrypted .pac colorizations" aria-label="Details about converting encrypted .pac colorizations">i</button>
         </div>
       </div>
     </div>
@@ -481,7 +483,6 @@
       <div style="flex:1;"></div>
       <button id="btn-m109-sel-vis" type="button" class="btn-sm">Select Visible</button>
       <button id="btn-m109-desel-vis" type="button" class="btn-sm">Deselect</button>
-      <button id="btn-m109-sel-attn" type="button" class="btn-sm">Select Attention</button>
     </div>
 
     <div class="table-wrap">

@@ -218,6 +218,7 @@ class Table109Status:
     in_popper_109: bool | None = None
     needs_attention: bool = False
     attention_reason: str = ""
+    fix_details: list[str] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
     dmd_targets: dict[str, dict[str, Any]] = field(default_factory=dict)
 
@@ -638,6 +639,17 @@ def scan_109_tables(
         # Classify current ScoreView / FullDMD mode using the shared DisplayPolicy
         needs_attention = False
         attention_reason = ""
+        fix_details: list[str] = []
+
+        def _flag_fix(reason: str, *details: str) -> None:
+            nonlocal needs_attention, attention_reason
+            if not needs_attention:
+                needs_attention = True
+                attention_reason = reason
+            for d in details:
+                if d and d not in fix_details:
+                    fix_details.append(d)
+
         if policy.use_b2s_scoreview:
             if ps_real is not None and ps_real.scoreview_claims_empty and pup_dir is not None:
                 notes.append(
@@ -647,32 +659,47 @@ def scan_109_tables(
             if b2s_overlay_state == "active":
                 scoreview_mode = "b2s-overlay"
                 if not sv_disabled and ini_needs_b2s_scoreview_fix(ini_path):
-                    needs_attention = True
-                    attention_reason = "3-screen B2S ScoreView missing Priority.B2S = 40"
+                    _flag_fix(
+                        "3-screen B2S ScoreView missing Priority.B2S = 40",
+                        f"Set [ScoreView] Priority.B2S = 40 in {stem}.ini (and remove any conflicting PuP/Nixie or windowed ScoreView keys).",
+                    )
             elif b2s_overlay_state == "native" or is_b2s_self_contained:
                 scoreview_mode = "b2s-native"
                 if not sv_disabled and ini_needs_b2s_scoreview_fix(ini_path):
-                    needs_attention = True
-                    attention_reason = "3-screen B2S ScoreView missing Priority.B2S = 40"
+                    _flag_fix(
+                        "3-screen B2S ScoreView missing Priority.B2S = 40",
+                        f"Set [ScoreView] Priority.B2S = 40 in {stem}.ini so VPX 10.9 renders the 3-screen .directb2s on ScoreView.",
+                    )
             else:
                 scoreview_mode = "b2s-needs-overlay"
-                needs_attention = True
-                attention_reason = (
-                    "Updated .directb2s missing saved DMD overlay"
-                    if b2s_overlay_state == "needs_reapply"
-                    else "3-screen B2S speaker panel without ScoreView <DMD> overlay"
-                )
+                if b2s_overlay_state == "needs_reapply":
+                    _flag_fix(
+                        "Updated .directb2s missing saved DMD overlay",
+                        f"Re-embed the saved <DMD Target=\"ScoreView\"> overlay into {stem}.directb2s from {stem}{B2S_OVERLAY_SIDECAR_SUFFIX}.",
+                        f"Set [ScoreView] Priority.B2S = 40 in {stem}.ini.",
+                    )
+                else:
+                    _flag_fix(
+                        "3-screen B2S speaker panel without ScoreView <DMD> overlay",
+                        f"Embed a reversible <DMD Target=\"ScoreView\"> cutout into {stem}.directb2s and save {stem}{B2S_OVERLAY_SIDECAR_SUFFIX}.",
+                        f"Set [ScoreView] Priority.B2S = 40 in {stem}.ini so VPX 10.9 renders the 3-screen B2S speaker panel behind your DMD.",
+                    )
         elif ps_real is not None and pup_dir is not None:
             if policy.is_pure_bg_only_pup:
                 if ps_real.has_injected_bg:
                     scoreview_mode = "pup-video"
                     notes.append(f"Backglass PuP-Pack ({pup_dir.name}) + injected FullDMD ({ps_real.injected_bg_file})")
                     if ps_real.injected_bg_invalid:
-                        needs_attention = True
-                        attention_reason = "Injected FullDMD targets remapped Screen 5 (moves to Screen 1)"
+                        _flag_fix(
+                            "Injected FullDMD targets remapped Screen 5 (moves to Screen 1)",
+                            f"Re-patch pupvideos/{pup_dir.name}/screens.pup, playlists.pup, and triggers.pup to move the FullDMD background onto Screen 1.",
+                            f"Ensure [ScoreView] Priority.PUP = 40 in {stem}.ini.",
+                        )
                     elif has_nix and is_migrator_generated_nix(table_dir / f"{stem}.nix"):
-                        needs_attention = True
-                        attention_reason = "Stale migrator .nix alongside FullDMD PuP background"
+                        _flag_fix(
+                            "Stale migrator .nix alongside FullDMD PuP background",
+                            f"Remove the obsolete migrator-generated {stem}.nix so PuP-Pack ScoreView owns the display cleanly.",
+                        )
                 elif has_nix:
                     scoreview_mode = "nix"
                     notes.append(f"Backglass PuP-Pack ({pup_dir.name}) + Static .nix ScoreView")
@@ -684,15 +711,27 @@ def scan_109_tables(
                 if ps_real.has_injected_bg:
                     notes.append(f"PuP-Pack ScoreView background injected ({ps_real.injected_bg_file})")
                 if is_native_pupdmd and is_migrator_generated_displays_pup(pup_dir / "displays.pup"):
-                    needs_attention = True
-                    attention_reason = "Native PuPDMD original has stale generated displays.pup"
+                    _flag_fix(
+                        "Native PuPDMD original has stale generated displays.pup",
+                        f"Remove migrator-generated pupvideos/{pup_dir.name}/displays.pup (this table draws its own native PuPDMD scores, so a separate displays.pup creates a duplicate/misaligned DMD window).",
+                    )
                 elif ps_real.retarget_s5_children_to_s1:
-                    needs_attention = True
                     ch_s = ", ".join(str(s) for s in ps_real.retarget_s5_children_to_s1)
-                    attention_reason = f"PuP-Pack child screen(s) ({ch_s}) target remapped Screen 5 (moves to Screen 1)"
-                elif not is_native_pupdmd and not sv_disabled and not (pup_dir / "displays.pup").is_file():
-                    needs_attention = True
-                    attention_reason = "Real PuP-Pack missing displays.pup"
+                    _flag_fix(
+                        f"PuP-Pack child screen(s) ({ch_s}) target remapped Screen 5 (moves to Screen 1)",
+                        f"Update CustomPos parent references for screen(s) {ch_s} in pupvideos/{pup_dir.name}/screens.pup from Screen 5 to Screen 1.",
+                    )
+                elif (
+                    not is_native_pupdmd
+                    and not sv_disabled
+                    and (policy.use_pup_scoreview or not ps_real.custompos_issue)
+                    and not (pup_dir / "displays.pup").is_file()
+                ):
+                    _flag_fix(
+                        "Real PuP-Pack missing displays.pup",
+                        f"Create pupvideos/{pup_dir.name}/displays.pup with your cabinet ScoreView DMD cutout so your DMD renders on top of the PuP-Pack background.",
+                        f"Ensure [ScoreView] Priority.PUP = 40 in {stem}.ini.",
+                    )
                 elif (
                     (ps_real.scoreview_is_popup_only or policy.want_pup_topper)
                     and not is_native_pupdmd
@@ -700,11 +739,16 @@ def scan_109_tables(
                     and not ps_real.has_injected_bg
                     and bg_media is not None
                 ):
-                    needs_attention = True
-                    attention_reason = "PuP-Pack needs ScoreView background behind Topper/popups"
+                    _flag_fix(
+                        "PuP-Pack needs ScoreView background behind Topper/popups",
+                        f"Inject {bg_media.name} into pupvideos/{pup_dir.name}/FullDMD_VPX109/ and patch screens.pup/playlists.pup/triggers.pup so Topper/popup clips play over a FullDMD background.",
+                        f"Ensure [ScoreView] Priority.PUP = 40 in {stem}.ini.",
+                    )
                 elif has_nix and is_migrator_generated_nix(table_dir / f"{stem}.nix"):
-                    needs_attention = True
-                    attention_reason = "Stale migrator .nix alongside PuP-Pack ScoreView"
+                    _flag_fix(
+                        "Stale migrator .nix alongside PuP-Pack ScoreView",
+                        f"Remove the obsolete migrator-generated {stem}.nix superseded by pupvideos/{pup_dir.name}.",
+                    )
         elif pup_dir is not None and pup_is_generated:
             scoreview_mode = "pup-video"
         elif has_nix:
@@ -714,9 +758,11 @@ def scan_109_tables(
 
         if ps_real is not None:
             if policy.backglass_needs_b2s_priority:
-                if ini_needs_b2s_backglass_fix(ini_path) and not needs_attention:
-                    needs_attention = True
-                    attention_reason = "PuP-Pack Screen 2 blanks .directb2s backglass (sets [Backglass] Priority.B2S = 40)"
+                if ini_needs_b2s_backglass_fix(ini_path):
+                    _flag_fix(
+                        "PuP-Pack Screen 2 blanks .directb2s backglass (sets [Backglass] Priority.B2S = 40)",
+                        f"Set [Backglass] Priority.B2S = 40 in {stem}.ini so VPX 10.9 displays {stem}.directb2s instead of an empty PuP Screen 2.",
+                    )
                 if ps_real.backglass_popup_child_count > 0:
                     notes.append(
                         f"Hybrid PuP + .directb2s backglass ({ps_real.backglass_popup_child_count} ForcePop screen(s); "
@@ -724,9 +770,11 @@ def scan_109_tables(
                     )
                 else:
                     notes.append("Empty PuP Screen 2 alongside .directb2s (uses [Backglass] Priority.B2S = 40)")
-            elif policy.backglass_clear_stale_b2s and not needs_attention:
-                needs_attention = True
-                attention_reason = "Active Backglass PuP-Pack blocked by stale [Backglass] Priority.B2S = 40"
+            elif policy.backglass_clear_stale_b2s:
+                _flag_fix(
+                    "Active Backglass PuP-Pack blocked by stale [Backglass] Priority.B2S = 40",
+                    f"Remove stale [Backglass] Priority.B2S = 40 from {stem}.ini so the active Backglass PuP-Pack renders instead of the static .directb2s.",
+                )
 
         if uses_vpinmame and rom:
             alias_tgt, need_alias_txt, need_tgt_zip = _builtin_alias_status(table_dir, rom)
@@ -734,22 +782,37 @@ def scan_109_tables(
                 notes.append(
                     f"Built-in VPinMAME alias {rom} -> {alias_tgt}: VPX 10.9 libpinmame requires pinmame/alias.txt and {alias_tgt}.zip"
                 )
-                if not needs_attention:
-                    needs_attention = True
-                    attention_reason = (
-                        f"ROM '{rom}' needs pinmame/alias.txt -> '{alias_tgt}' for VPX 10.9 PinMAME"
+                alias_details: list[str] = []
+                if need_alias_txt:
+                    alias_details.append(
+                        f"Add '{rom},{alias_tgt}' to pinmame/alias.txt so VPX 10.9's libpinmame plugin resolves ROM '{rom}'."
                     )
+                if need_tgt_zip:
+                    alias_details.append(
+                        f"Copy pinmame/roms/{rom}.zip to pinmame/roms/{alias_tgt}.zip for the aliased ROM name."
+                    )
+                _flag_fix(
+                    f"ROM '{rom}' needs pinmame/alias.txt -> '{alias_tgt}' for VPX 10.9 PinMAME",
+                    *alias_details,
+                )
 
-        if has_pac_only and not needs_attention:
-            needs_attention = True
-            attention_reason = "Encrypted .pac colorization needs conversion to .pal/.vni"
+        if has_pac_only:
+            pac_names = ", ".join(p.name for p in pac_files[:3])
+            if len(pac_files) > 3:
+                pac_names += f" (+{len(pac_files) - 3} more)"
+            _flag_fix(
+                "Encrypted .pac colorization needs conversion to .pal/.vni",
+                f"Decrypt {pac_names} inside 10.9 vni/ into native .pal + .vni files via tools/pac_convert.py (requires your vni.key; never modifies 10.8).",
+            )
 
         lp_cnt, lp_max, lp_rel = check_tree_path_lengths(table_dir)
         if lp_cnt > 0:
-            notes.append(format_path_length_warning(lp_cnt, lp_max, lp_rel))
-            if not needs_attention:
-                needs_attention = True
-                attention_reason = f"{lp_cnt} file(s) exceed Windows 260-char path limit (max {lp_max} chars)"
+            lp_msg = format_path_length_warning(lp_cnt, lp_max, lp_rel)
+            notes.append(lp_msg)
+            _flag_fix(
+                f"{lp_cnt} file(s) exceed Windows 260-char path limit (max {lp_max} chars)",
+                f"Manual check needed: {lp_msg}. Shorten the table folder or move your VPX 10.9 folder closer to drive root (e.g. C:\\VPX109\\Tables).",
+            )
 
         in_popper_109: bool | None = None
         if ctx.popper_109_stems is not None:
@@ -813,6 +876,7 @@ def scan_109_tables(
                 in_popper_109=in_popper_109,
                 needs_attention=needs_attention,
                 attention_reason=attention_reason,
+                fix_details=fix_details,
                 notes=notes,
                 dmd_targets=dmd_targets,
             )

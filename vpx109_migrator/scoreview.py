@@ -620,14 +620,15 @@ def build_real_pup_scoreview_transfers(
     cut_x, cut_y, cut_w, cut_h = cutout
     eff_mode = bg_mode if bg_mode is not None else ("pup-video" if allow_bg_inject else "none")
 
+    displays_dest = dest_pup_dir / "displays.pup"
+    source_had_own_displays = (source_pup_dir != dest_pup_dir) and pup_screens.has_displays_pup
     eff_active_sv = bool(
         pup_screens.has_active_scoreview
         and not (pup_screens.scoreview_claims_empty and not is_native_pupdmd)
     )
     if eff_active_sv:
-        displays_dest = dest_pup_dir / "displays.pup"
         if is_native_pupdmd:
-            if not pup_screens.has_displays_pup and is_migrator_generated_displays_pup(displays_dest):
+            if not source_had_own_displays and is_migrator_generated_displays_pup(displays_dest):
                 transfers.append(
                     Transfer(
                         "REMOVE",
@@ -731,16 +732,29 @@ def build_real_pup_scoreview_transfers(
                 patch_note = "; " + " & ".join(bits)
         return transfers, displays_note, patch_note, True
 
-    # Backglass-only PuP-Pack: optional virtual Topper remap and/or FullDMD background injection
+    # Backglass-only / Topper-only PuP-Pack: optional virtual Topper remap and/or FullDMD background injection
+    if is_native_pupdmd and not source_had_own_displays and is_migrator_generated_displays_pup(displays_dest):
+        transfers.append(
+            Transfer(
+                "REMOVE",
+                None,
+                displays_dest,
+                "pup_displays_cleanup",
+                "remove generated displays.pup (table renders native PuPDMD)",
+                already_exists=True,
+            )
+        )
+        displays_note = f"removed generated pupvideos/{dest_pup_dir.name}/displays.pup (native PuPDMD)"
+
     if not pup_screens.has_screens_pup or pup_screens.custompos_issue or dmd_disabled:
-        return transfers, "", "", False
+        return transfers, displays_note, "", bool(transfers)
 
     want_topper = bool(pup_screens.has_active_topper and topper_custompos)
     dest_has_injected_bg = pup_screens.has_injected_bg or (dest_pup_dir / "FullDMD_VPX109").is_dir()
     if not want_topper:
         # Pure backglass-only PuP-Pack: only patch into PuP for Animated Video; in Static PNG or Off mode,
         # keep the PuP-Pack untouched (unpatching any old FullDMD_VPX109) so Nixie .nix or Plain DMD owns ScoreView.
-        if eff_mode != "pup-video" or bg_video is None:
+        if is_native_pupdmd or eff_mode != "pup-video" or bg_video is None:
             if dest_has_injected_bg:
                 unpatch_src = dest_pup_dir if (dest_pup_dir / "screens.pup").is_file() else source_pup_dir
                 transfers.extend(
@@ -748,11 +762,16 @@ def build_real_pup_scoreview_transfers(
                         unpatch_src, dest_pup_dir, remove_displays_pup=True, skip_unchanged=skip_unchanged
                     )
                 )
-            return transfers, "", "", False
+            return transfers, displays_note, "", bool(is_native_pupdmd and transfers)
         bg_media_spec: tuple[str, Path, str, bytes | None] | None = ("COPY", bg_video, f"bg{bg_video.suffix.casefold()}", None)
     else:
-        # 3-screen virtual Topper requires PUP on ScoreView: support Animated Video OR Static PNG inside PuP-Pack.
-        bg_media_spec = _resolve_pup_bg_media(eff_mode, bg_video, bg_static_img, existing_nix_png, ffmpeg_path)
+        # 3-screen virtual Topper requires PUP on ScoreView: support Animated Video OR Static PNG inside PuP-Pack
+        # (unless the table renders its own native PuPDMD).
+        bg_media_spec = (
+            None
+            if is_native_pupdmd
+            else _resolve_pup_bg_media(eff_mode, bg_video, bg_static_img, existing_nix_png, ffmpeg_path)
+        )
         if bg_media_spec is None and eff_mode == "none" and dest_has_injected_bg:
             unpatch_src = dest_pup_dir if (dest_pup_dir / "screens.pup").is_file() else source_pup_dir
             transfers.extend(
@@ -760,7 +779,7 @@ def build_real_pup_scoreview_transfers(
                     unpatch_src, dest_pup_dir, remove_displays_pup=False, skip_unchanged=skip_unchanged
                 )
             )
-            return transfers, "", "removed injected FullDMD background (kept virtual Topper)", True
+            return transfers, displays_note, "removed injected FullDMD background (kept virtual Topper)", True
 
     media_name_p = bg_media_spec[2] if bg_media_spec is not None else None
     patched_files, bg_sn = patch_pup_pack_for_scoreview(
@@ -772,7 +791,7 @@ def build_real_pup_scoreview_transfers(
     )
     did_bg_inject = bg_sn is not None and bg_media_spec is not None
     if not (patched_files and (want_topper or did_bg_inject)):
-        return transfers, "", "", False
+        return transfers, displays_note, "", bool(transfers)
 
     if did_bg_inject and bg_media_spec is not None:
         transfers.extend(

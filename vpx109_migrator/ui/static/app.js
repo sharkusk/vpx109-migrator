@@ -1838,7 +1838,7 @@
         </ul>
         <p><strong>Per-row buttons:</strong></p>
         <ul>
-          <li><strong>Fix&hellip;</strong> (shown right next to any <em>Needs Attention</em> warning): Previews and applies the exact repair for that table (missing <code>displays.pup</code>, PinMAME <code>alias.txt</code>, Backglass/ScoreView priority, 3-screen B2S overlay + <code>.ini</code>, or <code>.pac</code> conversion) without changing its current mode.</li>
+          <li><strong>i</strong> + <strong>Fix&hellip;</strong> (shown right next to any <em>Needs Attention</em> warning): Click <strong>i</strong> to see the exact file and <code>.ini</code> changes planned for that table; click <strong>Fix&hellip;</strong> to preview and apply them without changing its current mode. The <strong>Fix Checked / Visible&hellip;</strong> button in the <em>Needs Attention</em> view runs these exact same per-table fixes in one batch.</li>
           <li><strong>DMD Pos&hellip;</strong>: Adjust the DMD rectangle coordinates on ScoreView (or inside a 3-screen <code>.directb2s</code>).</li>
           <li><strong>Apply / Remove (B2S Overlay):</strong> Embeds or cleanly strips the reversible <code>&lt;DMD Target="ScoreView"&gt;</code> overlay from the table's 10.9 <code>.directb2s</code>.</li>
         </ul>
@@ -1879,7 +1879,7 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
 
   document.addEventListener('click', (ev) => {
     const btn = ev.target.closest && ev.target.closest('.info-btn');
-    if (btn) {
+    if (btn && btn.dataset.info) {
       ev.preventDefault();
       ev.stopPropagation();
       openInfoModal(btn.dataset.info);
@@ -1901,8 +1901,10 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
 
   // ---- Top-level Tabs (Migrate vs Manage 10.9) & Manage 10.9 Controller ----
   let m109Tables = [];
+  let m109LastCounts = {};
   let m109Selected = new Set();
   let m109PendingModes = {}; // { stem: 'pup-video' | 'nix' | 'none' }
+  let m109View = 'all'; // 'all' | 'attention' | 'b2s' | 'popper' | 'pac'
   let m109Filter = 'all';
   let m109PendingAction = null;
   let m109DmdPresets = null;
@@ -1990,13 +1992,33 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
     return '<span class="muted">&mdash;</span>';
   }
 
+  function m109IsB2sTable(t) {
+    return ['b2s-overlay', 'b2s-native', 'b2s-needs-overlay'].includes(t.scoreview_mode)
+      || ['active', 'native', 'needs_reapply', 'eligible'].includes(t.b2s_overlay_state);
+  }
+
+  function m109IsPathOnlyWarn(t) {
+    return Boolean(t.attention_reason && t.attention_reason.includes('260-char path limit'));
+  }
+
+  function m109IsPacOnlyWarn(t) {
+    return Boolean(t.attention_reason && t.attention_reason.includes('.pac colorization'));
+  }
+
   function m109FilteredTables() {
     const q = (document.getElementById('m109-q').value || '').trim().toLowerCase();
     return m109Tables.filter((t) => {
-      if (m109Filter === 'attention' && !t.needs_attention) return false;
-      if (m109Filter === 'not_popper' && t.in_popper_109 !== false) return false;
-      if (m109Filter === 'pac_only' && !t.has_pac_only) return false;
-      if (!['all', 'attention', 'not_popper', 'pac_only'].includes(m109Filter) && t.scoreview_mode !== m109Filter) return false;
+      if (m109View === 'attention' && !t.needs_attention) return false;
+      if (m109View === 'b2s' && !m109IsB2sTable(t)) return false;
+      if (m109View === 'pac' && !t.has_pac_only) return false;
+
+      if (m109Filter === 'b2s-all' && !m109IsB2sTable(t)) return false;
+      else if (m109Filter === 'not_popper' && t.in_popper_109 !== false) return false;
+      else if (m109Filter === 'no_info' && t.has_info) return false;
+      else if (m109Filter === 'pac_only' && !t.has_pac_only) return false;
+      else if (m109Filter === 'fix_display' && (!t.needs_attention || m109IsPacOnlyWarn(t) || m109IsPathOnlyWarn(t))) return false;
+      else if (!['all', 'b2s-all', 'not_popper', 'no_info', 'pac_only', 'fix_display'].includes(m109Filter) && t.scoreview_mode !== m109Filter) return false;
+
       if (q && !t.stem.toLowerCase().includes(q) && !(t.rom || '').toLowerCase().includes(q)) return false;
       return true;
     });
@@ -2008,8 +2030,8 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
     const el = document.getElementById('m109-sel-summary');
     if (el) {
       el.textContent = selCount > 0
-        ? `${selCount} table(s) selected`
-        : `None checked (actions apply to all ${vis.length} visible table(s))`;
+        ? `Applies to ${selCount} checked table(s)`
+        : `Applies to all ${vis.length} visible table(s) below`;
     }
     const master = document.getElementById('m109-chk-master');
     if (master) {
@@ -2017,6 +2039,155 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
       master.checked = vis.length > 0 && checkedVis === vis.length;
       master.indeterminate = checkedVis > 0 && checkedVis < vis.length;
     }
+    if (m109View === 'attention') {
+      const targets = m109Selected.size > 0
+        ? m109Tables.filter((t) => m109Selected.has(t.stem))
+        : vis;
+      const fixable = targets.filter((t) => t.needs_attention && !m109IsPathOnlyWarn(t) && !m109IsPacOnlyWarn(t));
+      const pacOnly = targets.filter((t) => t.needs_attention && m109IsPacOnlyWarn(t));
+      const pathOnly = targets.filter((t) => t.needs_attention && m109IsPathOnlyWarn(t));
+      const fixBtn = document.getElementById('btn-m109-fix-all');
+      if (fixBtn) {
+        fixBtn.disabled = fixable.length === 0;
+        fixBtn.textContent = fixable.length > 0
+          ? `Fix ${fixable.length} Table${fixable.length === 1 ? '' : 's'}…`
+          : 'No Display / INI Fixes Needed';
+      }
+      const extraEl = document.getElementById('m109-attn-extra');
+      if (extraEl) {
+        const bits = [];
+        if (pacOnly.length) bits.push(`${pacOnly.length} .pac conversion(s) — use the Encrypted .pac tab or row Fix button`);
+        if (pathOnly.length) bits.push(`${pathOnly.length} manual 260-char path warning(s)`);
+        extraEl.textContent = bits.join(' · ');
+      }
+    }
+  }
+
+  function renderM109FilterPills() {
+    const c = m109LastCounts || {};
+    const pillsWrap = document.getElementById('m109-filter-pills');
+    if (!pillsWrap) return;
+    let pills = [];
+    if (m109View === 'all') {
+      const b2sTot = m109Tables.filter(m109IsB2sTable).length;
+      pills = [
+        ['all', `All (${c.total || m109Tables.length})`],
+        ['pup-video', `Animated (${c.pup_video || 0})`],
+        ['nix', `Static .nix (${c.nix || 0})`],
+        ['b2s-all', `3-Screen B2S (${b2sTot})`],
+        ['pup-real', `Real PuP (${c.pup_real || 0})`],
+        ['plain', `Plain (${c.plain || 0})`],
+      ];
+    } else if (m109View === 'attention') {
+      const attn = m109Tables.filter((t) => t.needs_attention);
+      const dispCnt = attn.filter((t) => !m109IsPacOnlyWarn(t) && !m109IsPathOnlyWarn(t)).length;
+      const pacCnt = attn.filter(m109IsPacOnlyWarn).length;
+      if (pacCnt > 0 && dispCnt > 0) {
+        pills = [
+          ['all', `All Attention (${attn.length})`],
+          ['fix_display', `Display / INI / Alias (${dispCnt})`],
+          ['pac_only', `.pac (${pacCnt})`],
+        ];
+      }
+    } else if (m109View === 'b2s') {
+      const b2sAll = m109Tables.filter(m109IsB2sTable);
+      pills = [
+        ['all', `All B2S (${b2sAll.length})`],
+        ['b2s-needs-overlay', `Needs Overlay (${c.b2s_needs_overlay || 0})`],
+        ['b2s-overlay', `Active Overlay (${c.b2s_overlay || 0})`],
+        ['b2s-native', `Native (${c.b2s_native || 0})`],
+      ];
+    } else if (m109View === 'popper') {
+      const noInfoCnt = m109Tables.filter((t) => !t.has_info).length;
+      pills = [
+        ['all', `All Tables (${m109Tables.length})`],
+        ['not_popper', `Not in Popper (${c.not_in_popper || 0})`],
+        ['no_info', `Missing .info (${noInfoCnt})`],
+      ];
+    }
+    pillsWrap.innerHTML = pills.map(([id, label]) =>
+      `<button type="button" class="pill ${m109Filter === id ? 'active' : ''}" data-m109-filter="${esc(id)}">${esc(label)}</button>`
+    ).join('');
+    pillsWrap.querySelectorAll('.pill').forEach((p) => {
+      p.addEventListener('click', () => {
+        m109Filter = p.dataset.m109Filter;
+        renderM109Rows();
+        pillsWrap.querySelectorAll('.pill').forEach((x) => x.classList.toggle('active', x.dataset.m109Filter === m109Filter));
+      });
+    });
+  }
+
+  function setM109View(viewId, { preserveSelection = false } = {}) {
+    m109View = viewId;
+    m109Filter = (viewId === 'popper' && (m109LastCounts.not_in_popper || 0) > 0) ? 'not_popper' : 'all';
+    if (!preserveSelection) m109Selected.clear();
+    const titles = {
+      all: 'All 10.9 Tables — Browse & Switch FullDMD Modes',
+      attention: 'Needs Attention — Recommended VPX 10.9 Repairs',
+      b2s: '3-Screen B2S ScoreView Overlays',
+      popper: 'Popper Media, .info & Popper 10.9 Registration',
+      pac: 'Encrypted .pac Colorizations',
+    };
+    const titleEl = document.getElementById('m109-view-title');
+    if (titleEl) titleEl.textContent = titles[viewId] || 'Manage 10.9 Tables';
+    document.querySelectorAll('.m109-view-card').forEach((card) => {
+      const active = card.dataset.m109View === viewId;
+      card.classList.toggle('active', active);
+      card.setAttribute('aria-selected', active ? 'true' : 'false');
+    });
+    document.querySelectorAll('.m109-view-bar').forEach((bar) => {
+      bar.style.display = bar.dataset.m109Bar === viewId ? '' : 'none';
+    });
+    renderM109FilterPills();
+    renderM109Rows();
+  }
+
+  function openM109FixInfoModal(tbl) {
+    if (!tbl) return;
+    const isPathOnly = m109IsPathOnlyWarn(tbl);
+    document.getElementById('info-modal-title').textContent =
+      (isPathOnly ? 'Attention Details — ' : 'Planned Fix — ') + tbl.stem;
+    const details = (tbl.fix_details && tbl.fix_details.length)
+      ? tbl.fix_details
+      : (tbl.attention_reason ? [tbl.attention_reason] : []);
+    const detailItems = details.map((d) => `<li>${esc(d)}</li>`).join('');
+    const extraNotes = (tbl.notes || []).filter((n) => !details.some((d) => d.includes(n)));
+    const notesHtml = extraNotes.length
+      ? `<p style="margin-top:10px;"><strong>Additional context:</strong></p><ul>${extraNotes.map((n) => `<li>${esc(n)}</li>`).join('')}</ul>`
+      : '';
+    const tipHtml = isPathOnly
+      ? '<div class="info-tip"><strong>Note:</strong> Path-length warnings cannot be renamed automatically because scripts or PuP-Packs may reference these filenames.</div>'
+      : '<div class="info-tip"><strong>Safe preview:</strong> Clicking <strong>Fix&hellip;</strong> (or <strong>Fix Checked / Visible&hellip;</strong>) always shows an exact file-by-file dry-run preview before writing anything.</div>';
+    document.getElementById('info-modal-body').innerHTML = `
+      <p><strong>Why flagged:</strong> ${esc(tbl.attention_reason || 'Needs attention')}</p>
+      <p><strong>${isPathOnly ? 'Recommended action:' : 'What clicking Fix will do:'}</strong></p>
+      <ul>${detailItems}</ul>
+      ${notesHtml}
+      ${tipHtml}
+    `;
+    document.getElementById('info-modal').classList.add('open');
+  }
+
+  function buildM109FixPayload(tablesList) {
+    const stems = [];
+    const overrides = {};
+    let defaultMode = 'pup-video';
+    tablesList.forEach((tbl) => {
+      stems.push(tbl.stem);
+      const curEdit = m109CurrentEditableMode(tbl);
+      if (curEdit !== null) {
+        overrides[tbl.stem] = curEdit;
+      } else if (tbl.scoreview_mode === 'pup-real' && tbl.bg_media_kind === 'image') {
+        overrides[tbl.stem] = 'nix';
+      } else if (tbl.scoreview_mode === 'pup-real') {
+        overrides[tbl.stem] = 'pup-video';
+      }
+    });
+    const payload = { fulldmd_mode: defaultMode, stems };
+    if (Object.keys(overrides).length > 0) {
+      payload.overrides = overrides;
+    }
+    return payload;
   }
 
   function m109CurrentEditableMode(t) {
@@ -2058,32 +2229,62 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
     });
     updateM109PendingBar();
     const c = data.counts || {};
+    m109LastCounts = c;
     document.getElementById('m109-results').style.display = '';
-    document.getElementById('m109-cards').innerHTML = [
-      ['10.9 Tables', c.total || 0, ''],
-      ['Animated Video', c.pup_video || 0, 'ok'],
-      ['Static .nix', c.nix || 0, ''],
-      ['3-Screen B2S', (c.b2s_overlay || 0) + (c.b2s_native || 0) + (c.b2s_needs_overlay || 0), ''],
-      ['Real PuP-Packs', c.pup_real || 0, ''],
-      ['Needs Attention', c.needs_attention || 0, (c.needs_attention || 0) > 0 ? 'warn' : 'ok'],
-    ].map(([k, v, cls]) => `<div class="card"><div class="k">${esc(k)}</div><div class="v ${cls}">${esc(v)}</div></div>`).join('');
-
-    const pills = [
-      ['all', `All (${c.total || 0})`],
-      ['attention', `Attention (${c.needs_attention || 0})`],
-      ['pup-video', `Animated (${c.pup_video || 0})`],
-      ['nix', `Static .nix (${c.nix || 0})`],
-      ['b2s-overlay', `B2S Overlay (${c.b2s_overlay || 0})`],
-      ['b2s-needs-overlay', `B2S Needs Overlay (${c.b2s_needs_overlay || 0})`],
-      ['pup-real', `Real PuP (${c.pup_real || 0})`],
-      ['plain', `Plain (${c.plain || 0})`],
+    const b2sTot = m109Tables.filter(m109IsB2sTable).length;
+    const b2sNeed = c.b2s_needs_overlay || 0;
+    const attnCnt = c.needs_attention || 0;
+    const notPopCnt = c.not_in_popper || 0;
+    const pacCnt = c.pac_only || 0;
+    const viewCards = [
+      {
+        id: 'all',
+        title: 'All 10.9 Tables',
+        val: c.total || 0,
+        cls: '',
+        sub: `${c.pup_video || 0} video · ${c.nix || 0} .nix · ${c.pup_real || 0} PuP`,
+      },
+      {
+        id: 'attention',
+        title: 'Needs Attention',
+        val: attnCnt,
+        cls: attnCnt > 0 ? 'warn' : 'ok',
+        sub: attnCnt > 0 ? 'Click to review & fix' : 'All tables look good',
+      },
+      {
+        id: 'b2s',
+        title: '3-Screen B2S',
+        val: b2sTot,
+        cls: b2sNeed > 0 ? 'warn' : '',
+        sub: b2sNeed > 0 ? `${b2sNeed} need overlay` : 'Overlays & native panels',
+      },
+      {
+        id: 'popper',
+        title: 'Popper & Media',
+        val: notPopCnt > 0 ? notPopCnt : (c.total || 0),
+        cls: notPopCnt > 0 ? 'warn' : '',
+        sub: notPopCnt > 0 ? 'Not in Popper 10.9 yet' : 'Sync medias/ & .info',
+      },
+      {
+        id: 'pac',
+        title: 'Encrypted .pac',
+        val: pacCnt,
+        cls: pacCnt > 0 ? 'warn' : '',
+        sub: pacCnt > 0 ? 'Convert to .pal/.vni' : 'None pending',
+      },
     ];
-    if ((c.not_in_popper || 0) > 0) {
-      pills.push(['not_popper', `Not in Popper (${c.not_in_popper})`]);
-    }
-    if ((c.pac_only || 0) > 0) {
-      pills.push(['pac_only', `.pac (${c.pac_only})`]);
-    }
+    const cardsWrap = document.getElementById('m109-cards');
+    cardsWrap.innerHTML = viewCards.map((vc) => `
+      <button type="button" class="m109-view-card ${m109View === vc.id ? 'active' : ''}" role="tab" aria-selected="${m109View === vc.id ? 'true' : 'false'}" data-m109-view="${esc(vc.id)}">
+        <span class="vk">${esc(vc.title)}</span>
+        <span class="vv ${vc.cls}">${esc(vc.val)}</span>
+        <span class="vs">${esc(vc.sub)}</span>
+      </button>
+    `).join('');
+    cardsWrap.querySelectorAll('.m109-view-card').forEach((card) => {
+      card.addEventListener('click', () => setM109View(card.dataset.m109View));
+    });
+
     const pacCardDesc = document.getElementById('m109-pac-desc');
     const m109PacBadge = document.getElementById('m109-pac-badge');
     const m109PacInp = document.getElementById('m109-pac-key');
@@ -2104,19 +2305,7 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
         : 'Convert encrypted Pin2DMD <code>.pac</code> files in 10.9 <code>vni/</code> folders into native <code>.pal</code> + <code>.vni</code> using your own 32-char hex key.';
     }
     renderPacKeyBadge(data.has_pac_key, data.pac_key_source);
-    const pillsWrap = document.getElementById('m109-filter-pills');
-    pillsWrap.innerHTML = pills.map(([id, label]) =>
-      `<button type="button" class="pill ${m109Filter === id ? 'active' : ''}" data-m109-filter="${esc(id)}">${esc(label)}</button>`
-    ).join('');
-    pillsWrap.querySelectorAll('.pill').forEach((p) => {
-      p.addEventListener('click', () => {
-        m109Filter = p.dataset.m109Filter;
-        renderM109Rows();
-        pillsWrap.querySelectorAll('.pill').forEach((x) => x.classList.toggle('active', x.dataset.m109Filter === m109Filter));
-      });
-    });
-
-    renderM109Rows();
+    setM109View(m109View, { preserveSelection: true });
     if (data.vpx109_ini_check) {
       renderVpx109IniCheck(data.vpx109_ini_check);
     }
@@ -2152,9 +2341,12 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
       const curEdit = m109CurrentEditableMode(t);
       const pendingVal = m109PendingModes[t.stem];
       const isDirty = Boolean(pendingVal && pendingVal !== curEdit);
-      // Single clear one-click Fix button right next to any repairable attention reason
-      const isPathOnlyWarn = Boolean(t.attention_reason && t.attention_reason.includes('260-char path limit'));
-      const isPacOnlyWarn = Boolean(t.attention_reason && t.attention_reason.includes('.pac colorization'));
+      // Single clear one-click Fix button + (i) detail button right next to any attention reason
+      const isPathOnlyWarn = m109IsPathOnlyWarn(t);
+      const isPacOnlyWarn = m109IsPacOnlyWarn(t);
+      const fixInfoBtn = t.needs_attention
+        ? ` <button type="button" class="info-btn m109-fix-info-btn" data-stem="${esc(t.stem)}" title="Details on what will be changed for this table" aria-label="Details on what will be changed for ${esc(t.stem)}">i</button>`
+        : '';
       let fixBtnHtml = '';
       if (t.needs_attention && !isPathOnlyWarn) {
         if (isPacOnlyWarn) {
@@ -2164,7 +2356,7 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
         }
       }
       const attn = t.attention_reason
-        ? `<div class="sub" style="color:var(--warn); margin-top:3px;">${esc(t.attention_reason)}${fixBtnHtml}</div>`
+        ? `<div class="sub" style="color:var(--warn); margin-top:3px;">${esc(t.attention_reason)}${fixInfoBtn}${fixBtnHtml}</div>`
         : '';
 
       let svCell = '';
@@ -2256,17 +2448,19 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
         );
       });
     });
+    tbody.querySelectorAll('.m109-fix-info-btn').forEach((btn) => {
+      btn.addEventListener('click', (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        const tbl = m109Tables.find((x) => x.stem === btn.dataset.stem);
+        if (tbl) openM109FixInfoModal(tbl);
+      });
+    });
     tbody.querySelectorAll('.m109-row-fix').forEach((btn) => {
       btn.addEventListener('click', () => {
         const stem = btn.dataset.stem;
         const tbl = m109Tables.find((x) => x.stem === stem);
-        const curEdit = tbl ? m109CurrentEditableMode(tbl) : null;
-        const selMode = curEdit !== null
-          ? curEdit
-          : ((document.getElementById('m109-fulldmd-mode') || {}).value || 'pup-video');
-        const payload = curEdit !== null
-          ? { fulldmd_mode: selMode, stems: [stem], overrides: { [stem]: selMode } }
-          : { fulldmd_mode: selMode, stems: [stem] };
+        const payload = tbl ? buildM109FixPayload([tbl]) : { fulldmd_mode: 'pup-video', stems: [stem] };
         const reason = (tbl && tbl.attention_reason) || 'Recommended display / ROM alias repair';
         openM109Preview(
           `Fix "${stem}"`,
@@ -2439,11 +2633,24 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
     m109Selected.clear();
     renderM109Rows();
   });
-  document.getElementById('btn-m109-sel-attn').addEventListener('click', () => {
-    m109Selected.clear();
-    m109Tables.filter((t) => t.needs_attention).forEach((t) => m109Selected.add(t.stem));
-    renderM109Rows();
-  });
+  const btnM109FixAll = document.getElementById('btn-m109-fix-all');
+  if (btnM109FixAll) {
+    btnM109FixAll.addEventListener('click', () => {
+      const targetStems = new Set(m109TargetStems());
+      const fixTables = m109Tables.filter(
+        (t) => targetStems.has(t.stem) && t.needs_attention && !m109IsPathOnlyWarn(t) && !m109IsPacOnlyWarn(t)
+      );
+      if (!fixTables.length) return;
+      const payload = buildM109FixPayload(fixTables);
+      openM109Preview(
+        `Fix ${fixTables.length} Attention Table${fixTables.length === 1 ? '' : 's'}`,
+        'Applies each table\'s recommended VPX 10.9 repair (same as each row\'s Fix button) without changing existing FullDMD modes.',
+        '/api/manage109/display',
+        payload,
+        false
+      );
+    });
+  }
   document.getElementById('btn-m109-display').addEventListener('click', () => {
     const mode = document.getElementById('m109-fulldmd-mode').value;
     const stems = m109TargetStems();

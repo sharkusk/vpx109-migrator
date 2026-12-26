@@ -3467,5 +3467,47 @@ def run_self_test() -> int:
         par_rescan = {t.stem: t for t in scan_109_tables(par_dest, par_ctx)}
         assert not par_rescan["PhantomDirect"].needs_attention, par_rescan["PhantomDirect"]
         assert not par_rescan["DinerNoIni"].needs_attention, par_rescan["DinerNoIni"]
+
+        # 15) Native PuPDMD Topper-only table (e.g. Jurassic Park LE / Munsters) with stale migrator displays.pup:
+        #     Manage 10.9 flags it with fix_details AND Fix actually removes displays.pup (not 0 actions!).
+        jp_dest = sv_root / "m109_jp_dest"
+        jp_dir = jp_dest / "MunstersTest"
+        jp_pup = jp_dir / "pupvideos" / "mmunsters"
+        jp_pup.mkdir(parents=True)
+        (jp_dir / "MunstersTest.vpx").write_bytes(
+            build_compound_file(
+                {
+                    "GameStg": {
+                        "GameData": (
+                            b'Const cGameName = "mmunsters"\n'
+                            b'turnonultradmd = 0\n'
+                            b'PuPlayer.Init pBackglass, cGameName\n'
+                            b'PuPlayer.LabelNew pBackglass, "curscore", "Arial", 7, 12971496, 0, 1, 1, 50, 87, 1, 1\n'
+                        )
+                    }
+                }
+            )
+        )
+        (jp_pup / "screens.pup").write_text(
+            "ScreenNum,ScreenDes,PlayList,PlayFile,Loopit,Active,Priority,CustomPos\r\n"
+            "0,Topper,,,0,show,,\"5,10,2,80,35\"\r\n"
+            "2,Backglass,,,0,ForceBack,,\r\n"
+            "5,FullDMD,,,0,off,,\r\n",
+            encoding="utf-8",
+        )
+        (jp_pup / "displays.pup").write_text(
+            render_pup_displays_json((128, 340, 1664, 416)),
+            encoding="utf-8",
+        )
+        jp_ctx = build_manage109_context(jp_dest)
+        jp_ctx.topper_on_sv = "5,10,2,80,35"
+        jp_scan = scan_109_tables(jp_dest, jp_ctx)
+        assert len(jp_scan) == 1 and jp_scan[0].needs_attention is True, jp_scan
+        assert jp_scan[0].fix_details and any("displays.pup" in d for d in jp_scan[0].fix_details), jp_scan[0]
+        jp_plans = plan_109_display_actions(jp_scan, jp_ctx, fulldmd_mode="pup-video")
+        assert jp_plans and any(tr.action == "REMOVE" and tr.dest.name == "displays.pup" for tr in jp_plans[0].transfers), jp_plans
+        jp_res = execute_109_plans(jp_plans, dry_run=False)
+        assert jp_res["counts"]["removed"] >= 1 and not (jp_pup / "displays.pup").exists(), jp_res
+        assert scan_109_tables(jp_dest, jp_ctx)[0].needs_attention is False
     print("self-test passed")
     return 0
