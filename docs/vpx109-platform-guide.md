@@ -248,6 +248,7 @@ In **Visual Pinball X 10.9.0 RC2**, ancillary window renderers (`PUP`, `B2S`, `N
 ### 4. Non-Obvious Active ScoreView Patterns
 - **Child-screen ScoreView (`Screen 5 = off`):** Many packs disable Screen 5 itself (`Active = off`) while active child screens use `CustomPos = "5,x,y,w,h"` (e.g., *Addams Family [BW]*, *Thundercats*, *South Park*). Detection must inspect both Screen 5/1 directly **and** active child rows targeting Screen 5/1.
 - **Popup-only / empty-background ScoreView packs:** Packs whose only ScoreView activity is `ForcePop` / `ForcePopBack` on Screen 1 or Screen 5 (e.g., *Iron Maiden Virtual Time* `lwar_a83`), or `show` with an empty `PlayFile` and no `triggers.pup` background trigger (e.g., *Voodoos Carnival Pinball* `voodoo`), leave ScoreView black between popups. Because VPX 10.9's single-renderer rule prevents Nixie from rendering behind PUP, inject a FullDMD background onto Screen 5 (`ForceBack`) — either a looping `.mp4` (`Loopit=1`) or a static `.png` (`Loopit=0`) — inside the isolated 10.9 PuP-Pack copy.
+- **Empty `ForceBack`/`ForceOn` ScoreView placeholders (e.g., *Megadeth (Original 2023)* Option 4):** Some multi-option PuP-Packs move all videos onto Backglass (`sourceScreen=2`) while leaving `Screen 5` (`Music2`) and/or `Screen 1` (`DMD`) set to `ForceBack` with zero media, zero triggers, and zero active children. Because global `[ScoreView] Priority.PUP = 30` beats `Priority.B2S = 20` and `Priority.Nixie = 10`, **VPX 10.9.0 RC2** lets PUP claim ScoreView as solid black, hiding a 3-screen `.directb2s` DMD panel or `.nix` background. For non-native-PuP-DMD tables, treat an empty `ForceBack`/`ForceOn` ScoreView root as unused by PuP so a 3-screen `.directb2s` receives `<DMD Target="ScoreView">` + `[ScoreView] Priority.B2S = 40` (or Popper FullDMD / `.nix` `Priority.Nixie = 40` owns ScoreView). True native PuP-DMD originals (e.g., *Pizza Time*) that draw onto an empty CSV `Screen 1 = ForceBack` from VBScript are kept under PuP.
 - **Backglass-only PuP-Packs with a Popper FullDMD background:**
   - **Screen selection (matching VPX 10.9 `PUPManager::Render`):** VPX 10.9 checks Screen 5 as the ScoreView root and automatically falls back to **Screen 1** if Screen 5 is `off` or remapped onto Backglass (`2`/`6`, e.g., color *Addams Family* `TAF_L7`). Never attach a child screen (`CustomPos = "5,0,0,100,100"`) to a remapped Screen 5 — VPX 10.9's `isUsableRoot()` rejects any Screen 5 whose ancestor is Backglass, leaving ScoreView black behind `displays.pup`! Instead, inject onto Screen 5 when free, **Screen 1** (`CustomPos` empty) when Screen 5 is remapped onto Backglass, or an unused child screen `19..7` only when its parent (`5` or `1`) is not remapped. If *both* Screen 5 and Screen 1 are remapped onto Backglass, fall back to static `.nix` (`Priority.Nixie = 40`).
   - **Without a 3-screen virtual Topper** (e.g., color *Addams Family* `TAF_L7`, *Medieval Madness* `mm_109c`): for animated video, inject `bg.mp4` + `displays.pup` + `Priority.PUP = 40`; for static PNG mode, leave the PuP-Pack untouched and use `<TableName>.nix` with `Priority.Nixie = 40` (Backglass still uses `Priority.PUP = 30`).
@@ -266,11 +267,18 @@ VPX 10.9's PUP plugin routes Screen 0 to the **Topper** window (disabled on 3-sc
 3. If a FullDMD background (`ForceBack`) is also injected on Screen 5, upgrade Screen 0's `Active` value from `Show`/`ForceBack` to `ForceOn` so the Topper stays in front of the background.
 
 ### 6. Native PuPDMD Originals vs Standard DMDs
-Non-VPinMAME original tables that draw their own PuPDMD labels in VBScript — identifiable by patterns such as:
+Non-VPinMAME original tables that actively draw their own PuPDMD labels in VBScript — identifiable in **uncommented** VBScript code by patterns such as:
 ```regex
 (?i)\b(?:LabelNew|LabelSet|LabelShowPage|PuPDMDDriverType|pDMD\s*\.\s*Init|PuPDMD)\b
 ```
-(e.g., *Blood Machines*) **must not** receive a synthetic `displays.pup`. Adding `displays.pup` causes VPX 10.9 to render an empty DMD rectangle on top of the table's PuPDMD canvas. By contrast, PinMAME+PuP tables and FlexDMD originals without PuPDMD labels (e.g., *Megadeth*) *do* need `displays.pup` to position their DMD over the PuP ScoreView.
+(e.g., *Blood Machines*, *Game of Thrones LE*, *Pizza Time*) **must not** receive a synthetic `displays.pup`. Adding `displays.pup` causes VPX 10.9 to render an empty DMD rectangle on top of the table's PuPDMD canvas.
+
+However, three common false-positive patterns **do** run FlexDMD/UltraDMD on ScoreView and **must** receive `displays.pup`:
+1. **Commented-out boilerplate** (e.g., *CyberRace*): strip VBScript `'` comments before matching.
+2. **Disabled PuP-DMD toggles** (e.g., *Thundercats (Original 2023)* and *Goonies Never Say Die*): scripts declaring `Const EnablePuPDMD = False` (or `UsePuPDMD = False`) with no matching `= True` assignment still contain dead `PuPlayer.LabelNew` subroutines while rendering FlexDMD/UltraDMD.
+3. **Backglass-only PuP labels with active UltraDMD** (e.g., *Stranger Things*, *Voodoos Carnival Pinball*): OrbitalPin-style scripts with `turnonultradmd = 1` that only call `LabelNew pBackglass` (never a DMD screen) draw their DMD via UltraDMD/FlexDMD and need `displays.pup`.
+
+PinMAME+PuP tables and standard FlexDMD originals without active PuPDMD labels (e.g., *Megadeth*) also need `displays.pup` whenever PuP owns ScoreView.
 
 ---
 

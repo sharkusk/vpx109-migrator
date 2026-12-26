@@ -30,6 +30,7 @@ class PupScreensInfo:
     retarget_s5_children_to_s1: list[int] = field(default_factory=list)
     backglass_claims_empty: bool = False
     backglass_popup_child_count: int = 0
+    scoreview_claims_empty: bool = False
 
 
 FULLDMD_MODES = ("none", "nix", "pup-video")
@@ -259,6 +260,15 @@ def inspect_pup_screens(pup_dir: Path) -> PupScreensInfo:
                     and not any(bool(playfile_by_sn.get(csn)) or (csn in any_trigger_screens) for csn in active_children)
                 ):
                     info.scoreview_is_popup_only = True
+                elif (
+                    sv_act in {"forceback", "forceon"}
+                    and triggers_path is not None
+                    and not playlist_by_sn.get(sv_id)
+                    and not playfile_by_sn.get(sv_id)
+                    and sv_id not in any_trigger_screens
+                    and not active_children
+                ):
+                    info.scoreview_claims_empty = True
                 break
             if not remapped_away and active_children:
                 info.has_active_scoreview = True
@@ -432,8 +442,26 @@ def patch_pup_pack_for_scoreview(
             bg_sn = existing_injected_sn
             bg_cpos = existing_injected_cpos
         else:
-            s5_free = s5 is None or (not s5_remapped and not _is_vis(s5[5]) and 5 not in triggered_screens)
-            s1_free = s1 is None or (not s1_remapped and not _is_vis(s1[5]) and 1 not in triggered_screens)
+            def _is_empty_sv_placeholder(r: list[str] | None, sn_id: int) -> bool:
+                if r is None or _parent_of(r, sn_id) is not None:
+                    return False
+                if not _is_vis(r[5]):
+                    return sn_id not in triggered_screens
+                act_k = r[5].strip().casefold()
+                has_media = bool(r[2].strip()) or bool(r[3].strip())
+                has_kids = any(
+                    ck != sn_id and _is_vis(cr[5]) and _parent_of(cr, ck) == sn_id
+                    for ck, cr in row_by_sn.items()
+                )
+                return (
+                    act_k in {"forceback", "forceon"}
+                    and not has_media
+                    and sn_id not in triggered_screens
+                    and not has_kids
+                )
+
+            s5_free = s5 is None or _is_empty_sv_placeholder(s5, 5)
+            s1_free = s1 is None or _is_empty_sv_placeholder(s1, 1)
             if s5_free:
                 bg_sn = 5
                 bg_cpos = ""

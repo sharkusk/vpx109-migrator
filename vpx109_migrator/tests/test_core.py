@@ -3197,5 +3197,172 @@ def run_self_test() -> int:
         assert (kp_out2 / "pinmame" / "roms" / "kpb105.zip").is_file()
         assert "kpv106,kpb105" in (kp_out2 / "pinmame" / "alias.txt").read_text(encoding="utf-8")
         assert scan_109_tables(kp_dest2, kp_m_ctx)[0].needs_attention is False
+
+        # 11) Empty ForceBack ScoreView PuP-Pack alongside 3-screen .directb2s (Megadeth Option 4 pattern)
+        #     vs native PuP-DMD with empty CSV Screen 1 (Pizza Time pattern):
+        import base64 as _b64
+        import struct as _struct
+        import zlib as _zlib
+
+        def _make_png_bytes(w: int, h: int) -> bytes:
+            def _chunk(tag: bytes, data: bytes) -> bytes:
+                return _struct.pack(">I", len(data)) + tag + data + _struct.pack(">I", _zlib.crc32(tag + data) & 0xFFFFFFFF)
+            ihdr = _struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0)
+            raw = b"\x00" + b"\x00\x00\x00" * w
+            return b"\x89PNG\r\n\x1a\n" + _chunk(b"IHDR", ihdr) + _chunk(b"IDAT", _zlib.compress(raw * h)) + _chunk(b"IEND", b"")
+
+        mg_root = sv_root / "megadeth_opt4_test"
+        mg_tables = mg_root / "Tables"
+        mg_pups = mg_root / "PUPVideos"
+        mg_dest = mg_root / "dest109"
+        mg_tables.mkdir(parents=True)
+        mg_pup = mg_pups / "MegadethOpt4"
+        mg_pup.mkdir(parents=True)
+        (mg_pup / "screens.pup").write_text(
+            "ScreenNum,ScreenDes,PlayList,PlayFile,Loopit,Active,Priority,CustomPos\r\n"
+            "0,Topper,,,0,off,,\r\n"
+            "1,DMD,,,0,ForceBack,,\r\n"
+            "2,Backglass,,,0,ForceBack,,\r\n"
+            "5,Music2,,,0,ForceBack,,\r\n"
+            '11,Overlay,,,0,ForceBack,,"2,0,0,100,100"\r\n'
+            '12,MusicVideos,,,0,ForceBack,,"2,13.9,16.3,72.3,67.3"\r\n',
+            encoding="utf-8",
+        )
+        (mg_pup / "triggers.pup").write_text(
+            "ID,Active,Descript,Trigger,ScreenNum,PlayList,PlayFile,Volume,Priority,Length,Counter,RestSeconds,Loop,Defaults\r\n"
+            "1,1,BG Overlay,D0,11,PuPOverlays,overlay.png,,1,,,,SetBG,0\r\n",
+            encoding="utf-8",
+        )
+        mg_ps = inspect_pup_screens(mg_pup)
+        assert mg_ps.scoreview_claims_empty is True and mg_ps.backglass_claims_empty is False, mg_ps
+        (mg_tables / "MegadethOpt4.vpx").write_bytes(
+            build_compound_file(
+                {"GameStg": {"GameData": b'Const cGameName = "MegadethOpt4"\nSet FlexDMD = CreateObject("FlexDMD.FlexDMD")\n'}}
+            )
+        )
+        b2s_dmd_b64 = _b64.b64encode(_make_png_bytes(640, 360)).decode("ascii")
+        b2s_xml_plain = (
+            f'<DirectB2SData><DMDType Value="3" /><Images><BackglassImage Value="AA=="/>'
+            f'<DMDImage Value="{b2s_dmd_b64}"/></Images></DirectB2SData>\n'
+        )
+        (mg_tables / "MegadethOpt4.directb2s").write_text(b2s_xml_plain, encoding="utf-8")
+        mg_args = build_parser().parse_args(
+            [
+                "--no-config",
+                "--source-vpx", str(mg_root),
+                "--source-tables", str(mg_tables),
+                "--source-pupvideos", str(mg_pups),
+                "--dest-tables", str(mg_dest),
+                "--fulldmd-mode", "pup-video",
+                "--migrate-dmd-positions",
+            ]
+        )
+        mg_cab = Cabinet.open(mg_args)
+        mg_plan = analyze_table(mg_tables / "MegadethOpt4.vpx", mg_cab, {})
+        for tr in mg_plan.transfers:
+            execute_transfer(tr, dry_run=False)
+        mg_out = mg_dest / "MegadethOpt4"
+        mg_ini_vals = read_ini_values(mg_out / "MegadethOpt4.ini")
+        assert mg_ini_vals.get("scoreview", {}).get("priority.b2s") == "40", mg_ini_vals
+        assert '<DMD Target="ScoreView"' in (mg_out / "MegadethOpt4.directb2s").read_text(encoding="utf-8")
+        # Manage 10.9 detects already-migrated Megadeth Option 4 (old Priority.PUP=40 + unpatched .directb2s) and fixes it
+        (mg_out / "MegadethOpt4.directb2s").write_text(b2s_xml_plain, encoding="utf-8")
+        (mg_out / "MegadethOpt4.ini").write_text("[ScoreView]\nPriority.PUP = 40\n", encoding="utf-8")
+        if (mg_out / "MegadethOpt4.b2s-overlay.json").is_file():
+            (mg_out / "MegadethOpt4.b2s-overlay.json").unlink()
+        mg_m_ctx = build_manage109_context(mg_dest, pup_root=mg_pups)
+        mg_m_scan = scan_109_tables(mg_dest, mg_m_ctx)
+        assert len(mg_m_scan) == 1 and mg_m_scan[0].needs_attention is True, mg_m_scan
+        assert mg_m_scan[0].scoreview_mode == "b2s-needs-overlay", mg_m_scan[0]
+        mg_m_plans = plan_109_display_actions(mg_m_scan, mg_m_ctx, fulldmd_mode="pup-video")
+        mg_m_res = execute_109_plans(mg_m_plans, dry_run=False)
+        assert mg_m_res["counts"]["failed"] == 0, mg_m_res
+        assert read_ini_values(mg_out / "MegadethOpt4.ini").get("scoreview", {}).get("priority.b2s") == "40"
+        assert '<DMD Target="ScoreView"' in (mg_out / "MegadethOpt4.directb2s").read_text(encoding="utf-8")
+        assert scan_109_tables(mg_dest, mg_m_ctx)[0].needs_attention is False
+
+        # 12) Refined is_native_pupdmd_script() — Thundercats/Goonies disabled PuPDMD, CyberRace comments,
+        #     Stranger Things/Voodoos Backglass-only labels + turnonultradmd=1, vs true native PuPDMD:
+        from vpx109_migrator.scoreview import is_native_pupdmd_script
+
+        assert is_native_pupdmd_script(
+            'Const EnableFlexDMD = True\nConst EnablePuPDMD = False\nPuPlayer.LabelNew pDMD,"Score",f,20,0,0,1,1,0,0,1,0\n',
+            False,
+        ) is False
+        assert is_native_pupdmd_script(
+            "' PuPlayer.LabelSet pDMD, \"Score\", 0, 1, \"\"\nSet FlexDMD = CreateObject(\"FlexDMD.FlexDMD\")\n",
+            False,
+        ) is False
+        assert is_native_pupdmd_script(
+            'turnonultradmd = 1\nPuPlayer.LabelNew pBackglass,"Play1",f,20,0,0,1,1,0,0,1,0\n',
+            False,
+        ) is False
+        # True native PuP-DMD cases MUST remain True
+        assert is_native_pupdmd_script(
+            'Dim bUsePUPDMD\nbUsePUPDMD = False\nIf HasPuP Then bUsePUPDMD = True\nPuPlayer.LabelShowPage pDMD,1,0,""\n',
+            False,
+        ) is True
+        assert is_native_pupdmd_script(
+            'turnonultradmd = 0\nPuPlayer.LabelNew pBackglass,"Play1",f,20,0,0,1,1,0,0,1,0\n',
+            False,
+        ) is True
+        assert is_native_pupdmd_script(
+            'Const HasPuP = True\nPuPlayer.LabelNew pDMD,"CurScore",f,60,0,0,1,1,0,0,1,0\n',
+            False,
+        ) is True
+        # End-to-end Thundercats check: disabled PuPDMD boilerplate must STILL get displays.pup in Migrate + Manage 10.9
+        tc_root = sv_root / "thundercats_test"
+        tc_tables = tc_root / "Tables"
+        tc_pups = tc_root / "PUPVideos"
+        tc_dest = tc_root / "dest109"
+        tc_tables.mkdir(parents=True)
+        tc_pup = tc_pups / "thundercats"
+        tc_pup.mkdir(parents=True)
+        (tc_pup / "screens.pup").write_text(
+            "ScreenNum,ScreenDes,PlayList,PlayFile,Loopit,Active,Priority,CustomPos\r\n"
+            "2,Backglass,,,0,ForceBack,,\r\n"
+            "5,Music2,,,0,off,,\r\n"
+            '13,"DMD Underlay",,,0,ForceBack,,"5,0,0,100,100"\r\n',
+            encoding="utf-8",
+        )
+        (tc_tables / "Thundercats.vpx").write_bytes(
+            build_compound_file(
+                {
+                    "GameStg": {
+                        "GameData": (
+                            b'Const cGameName = "thundercats"\n'
+                            b"Const EnableFlexDMD = True\n"
+                            b"Const EnablePuPDMD = False\n"
+                            b'If EnablePuPDMD Then PuPlayer.LabelNew pDMD,"Score",f,20,0,0,1,1,0,0,1,0\n'
+                        )
+                    }
+                }
+            )
+        )
+        tc_args = build_parser().parse_args(
+            [
+                "--no-config",
+                "--source-vpx", str(tc_root),
+                "--source-tables", str(tc_tables),
+                "--source-pupvideos", str(tc_pups),
+                "--dest-tables", str(tc_dest),
+                "--fulldmd-mode", "pup-video",
+                "--migrate-dmd-positions",
+            ]
+        )
+        tc_plan = analyze_table(tc_tables / "Thundercats.vpx", Cabinet.open(tc_args), {})
+        for tr in tc_plan.transfers:
+            execute_transfer(tr, dry_run=False)
+        tc_disp = tc_dest / "Thundercats" / "pupvideos" / "thundercats" / "displays.pup"
+        assert tc_disp.is_file(), "Thundercats with EnablePuPDMD=False must receive displays.pup"
+        # Manage 10.9 detects missing displays.pup on already-migrated Thundercats and creates it via Patch
+        tc_disp.unlink()
+        tc_m_ctx = build_manage109_context(tc_dest, pup_root=tc_pups)
+        tc_m_scan = scan_109_tables(tc_dest, tc_m_ctx)
+        assert len(tc_m_scan) == 1 and tc_m_scan[0].needs_attention is True, tc_m_scan
+        assert "displays.pup" in tc_m_scan[0].attention_reason
+        tc_m_res = execute_109_plans(plan_109_display_actions(tc_m_scan, tc_m_ctx, fulldmd_mode="pup-video"), dry_run=False)
+        assert tc_m_res["counts"]["failed"] == 0 and tc_disp.is_file()
+        assert scan_109_tables(tc_dest, tc_m_ctx)[0].needs_attention is False
     print("self-test passed")
     return 0

@@ -1060,7 +1060,12 @@ def _table_file_transfers(
                 f"detected PuP-Pack Backglass Screen 2 active/ForceBack with no media or triggers alongside {b2s_tr.dest.name}: "
                 f"set [Backglass] Priority.B2S=40 in {plan.stem}.ini so VPX 10.9 renders the .directb2s backglass instead of black"
             )
-    use_pup_scoreview = bool(pup_screens is not None and pup_screens.has_active_scoreview)
+    is_pupdmd_table = is_native_pupdmd_script(script_text, info.uses_vpinmame)
+    use_pup_scoreview = bool(
+        pup_screens is not None
+        and pup_screens.has_active_scoreview
+        and not (pup_screens.scoreview_claims_empty and not is_pupdmd_table)
+    )
 
     # B2S owns the ScoreView window for:
     # - Type A: self-contained 3-screen B2S (embedded <Score Parent="DMD"> or <DMD Target="ScoreView">)
@@ -1086,7 +1091,6 @@ def _table_file_transfers(
         cabinet.default_dmd_cutout, matched_sv_plan
     )
     cutout_rect = (cut_x, cut_y, cut_w, cut_h)
-    is_pupdmd_table = is_native_pupdmd_script(script_text, info.uses_vpinmame)
     dmd_is_disabled = bool(matched_dmd_ov and matched_dmd_ov.enabled is False)
 
     if b2s_type_b_fullframe and b2s_tr is not None and b2s_dmd_img_size is not None:

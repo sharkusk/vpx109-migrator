@@ -77,11 +77,57 @@ PLAIN_SCOREVIEW_INI_CLEANUP: dict[str, str] = {
 _NATIVE_PUPDMD_RE = re.compile(
     r"(?i)\b(?:LabelNew|LabelSet|LabelShowPage|PuPDMDDriverType|pDMD\s*\.\s*Init|PuPDMD)\b"
 )
+_PUPDMD_DISABLE_RE = re.compile(
+    r"(?im)(?:^|:|\b(?:Then|Else)\b)\s*(?:Const\s+|Dim\s+[^:\r\n]*:\s*)?(?:EnablePuPDMD|UsePuPDMD|bUsePuPDMD)\s*=\s*(?:False|0)\b"
+)
+_PUPDMD_ENABLE_RE = re.compile(
+    r"(?im)(?:^|:|\b(?:Then|Else)\b)\s*(?:Const\s+|Dim\s+[^:\r\n]*:\s*)?(?:EnablePuPDMD|UsePuPDMD|bUsePuPDMD)\s*=\s*(?:True|1)\b"
+)
+_ULTRADMD_ON_RE = re.compile(
+    r"(?im)(?:^|:|\b(?:Then|Else)\b)\s*(?:Const\s+|Dim\s+[^:\r\n]*:\s*)?(?:turnonultradmd|UseUltraDMD|EnableUltraDMD)\s*=\s*(?:1|True)\b"
+)
+_ULTRADMD_OFF_RE = re.compile(
+    r"(?im)(?:^|:|\b(?:Then|Else)\b)\s*(?:Const\s+|Dim\s+[^:\r\n]*:\s*)?(?:turnonultradmd|UseUltraDMD|EnableUltraDMD)\s*=\s*(?:0|False)\b"
+)
+_LABELNEW_TARGET_RE = re.compile(r"(?i)\bLabelNew\s+([A-Za-z0-9_]+)")
+_DMD_LABEL_TARGET_RE = re.compile(r"(?i)^(?:p?dmd|p?largedmd|p?dmdfull|p?dmdtext|1|5)$")
+
+
+def _strip_vbscript_comments(script_text: str) -> str:
+    """Strip VBScript single-quote comments outside double-quoted string literals."""
+    out_lines: list[str] = []
+    for line in script_text.splitlines():
+        if "'" not in line:
+            out_lines.append(line)
+            continue
+        in_str = False
+        cut = len(line)
+        for idx, ch in enumerate(line):
+            if ch == '"':
+                in_str = not in_str
+            elif ch == "'" and not in_str:
+                cut = idx
+                break
+        out_lines.append(line[:cut])
+    return "\n".join(out_lines)
 
 
 def is_native_pupdmd_script(script_text: str, uses_vpinmame: bool) -> bool:
-    """Return True when a non-VPinMAME original drives its own PuPDMD labels in script."""
-    return (not uses_vpinmame) and bool(_NATIVE_PUPDMD_RE.search(script_text))
+    """Return True when a non-VPinMAME original actively drives its own PuPDMD labels in script."""
+    if uses_vpinmame or not script_text:
+        return False
+    code = _strip_vbscript_comments(script_text)
+    if not _NATIVE_PUPDMD_RE.search(code):
+        return False
+    # Tables with disabled PuPDMD boilerplate (e.g. Thundercats / Goonies: Const EnablePuPDMD = False)
+    if _PUPDMD_DISABLE_RE.search(code) and not _PUPDMD_ENABLE_RE.search(code):
+        return False
+    # OrbitalPin-style tables using UltraDMD on ScoreView + PuP labels only on Backglass (e.g. Stranger Things / Voodoos)
+    if _ULTRADMD_ON_RE.search(code) and not _ULTRADMD_OFF_RE.search(code):
+        targets = _LABELNEW_TARGET_RE.findall(code)
+        if not any(_DMD_LABEL_TARGET_RE.match(t) for t in targets):
+            return False
+    return True
 
 
 def is_fullframe_b2s_dmd_image(img_size: tuple[int, int] | None) -> bool:
@@ -450,7 +496,11 @@ def build_real_pup_scoreview_transfers(
     cut_x, cut_y, cut_w, cut_h = cutout
     eff_mode = bg_mode if bg_mode is not None else ("pup-video" if allow_bg_inject else "none")
 
-    if pup_screens.has_active_scoreview:
+    eff_active_sv = bool(
+        pup_screens.has_active_scoreview
+        and not (pup_screens.scoreview_claims_empty and not is_native_pupdmd)
+    )
+    if eff_active_sv:
         displays_dest = dest_pup_dir / "displays.pup"
         if is_native_pupdmd:
             if not pup_screens.has_displays_pup and is_migrator_generated_displays_pup(displays_dest):
