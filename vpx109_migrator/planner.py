@@ -306,16 +306,26 @@ def resolve_rom(
     seen: set[str] = set()
     current = script_rom
     chain: list[str] = []
+    # PinMAME always resolves aliases BEFORE driver/ROM lookup (CheckGameAlias in libpinmame.cpp).
     while current.casefold() not in seen:
         seen.add(current.casefold())
-        owned = zips.get(current.casefold())
-        if owned is not None:
-            return owned, chain
         target = aliases.get(current.casefold())
-        if not target:
-            break
-        chain.append(target)
-        current = target
+        if target and target.casefold() not in seen:
+            chain.append(target)
+            current = target
+            continue
+        break
+
+    owned = zips.get(current.casefold())
+    if owned is not None:
+        return owned, chain
+
+    # If the aliased target zip isn't present (e.g. older pre-rename kpv106.zip without kpb105.zip),
+    # fall back to the original script ROM zip so _attach_rom can stage it under the target name.
+    if chain:
+        pre_rename = zips.get(script_rom.casefold())
+        if pre_rename is not None:
+            return pre_rename, chain
 
     # PinMAME native underscore-prefix fallback (e.g. `poto` -> `poto_a32`, `simp` -> `simp_a27`).
     prefix = current.casefold()
@@ -1757,14 +1767,22 @@ def _attach_rom(
         if not note:
             plan.base_rom = chain[-1] if chain else rom_name
     else:
+        target_rom = chain[-1] if chain else rom_zip.stem
         if not note:
-            plan.base_rom = rom_zip.stem
-        names_for_state.append(rom_zip.stem)
+            plan.base_rom = target_rom
+        names_for_state.append(target_rom)
+        if rom_zip.stem.casefold() != target_rom.casefold():
+            names_for_state.append(rom_zip.stem)
         zip_note = note
-        if not chain and rom_zip.stem.casefold() != rom_name.casefold():
+        dest_zip_name = rom_zip.name
+        if chain and rom_zip.stem.casefold() != target_rom.casefold():
+            dest_zip_name = f"{target_rom}.zip"
+            ren_note = f"renamed from {rom_zip.name} for PinMAME alias {target_rom}"
+            zip_note = f"{note}; {ren_note}" if note else ren_note
+        elif not chain and rom_zip.stem.casefold() != rom_name.casefold():
             prefix_note = f"PinMAME prefix match for {rom_name}"
             zip_note = f"{note}; {prefix_note}" if note else prefix_note
-        _add(plan, "COPY", rom_zip, plan.dest_dir / "pinmame" / "roms" / rom_zip.name, "rom", zip_note)
+        _add(plan, "COPY", rom_zip, plan.dest_dir / "pinmame" / "roms" / dest_zip_name, "rom", zip_note)
         parents = (
             split_set_parents(
                 rom_zip,
@@ -1796,6 +1814,9 @@ def _attach_rom(
             lines.append(f"{previous},{target}")
             previous = target
             names_for_state.append(target)
+    elif rom_zip is not None and rom_zip.stem.casefold() != rom_name.casefold():
+        # VPX 10.9 libpinmame requires exact driver matching after alias.txt (no _ prefix lookup).
+        lines.append(f"{rom_name},{rom_zip.stem}")
 
     # Under VPMAlias / alias.txt, PinMAME stores NVRAM and CFG under the aliased name.
     # If the alias has no NVRAM/CFG of its own yet, seed it from the base ROM's state.

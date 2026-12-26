@@ -68,17 +68,145 @@ def discover_alias_files(
     return found
 
 
+# Official built-in aliases compiled into Windows VPinMAME.dll (src/win32com/Alias.cpp
+# from vpinball/pinmame release/VPMAlias.txt). VPX 10.9's libpinmame plugin does NOT
+# embed this table and only reads per-table ``pinmame/alias.txt`` (CheckGameAlias), so
+# tables using built-in aliases (e.g. Kingpin ``kpv106`` -> ``kpb105``, Phantom of the
+# Opera ``poto`` -> ``poto_a32``) need these seeded unless overridden in VPMAlias.txt.
+BUILTIN_VPM_ALIASES: dict[str, str] = {
+    "acdcluci": "acd_170hc",
+    "rockyle": "ali",
+    "thething": "ali",
+    "star_tours": "alpok_f6",
+    "logansrun": "Arena",
+    "blkou_hf": "blkou_l1",
+    "bnzai_p1": "bnzai_pa",
+    "goldfinger": "bond",
+    "batmn": "btmn_101",
+    "bttf": "bttf_a20",
+    "cc_13d": "cc_13",
+    "chkpnt": "ckpt_a17",
+    "congo_11s10": "congo_20s10k",
+    "blaze": "csmic_l1",
+    "elektraapredator": "elektraa",
+    "elvisjt": "elvis",
+    "grease": "elvis",
+    "greasem": "elvis",
+    "eshak_l1": "esha_la1",
+    "eshak_l3": "esha_la3",
+    "eshak_f1": "esha_pr4",
+    "freefallp": "freefall",
+    "geniecbbb": "genie",
+    "gnr": "gnr_300",
+    "godzillabwpup": "godzilla",
+    "gs_l3": "gs_la3",
+    "gs_l4": "gs_lu4",
+    "ff": "gw_l5",
+    "harley": "harl_a10",
+    "penthouse": "hglbtrtb",
+    "safeaus": "HighHand_1973",
+    "hook": "hook_408",
+    "raya": "hothand",
+    "beetljui": "ironmaid",
+    "jplstwld": "jplstw22",
+    "jurpark": "jupk_513",
+    "missworld": "kissc",
+    "kpv106": "kpb105",
+    "lah": "lah_112",
+    "lostwrld_gunship": "lostwrld",
+    "lw3": "lw3_208",
+    "lwar": "lwar_a83",
+    "maverick": "mav_401",
+    "mnfb": "mnfb_c27",
+    "tennmnfb_c27": "mnfb_c27",
+    "deathproof": "mousn_l4",
+    "mousn_lx": "mousn_l4",
+    "mtl_180hcm": "mtl_180hc",
+    "nf_10": "nf_10f",
+    "nfl_ari": "nfl",
+    "nfl_atl": "nfl",
+    "nfl_bal": "nfl",
+    "nfl_buf": "nfl",
+    "nfl_car": "nfl",
+    "nfl_chi": "nfl",
+    "nfl_cin": "nfl",
+    "nfl_cle": "nfl",
+    "nfl_dal": "nfl",
+    "nfl_den": "nfl",
+    "nfl_det": "nfl",
+    "nfl_gre": "nfl",
+    "nfl_hou": "nfl",
+    "nfl_ind": "nfl",
+    "nfl_jac": "nfl",
+    "nfl_kan": "nfl",
+    "nfl_lac": "nfl",
+    "nfl_lar": "nfl",
+    "nfl_mia": "nfl",
+    "nfl_min": "nfl",
+    "nfl_nyg": "nfl",
+    "nfl_nyj": "nfl",
+    "nfl_pat": "nfl",
+    "nfl_phi": "nfl",
+    "nfl_pit": "nfl",
+    "nfl_rai": "nfl",
+    "nfl_sai": "nfl",
+    "nfl_san": "nfl",
+    "nfl_sea": "nfl",
+    "nfl_tam": "nfl",
+    "nfl_ten": "nfl",
+    "nfl_was": "nfl",
+    "encanto": "ngndshkr",
+    "incredibles": "panther7",
+    "play": "play_a24",
+    "christmasp": "playboy",
+    "playboystentacle": "playboys",
+    "poto": "poto_a32",
+    "rab": "rab_130",
+    "robo": "robo_a34",
+    "ffdp": "rock",
+    "rs_lx2p3": "rs_pa2",
+    "sc_18n": "sc_18n11",
+    "sc_18": "sc_18s11",
+    "class1984": "seawitch",
+    "simp": "simp_a27",
+    "labyrinth": "skatebll",
+    "onward": "skatebll",
+    "southpk": "sprk_103",
+    "ssvc": "ssvc_a26",
+    "ratfink": "startreb",
+    "startreb4": "startreb",
+    "stestc": "stest",
+    "stwarde": "stwr_103",
+    "swrds_l2fo": "swrds_l2",
+    "swtril": "swtril43",
+    "t1d_123_riccione": "T1D_123",
+    "tftc": "tftc_303",
+    "tftc_400c": "tftc_400",
+    "tmach": "tmac_a24",
+    "tmnt": "tmnt_104",
+    "tommy": "tomy_400",
+    "torpe": "torp_e21",
+    "trek": "trek_201",
+    "truckstp": "trucksp2",
+    "twd_156ld": "twd_156h",
+    "madmax": "twst_405",
+    "twister": "twst_405",
+    "wwfrumb": "wwfr_103",
+}
+
+
 def load_aliases(
     alias_file: Path, extra_files: Sequence[Path] = ()
 ) -> dict[str, str]:
     """Map a script ROM name to the ROM name VPMAlias says actually runs.
 
-    Loads ``VPMAlias.txt`` first, then any sibling ``VPMAlias.*.txt`` /
-    ``VPMAlias_*.txt`` and explicit ``--extra-vpmalias`` files in order so
-    later files override earlier ones.
+    Seeds from ``BUILTIN_VPM_ALIASES`` (compiled into Windows VPinMAME.dll but
+    absent in VPX 10.9's ``libpinmame``), then overlays ``VPMAlias.txt``, any
+    sibling ``VPMAlias.*.txt`` / ``VPMAlias_*.txt``, and explicit
+    ``--extra-vpmalias`` files in order so user entries always override.
     """
 
-    mapping: dict[str, str] = {}
+    mapping: dict[str, str] = dict(BUILTIN_VPM_ALIASES)
     for path in discover_alias_files(alias_file, extra_files):
         for line in read_text(path).splitlines():
             line = line.strip()

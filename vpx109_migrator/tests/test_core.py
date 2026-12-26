@@ -3131,5 +3131,71 @@ def run_self_test() -> int:
         assert woz_ini_fixed.get("scoreview", {}).get("priority.pup") == "40", woz_ini_fixed
         woz_scan2 = scan_109_tables(woz_dest, woz_m_ctx, only=["WozHybrid"])
         assert woz_scan2[0].needs_attention is False, woz_scan2[0]
+
+        # 10) Built-in VPinMAME aliases (e.g. Kingpin kpv106 -> kpb105, POTO poto -> poto_a32):
+        #     VPX 10.9 libpinmame does not embed win32com/Alias.cpp, so aliases MUST resolve BEFORE
+        #     checking zips (even when pre-rename kpv106.zip exists alongside kpb105.zip) and emit pinmame/alias.txt!
+        kp_root = sv_root / "kingpin_alias_test"
+        kp_tables = kp_root / "Tables"
+        kp_roms = kp_root / "VPinMAME" / "roms"
+        kp_dest = kp_root / "dest109"
+        kp_tables.mkdir(parents=True)
+        kp_roms.mkdir(parents=True)
+        (kp_tables / "Kingpin (Capcom 1996).vpx").write_bytes(
+            build_compound_file({"GameStg": {"GameData": b'LoadVPM "01130000","CAPCOM.VBS",3.10\nConst cGameName = "kpv106"\n'}})
+        )
+        (kp_roms / "kpv106.zip").write_bytes(b"PK\x05\x06" + b"\x00" * 18)
+        (kp_roms / "kpb105.zip").write_bytes(b"PK\x05\x06" + b"\x00" * 20)
+        kp_args = build_parser().parse_args(
+            [
+                "--no-config",
+                "--source-vpx", str(kp_root),
+                "--source-tables", str(kp_tables),
+                "--source-vpinmame", str(kp_root / "VPinMAME"),
+                "--source-roms", str(kp_roms),
+                "--dest-tables", str(kp_dest),
+            ]
+        )
+        kp_cab = Cabinet.open(kp_args)
+        assert kp_cab.aliases.get("kpv106") == "kpb105" and kp_cab.aliases.get("poto") == "poto_a32"
+        kp_plan = analyze_table(kp_tables / "Kingpin (Capcom 1996).vpx", kp_cab, {})
+        for tr in kp_plan.transfers:
+            execute_transfer(tr, dry_run=False)
+        kp_out = kp_dest / "Kingpin (Capcom 1996)"
+        assert (kp_out / "pinmame" / "roms" / "kpb105.zip").is_file()
+        assert (kp_out / "pinmame" / "alias.txt").is_file()
+        assert "kpv106,kpb105" in (kp_out / "pinmame" / "alias.txt").read_text(encoding="utf-8")
+        # Also works when ONLY pre-rename kpv106.zip exists (copied as kpb105.zip)
+        (kp_roms / "kpb105.zip").unlink()
+        kp_dest2 = kp_root / "dest109_prerename"
+        kp_args2 = build_parser().parse_args(
+            [
+                "--no-config",
+                "--source-vpx", str(kp_root),
+                "--source-tables", str(kp_tables),
+                "--source-vpinmame", str(kp_root / "VPinMAME"),
+                "--source-roms", str(kp_roms),
+                "--dest-tables", str(kp_dest2),
+            ]
+        )
+        kp_cab2 = Cabinet.open(kp_args2)
+        kp_plan2 = analyze_table(kp_tables / "Kingpin (Capcom 1996).vpx", kp_cab2, {})
+        for tr in kp_plan2.transfers:
+            execute_transfer(tr, dry_run=False)
+        kp_out2 = kp_dest2 / "Kingpin (Capcom 1996)"
+        assert (kp_out2 / "pinmame" / "roms" / "kpb105.zip").is_file()
+        assert "kpv106,kpb105" in (kp_out2 / "pinmame" / "alias.txt").read_text(encoding="utf-8")
+        # Manage 10.9 flags an already-migrated Kingpin missing alias.txt / kpb105.zip and repairs it in-place
+        (kp_out2 / "pinmame" / "alias.txt").unlink()
+        (kp_out2 / "pinmame" / "roms" / "kpb105.zip").rename(kp_out2 / "pinmame" / "roms" / "kpv106.zip")
+        kp_m_ctx = build_manage109_context(kp_dest2)
+        kp_m_scan = scan_109_tables(kp_dest2, kp_m_ctx)
+        assert len(kp_m_scan) == 1 and kp_m_scan[0].needs_attention is True, kp_m_scan
+        kp_m_plans = plan_109_display_actions(kp_m_scan, kp_m_ctx, fulldmd_mode="none")
+        kp_m_res = execute_109_plans(kp_m_plans, dry_run=False)
+        assert kp_m_res["counts"]["failed"] == 0
+        assert (kp_out2 / "pinmame" / "roms" / "kpb105.zip").is_file()
+        assert "kpv106,kpb105" in (kp_out2 / "pinmame" / "alias.txt").read_text(encoding="utf-8")
+        assert scan_109_tables(kp_dest2, kp_m_ctx)[0].needs_attention is False
     print("self-test passed")
     return 0

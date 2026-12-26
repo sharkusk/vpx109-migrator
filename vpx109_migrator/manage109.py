@@ -23,6 +23,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Sequence
 
+from .discovery import BUILTIN_VPM_ALIASES
 from .displays import (
     B2S_OVERLAY_SIDECAR_SUFFIX,
     INI_DELETE_KEY,
@@ -643,6 +644,18 @@ def scan_109_tables(
         else:
             scoreview_mode = "plain"
 
+        if uses_vpinmame and rom:
+            alias_tgt, need_alias_txt, need_tgt_zip = _builtin_alias_status(table_dir, rom)
+            if alias_tgt and (need_alias_txt or need_tgt_zip):
+                notes.append(
+                    f"Built-in VPinMAME alias {rom} -> {alias_tgt}: VPX 10.9 libpinmame requires pinmame/alias.txt and {alias_tgt}.zip"
+                )
+                if not needs_attention:
+                    needs_attention = True
+                    attention_reason = (
+                        f"ROM '{rom}' needs pinmame/alias.txt -> '{alias_tgt}' for VPX 10.9 PinMAME (re-migrate or apply Display/Patch)"
+                    )
+
         if has_pac_only and not needs_attention:
             needs_attention = True
             attention_reason = "Encrypted .pac colorization needs conversion to .pal/.vni"
@@ -722,6 +735,40 @@ def scan_109_tables(
         )
 
     return results
+
+
+def _builtin_alias_status(table_dir: Path, rom: str) -> tuple[str | None, bool, bool]:
+    """Return ``(target_rom, needs_alias_txt, needs_target_zip_copy)`` for built-in VPinMAME aliases."""
+    if not rom:
+        return None, False, False
+    target = BUILTIN_VPM_ALIASES.get(rom.casefold())
+    if not target:
+        return None, False, False
+    pm_dir = table_dir / "pinmame"
+    alias_path = pm_dir / "alias.txt"
+    has_alias = False
+    if alias_path.is_file():
+        try:
+            for raw in read_text(alias_path).splitlines():
+                line = raw.strip()
+                if not line or line.startswith("#") or "," not in line:
+                    continue
+                lhs = line.split(",", 1)[0].strip()
+                if lhs.casefold() == rom.casefold():
+                    has_alias = True
+                    break
+        except OSError:
+            pass
+    roms_dir = pm_dir / "roms"
+    has_target_zip = (roms_dir / f"{target}.zip").is_file() or any(
+        p.is_file() and p.stem.casefold() == target.casefold() and p.suffix.casefold() == ".zip"
+        for p in (roms_dir.iterdir() if roms_dir.is_dir() else ())
+    )
+    has_old_zip = (roms_dir / f"{rom}.zip").is_file() or any(
+        p.is_file() and p.stem.casefold() == rom.casefold() and p.suffix.casefold() == ".zip"
+        for p in (roms_dir.iterdir() if roms_dir.is_dir() else ())
+    )
+    return target, (not has_alias), (not has_target_zip and has_old_zip)
 
 
 def _plan_ini_merge(
@@ -838,6 +885,51 @@ def plan_109_display_actions(
         mode = ov_map.get(tbl.stem.casefold(), default_mode)
         plan = TablePlan(stem=tbl.stem, vpx=tbl.vpx, dest_dir=tbl.table_dir, rom=tbl.rom or None)
         tdir = tbl.table_dir
+        if tbl.uses_vpinmame and tbl.rom:
+            alias_tgt, need_alias_txt, need_tgt_zip = _builtin_alias_status(tdir, tbl.rom)
+            if alias_tgt and need_alias_txt:
+                alias_dest = tdir / "pinmame" / "alias.txt"
+                existing_alias = ""
+                if alias_dest.is_file():
+                    try:
+                        existing_alias = read_text(alias_dest)
+                    except OSError:
+                        existing_alias = ""
+                new_line = f"{tbl.rom},{alias_tgt}\r\n"
+                if existing_alias and not existing_alias.endswith(("\n", "\r")):
+                    existing_alias += "\r\n"
+                merged_alias = existing_alias + new_line
+                plan.transfers.append(
+                    Transfer(
+                        "UPDATE" if alias_dest.is_file() else "CREATE",
+                        None,
+                        alias_dest,
+                        "alias",
+                        merged_alias,
+                        payload=merged_alias.encode("ascii", errors="replace"),
+                        already_exists=alias_dest.is_file(),
+                    )
+                )
+            if alias_tgt and need_tgt_zip:
+                roms_dir = tdir / "pinmame" / "roms"
+                old_zip = next(
+                    (
+                        p
+                        for p in (roms_dir.iterdir() if roms_dir.is_dir() else ())
+                        if p.is_file() and p.stem.casefold() == tbl.rom.casefold() and p.suffix.casefold() == ".zip"
+                    ),
+                    None,
+                )
+                if old_zip is not None:
+                    plan.transfers.append(
+                        Transfer(
+                            "COPY",
+                            old_zip,
+                            roms_dir / f"{alias_tgt}.zip",
+                            "rom",
+                            f"copied from {old_zip.name} for PinMAME alias {alias_tgt}",
+                        )
+                    )
         cw, ch, dx, dy, dw, dh = _read_existing_cutout(tdir, tbl.stem, tbl.rom, tbl.pup_dir, ctx)
         cutout = (dx, dy, dw, dh)
 
