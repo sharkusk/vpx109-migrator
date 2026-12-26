@@ -21,7 +21,7 @@ import json
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Sequence
+from typing import Any, Callable, Sequence
 
 from .discovery import BUILTIN_VPM_ALIASES
 from .displays import (
@@ -478,15 +478,25 @@ def scan_109_tables(
     ctx: Manage109Context,
     *,
     only: Sequence[str] = (),
+    progress_cb: Callable[[int, int, str], None] | None = None,
+    cancel_check: Callable[[], bool] | None = None,
 ) -> list[Table109Status]:
     """Inspect all migrated or newly-added table folders in ``dest_tables``."""
     only_set = {s.casefold() for s in only if s}
+    discovered = [
+        (table_dir, vpx)
+        for table_dir, vpx in discover_dest_tables(dest_tables)
+        if not only_set or vpx.stem.casefold() in only_set or table_dir.name.casefold() in only_set
+    ]
+    total = len(discovered)
     results: list[Table109Status] = []
 
-    for table_dir, vpx in discover_dest_tables(dest_tables):
+    for idx, (table_dir, vpx) in enumerate(discovered, start=1):
+        if cancel_check is not None and cancel_check():
+            break
         stem = vpx.stem
-        if only_set and stem.casefold() not in only_set and table_dir.name.casefold() not in only_set:
-            continue
+        if progress_cb is not None:
+            progress_cb(idx, total, stem)
 
         rom = ""
         uses_vpinmame = False

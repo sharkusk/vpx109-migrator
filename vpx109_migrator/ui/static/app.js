@@ -398,18 +398,43 @@
 
   function updateProgressUI(job) {
     const wrap = document.getElementById('progress-wrap');
+    const mWrap = document.getElementById('m109-progress-wrap');
+    const mBtn = document.getElementById('btn-m109-scan');
+    const mCancel = document.getElementById('btn-m109-cancel');
     if (!job || job.status === 'idle') {
       wrap.classList.remove('visible');
+      if (mWrap) mWrap.classList.remove('visible');
+      if (mBtn) { mBtn.disabled = false; mBtn.textContent = 'Scan 10.9 Tables'; }
+      if (mCancel) mCancel.style.display = 'none';
       setBusy(false);
       syncFooterDock();
       return;
     }
-    wrap.classList.add('visible');
     const running = job.status === 'running';
-    setBusy(running);
     const total = Number(job.total || 0);
     const cur = Number(job.current || 0);
     const pct = total > 0 ? Math.min(100, Math.round((cur / total) * 100)) : (running ? 15 : 100);
+    if (job.kind === 'manage109_scan' && mWrap) {
+      wrap.classList.remove('visible');
+      mWrap.classList.add('visible');
+      document.getElementById('m109-progress-fill').style.width = pct + '%';
+      document.getElementById('m109-progress-msg').textContent = job.message || '';
+      document.getElementById('m109-progress-count').textContent = total > 0 ? `${cur} / ${total} (${pct}%)` : '';
+      document.getElementById('m109-progress-item').textContent = job.current_item || '';
+      if (mBtn) {
+        mBtn.disabled = running;
+        mBtn.textContent = running ? 'Scanning...' : 'Scan 10.9 Tables';
+      }
+      if (mCancel) mCancel.style.display = running ? 'inline-block' : 'none';
+      setBusy(running);
+      syncFooterDock();
+      return;
+    }
+    if (mWrap) mWrap.classList.remove('visible');
+    if (mBtn) { mBtn.disabled = running; mBtn.textContent = 'Scan 10.9 Tables'; }
+    if (mCancel) mCancel.style.display = 'none';
+    wrap.classList.add('visible');
+    setBusy(running);
     document.getElementById('progress-fill').style.width = pct + '%';
     document.getElementById('progress-msg').textContent = job.message || '';
     document.getElementById('progress-count').textContent = total > 0 ? `${cur} / ${total} (${pct}%)` : '';
@@ -1173,6 +1198,11 @@
       }
       pollTimer = null;
       if (data.job.status === 'done') {
+        if (data.job.kind === 'manage109_scan' && data.job.result) {
+          renderM109Table(data.job.result);
+          showBanner(data.job.message, 'ok');
+          return;
+        }
         appState.scan_summary = data.scan_summary;
         renderResults(data.scan_summary, data.tables, data.checklist);
         if (data.job.kind === 'execute' && data.job.result) {
@@ -2246,8 +2276,10 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
   async function runM109Scan() {
     hideBanner();
     const btn = document.getElementById('btn-m109-scan');
-    btn.disabled = true;
-    btn.textContent = 'Scanning...';
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = 'Scanning...';
+    }
     try {
       const res = await api('/api/manage109/scan', {
         method: 'POST',
@@ -2256,15 +2288,22 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
           popper_media: document.getElementById('m109-popper_media').value.trim(),
           popper_db: document.getElementById('m109-popper_db').value.trim(),
           dmd_origin: document.getElementById('m109-dmd_origin').value.trim(),
+          async: true,
         }),
       });
-      renderM109Table(res);
-      showBanner(`Scanned ${res.counts.total} table(s) in ${res.dest_tables}.`, 'ok');
+      if (res.job) {
+        if (appState) appState.job = res.job;
+        updateProgressUI(res.job);
+        if (pollTimer) clearTimeout(pollTimer);
+        pollJob();
+      } else {
+        renderM109Table(res);
+        showBanner(`Scanned ${res.counts.total} table(s) in ${res.dest_tables}.`, 'ok');
+        if (btn) { btn.disabled = false; btn.textContent = 'Scan 10.9 Tables'; }
+      }
     } catch (err) {
       showBanner(err.message, 'err');
-    } finally {
-      btn.disabled = false;
-      btn.textContent = 'Scan 10.9 Tables';
+      if (btn) { btn.disabled = false; btn.textContent = 'Scan 10.9 Tables'; }
     }
   }
 
@@ -2316,6 +2355,11 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
   }
 
   document.getElementById('btn-m109-scan').addEventListener('click', runM109Scan);
+  document.getElementById('btn-m109-cancel').addEventListener('click', async () => {
+    try {
+      await api('/api/cancel', { method: 'POST', body: '{}' });
+    } catch (_e) {}
+  });
   document.getElementById('btn-m109-pending-reset').addEventListener('click', () => {
     m109PendingModes = {};
     updateM109PendingBar();

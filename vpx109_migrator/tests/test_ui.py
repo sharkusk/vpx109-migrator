@@ -394,6 +394,19 @@ def run_ui_self_test() -> int:
             m_scan = post_json("/api/manage109/scan", {"dest_tables": str(dest_dir)})
             assert m_scan["counts"]["total"] == 2, m_scan
             assert m_scan["vpx109_ini_check"] is not None, m_scan
+            # Async Manage 10.9 scan reports live progress via /api/job and returns summary in job.result
+            m_async = post_json("/api/manage109/scan", {"dest_tables": str(dest_dir), "async": True})
+            assert m_async["job"]["kind"] == "manage109_scan", m_async
+            m_job: dict[str, Any] = {}
+            for _ in range(50):
+                with urllib.request.urlopen(base + "/api/job") as r:
+                    m_job = json.loads(r.read().decode("utf-8"))
+                if m_job["job"]["status"] != "running":
+                    break
+                time.sleep(0.05)
+            assert m_job["job"]["status"] == "done" and m_job["job"]["kind"] == "manage109_scan", m_job
+            assert m_job["job"]["total"] == 2 and m_job["job"]["current"] == 2, m_job
+            assert m_job["job"]["result"]["counts"]["total"] == 2, m_job
             m_prev = post_json(
                 "/api/manage109/display",
                 {"fulldmd_mode": "pup-video", "stems": ["Attack from Mars (Bally 1995)"], "dry_run": True},

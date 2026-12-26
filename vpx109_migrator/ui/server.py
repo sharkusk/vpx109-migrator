@@ -422,12 +422,20 @@ def make_handler(state: MigratorAppState, shutdown_fn: Any) -> type[BaseHTTPRequ
                     self._send_json(res)
                     return
                 if path == "/api/manage109/scan":
-                    res = state.manage109_scan(
-                        dest_tables=body.get("dest_tables"),
-                        popper_media=body.get("popper_media"),
-                        popper_db=body.get("popper_db"),
-                        dmd_origin=body.get("dmd_origin"),
-                    )
+                    if bool(body.get("async")):
+                        res = state.start_manage109_scan(
+                            dest_tables=body.get("dest_tables"),
+                            popper_media=body.get("popper_media"),
+                            popper_db=body.get("popper_db"),
+                            dmd_origin=body.get("dmd_origin"),
+                        )
+                    else:
+                        res = state.manage109_scan(
+                            dest_tables=body.get("dest_tables"),
+                            popper_media=body.get("popper_media"),
+                            popper_db=body.get("popper_db"),
+                            dmd_origin=body.get("dmd_origin"),
+                        )
                     self._send_json(res)
                     return
                 if path == "/api/manage109/display":

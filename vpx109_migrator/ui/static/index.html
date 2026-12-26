@@ -395,6 +395,17 @@
         <input id="m109-dmd_origin" type="text" placeholder="Auto (e.g. 6400,0)">
       </div>
     </div>
+    <div id="m109-progress-wrap" class="progress-wrap" style="margin-top:10px;">
+      <div class="progress-meta">
+        <span id="m109-progress-msg">Scanning VPX 10.9 tables...</span>
+        <span class="row" style="gap:8px;">
+          <span id="m109-progress-count"></span>
+          <button id="btn-m109-cancel" type="button" class="btn-danger btn-sm" style="display:none;">Cancel</button>
+        </span>
+      </div>
+      <div class="progress-bar-bg"><div id="m109-progress-fill" class="progress-bar-fill"></div></div>
+      <div id="m109-progress-item" class="sub"></div>
+    </div>
   </section>
 
   <section id="m109-results" style="display:none;">
