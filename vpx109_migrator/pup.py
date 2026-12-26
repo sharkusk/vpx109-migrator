@@ -28,6 +28,10 @@ class PupScreensInfo:
     injected_bg_screen: int | None = None
     injected_bg_invalid: bool = False
     retarget_s5_children_to_s1: list[int] = field(default_factory=list)
+    backglass_claims_empty: bool = False
+    backglass_popup_child_count: int = 0
+    has_active_backglass: bool = False
+    scoreview_claims_empty: bool = False
 
 
 FULLDMD_MODES = ("none", "nix", "pup-video")
@@ -111,6 +115,7 @@ def inspect_pup_screens(pup_dir: Path) -> PupScreensInfo:
     info.has_screens_pup = True
     # sn -> (active_cf, parent_sn_or_None) for native PuP-Pack screens (excluding migrator FullDMD_VPX109)
     screens: dict[int, tuple[str, int | None]] = {}
+    playlist_by_sn: dict[int, str] = {}
     playfile_by_sn: dict[int, str] = {}
     cpos_by_sn: dict[int, str] = {}
     injected_parent: int | None = None
@@ -140,6 +145,7 @@ def inspect_pup_screens(pup_dir: Path) -> PupScreensInfo:
             injected_parent = parent
             continue
         screens[sn] = (active, parent)
+        playlist_by_sn[sn] = pl
         playfile_by_sn[sn] = pf
         cpos_by_sn[sn] = cpos
 
@@ -149,8 +155,9 @@ def inspect_pup_screens(pup_dir: Path) -> PupScreensInfo:
         if injected_parent in screens and screens[injected_parent][1] is not None:
             info.injected_bg_invalid = True
 
-    # Inspect triggers.pup (excluding migrator FullDMD_VPX109) for ScoreView background/startup triggers
+    # Inspect triggers.pup (excluding migrator FullDMD_VPX109) for ScoreView & Backglass background triggers
     bg_trigger_screens: set[int] = set()
+    bg_startup_trigger_screens: set[int] = set()
     any_trigger_screens: set[int] = set()
     triggers_path = _find_child_ci(pup_dir, "triggers.pup", want_dir=False)
     if triggers_path is not None:
@@ -173,6 +180,8 @@ def inspect_pup_screens(pup_dir: Path) -> PupScreensInfo:
             trig_loop = tr[12].strip().casefold() if len(tr) > 12 else ""
             if trig_code == "D0" or trig_loop in {"setbg", "loop"}:
                 bg_trigger_screens.add(tsn)
+            if trig_code == "D0" or trig_loop == "setbg":
+                bg_startup_trigger_screens.add(tsn)
 
     def _is_visual_active(act: str) -> bool:
         return act not in {"", "off", "musiconly"}
@@ -252,6 +261,15 @@ def inspect_pup_screens(pup_dir: Path) -> PupScreensInfo:
                     and not any(bool(playfile_by_sn.get(csn)) or (csn in any_trigger_screens) for csn in active_children)
                 ):
                     info.scoreview_is_popup_only = True
+                elif (
+                    sv_act in {"forceback", "forceon"}
+                    and triggers_path is not None
+                    and not playlist_by_sn.get(sv_id)
+                    and not playfile_by_sn.get(sv_id)
+                    and sv_id not in any_trigger_screens
+                    and not active_children
+                ):
+                    info.scoreview_claims_empty = True
                 break
             if not remapped_away and active_children:
                 info.has_active_scoreview = True
@@ -278,6 +296,47 @@ def inspect_pup_screens(pup_dir: Path) -> PupScreensInfo:
         t_act, t_parent = screens[0]
         if t_parent is None and _is_visual_active(t_act):
             info.has_active_topper = True
+
+    # 5. Detect Backglass Screen 2 that claims VPX 10.9's exclusive Backglass window with NO persistent
+    #    background (e.g. Wizard of OZ "Backglass-No Videos!" ForceBack + ForcePop overlays over .directb2s,
+    #    or Megadeth empty ForceBack Screen 2 with 0 triggers alongside .directb2s).
+    if 2 in screens:
+        s2_act, s2_parent = screens[2]
+        if (
+            s2_parent is None
+            and _is_visual_active(s2_act)
+            and not playlist_by_sn.get(2)
+            and not playfile_by_sn.get(2)
+            and 2 not in any_trigger_screens
+        ):
+            c2_active = [
+                sn
+                for sn, (act, parent) in screens.items()
+                if sn != 2 and parent == 2 and _is_visual_active(act)
+            ]
+            c2_has_startup_bg = any(
+                bool(playlist_by_sn.get(csn))
+                or bool(playfile_by_sn.get(csn))
+                or (csn in bg_startup_trigger_screens)
+                for csn in c2_active
+            )
+            c2_all_popup = all(
+                screens[csn][0].replace(" ", "") in {"forcepop", "forcepopback"}
+                for csn in c2_active
+            )
+            if not c2_has_startup_bg and c2_all_popup:
+                info.backglass_claims_empty = True
+                info.backglass_popup_child_count = len(c2_active)
+    if not info.backglass_claims_empty:
+        for bg_id in (2, 6):
+            bg_direct = bg_id in screens and screens[bg_id][1] is None and _is_visual_active(screens[bg_id][0])
+            bg_kids = any(
+                sn != bg_id and parent == bg_id and _is_visual_active(act)
+                for sn, (act, parent) in screens.items()
+            )
+            if bg_direct or bg_kids:
+                info.has_active_backglass = True
+                break
     return info
 
 
@@ -394,8 +453,26 @@ def patch_pup_pack_for_scoreview(
             bg_sn = existing_injected_sn
             bg_cpos = existing_injected_cpos
         else:
-            s5_free = s5 is None or (not s5_remapped and not _is_vis(s5[5]) and 5 not in triggered_screens)
-            s1_free = s1 is None or (not s1_remapped and not _is_vis(s1[5]) and 1 not in triggered_screens)
+            def _is_empty_sv_placeholder(r: list[str] | None, sn_id: int) -> bool:
+                if r is None or _parent_of(r, sn_id) is not None:
+                    return False
+                if not _is_vis(r[5]):
+                    return sn_id not in triggered_screens
+                act_k = r[5].strip().casefold()
+                has_media = bool(r[2].strip()) or bool(r[3].strip())
+                has_kids = any(
+                    ck != sn_id and _is_vis(cr[5]) and _parent_of(cr, ck) == sn_id
+                    for ck, cr in row_by_sn.items()
+                )
+                return (
+                    act_k in {"forceback", "forceon"}
+                    and not has_media
+                    and sn_id not in triggered_screens
+                    and not has_kids
+                )
+
+            s5_free = s5 is None or _is_empty_sv_placeholder(s5, 5)
+            s1_free = s1 is None or _is_empty_sv_placeholder(s1, 1)
             if s5_free:
                 bg_sn = 5
                 bg_cpos = ""

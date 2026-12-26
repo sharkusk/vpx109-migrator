@@ -27,7 +27,7 @@ from .diagnostics import (
     load_vpinmame_rom_registry,
     read_ini_values,
 )
-from .discovery import load_aliases
+from .discovery import load_aliases, select_prefix_rom_zip
 from .displays import (
     B2S_OVERLAY_SIDECAR_SUFFIX,
     DisplayMonitor,
@@ -54,25 +54,27 @@ from .displays import (
     resolve_default_dmd_cutout,
 )
 from .scoreview import (
+    B2S_BACKGLASS_INI_SETTINGS,
     B2S_SCOREVIEW_INI_SETTINGS,
     NIXIE_SCOREVIEW_INI_SETTINGS,
     PLAIN_SCOREVIEW_INI_CLEANUP,
+    PUP_BACKGLASS_INI_CLEANUP,
     PUP_SCOREVIEW_INI_SETTINGS,
     build_b2s_overlay_transfers,
     build_fulldmd_cleanup_transfers,
     build_fulldmd_pup_transfers,
     build_nix_layout_transfers,
     build_real_pup_scoreview_transfers,
+    ini_needs_b2s_backglass_fix,
     ini_needs_b2s_scoreview_fix,
     ini_needs_nixie_scoreview_fix,
     ini_needs_pup_scoreview_fix,
-    is_fullframe_b2s_dmd_image,
     is_native_pupdmd_script,
     resolve_cutout_with_override,
+    resolve_display_policy,
 )
 from .models import (
     AUDIO_EXT,
-    CORE_VBS,
     ConfigOverrides,
     DEFAULT_POPPER_MEDIA,
     DEFAULT_PUPVIDEOS,
@@ -142,7 +144,13 @@ from .pup import (
     render_fulldmd_pup_files,
     render_pup_displays_json,
 )
-from .script_parser import extract_script, find_vpxtool, parse_script
+from .script_parser import (
+    extract_script,
+    find_vpxtool,
+    merge_included_scripts,
+    parse_script,
+    select_script_rom,
+)
 
 def load_pinmame_clones(vpinmame_dir: Path) -> dict[str, str]:
     """Query ``PinMAME -listclones`` on Windows for exact clone -> parent ROM pairs."""
@@ -305,38 +313,33 @@ def resolve_rom(
     seen: set[str] = set()
     current = script_rom
     chain: list[str] = []
+    # PinMAME always resolves aliases BEFORE driver/ROM lookup (CheckGameAlias in libpinmame.cpp).
     while current.casefold() not in seen:
         seen.add(current.casefold())
-        owned = zips.get(current.casefold())
-        if owned is not None:
-            return owned, chain
         target = aliases.get(current.casefold())
-        if not target:
-            break
-        chain.append(target)
-        current = target
+        if target and target.casefold() not in seen:
+            chain.append(target)
+            current = target
+            continue
+        break
+
+    owned = zips.get(current.casefold())
+    if owned is not None:
+        return owned, chain
+
+    # If the aliased target zip isn't present (e.g. older pre-rename kpv106.zip without kpb105.zip),
+    # fall back to the original script ROM zip so _attach_rom can stage it under the target name.
+    if chain:
+        pre_rename = zips.get(script_rom.casefold())
+        if pre_rename is not None:
+            return pre_rename, chain
 
     # PinMAME native underscore-prefix fallback (e.g. `poto` -> `poto_a32`, `simp` -> `simp_a27`).
-    prefix = current.casefold()
-    if len(prefix) >= 3:
-        under = prefix + "_"
-        candidates = [path for key, path in zips.items() if key.startswith(under)]
-        if candidates:
-            nv_map = nvram or {}
-            gl_map = gamelist_families or {}
-
-            def score(path: Path) -> tuple[int, int, int, str]:
-                key = path.stem.casefold()
-                has_nv = 1 if key in nv_map else 0
-                is_non_proto = 0 if (key in gl_map and gl_map[key][1]) else 1
-                try:
-                    size = path.stat().st_size
-                except OSError:
-                    size = 0
-                return (has_nv, is_non_proto, size, key)
-
-            candidates.sort(key=score, reverse=True)
-            return candidates[0], chain
+    prefix_match = select_prefix_rom_zip(
+        current, zips, nvram=nvram, gamelist_families=gamelist_families
+    )
+    if prefix_match is not None:
+        return prefix_match, chain
     return None, chain
 
 
@@ -529,42 +532,9 @@ def analyze_table(
         plan.rom_source = how
 
     info = parse_script(text or "")
-    included: list[str] = []
-    seen_includes: set[str] = set()
-    queue = list(info.includes)
-    while queue and len(seen_includes) < 30:
-        filename = queue.pop(0)
-        key = filename.casefold()
-        if key in seen_includes:
-            continue
-        seen_includes.add(key)
-        if key in CORE_VBS:
-            continue
-        path = cabinet.scripts.get(key)
-        if path is None:
-            plan.missing.append(f"external script {filename}")
-            continue
-        included.append(filename)
-        extra_text = read_text(path)
-        extra = parse_script(extra_text)
-        info.music.extend(extra.music)
-        info.music_folders.extend(extra.music_folders)
-        info.music_prefixes.extend(extra.music_prefixes)
-        info.dynamic_music += extra.dynamic_music
-        info.project_folders.extend(extra.project_folders)
-        info.quoted.extend(extra.quoted)
-        info.pup_packs.extend(extra.pup_packs)
-        info.conditional_roms.extend(extra.conditional_roms)
-        info.alternate_roms.extend(extra.alternate_roms)
-        info.vpreg_keys.extend(extra.vpreg_keys)
-        info.uses_vpreg = info.uses_vpreg or extra.uses_vpreg
-        info.uses_vpinmame = info.uses_vpinmame or extra.uses_vpinmame
-        info.uses_vpinspa = info.uses_vpinspa or extra.uses_vpinspa
-        if not info.roms:
-            info.roms.extend(extra.roms)
-        queue.extend(extra.includes)
-        # The included file is itself part of the text searched for DMD folder names.
-        text = (text or "") + "\n" + extra_text
+    text, included, missing_includes = merge_included_scripts(text or "", info, cabinet.scripts)
+    for filename in missing_includes:
+        plan.missing.append(f"external script {filename}")
 
     rel_key = ""
     try:
@@ -575,48 +545,13 @@ def analyze_table(
     plan.used_popper = popper is not None
     popper_rom = popper.rom if popper and popper.rom else None
 
-    active_candidates = list(dict.fromkeys(info.roms))
-    conditional_candidates = list(dict.fromkeys(info.conditional_roms))
-    if active_candidates:
-        distinct_ci = {name.casefold(): name for name in active_candidates}
-        if len(distinct_ci) > 1 and popper_rom and popper_rom.casefold() in distinct_ci:
-            plan.rom = distinct_ci[popper_rom.casefold()]
-        else:
-            plan.rom = active_candidates[-1]
-        plan.rom_source = plan.rom_source or "script"
-        if len(distinct_ci) > 1:
-            plan.warnings.append(
-                "multiple cGameName values ({}); active {} (all potential ROMs copied)".format(
-                    ", ".join(active_candidates), plan.rom
-                )
-            )
-        # Copy every other candidate ROM from the script too.
-        for candidate in active_candidates + conditional_candidates:
-            if candidate.casefold() != plan.rom.casefold():
-                info.alternate_roms.append(candidate)
-    elif conditional_candidates:
-        distinct_ci = {name.casefold(): name for name in conditional_candidates}
-        if popper_rom and popper_rom.casefold() in distinct_ci:
-            plan.rom = distinct_ci[popper_rom.casefold()]
-        else:
-            plan.rom = conditional_candidates[0]
-        plan.rom_source = plan.rom_source or "script (conditional)"
-        if len(distinct_ci) > 1:
-            plan.warnings.append(
-                "conditional cGameName values ({}); active {} (all potential ROMs copied)".format(
-                    ", ".join(conditional_candidates), plan.rom
-                )
-            )
-        for candidate in conditional_candidates:
-            if candidate.casefold() != plan.rom.casefold():
-                info.alternate_roms.append(candidate)
-    elif info.game_name_literals:
-        literals = list(dict.fromkeys(info.game_name_literals))
-        plan.rom = literals[-1]
-        plan.rom_source = "script .GameName"
-        for candidate in literals[:-1]:
-            if candidate.casefold() != plan.rom.casefold():
-                info.alternate_roms.append(candidate)
+    sel_rom, sel_source, sel_extras, sel_warn = select_script_rom(info, preferred_rom=popper_rom)
+    if sel_rom:
+        plan.rom = sel_rom
+        plan.rom_source = sel_source if sel_source == "script .GameName" else (plan.rom_source or sel_source)
+        if sel_warn:
+            plan.warnings.append(sel_warn)
+        info.alternate_roms.extend(sel_extras)
 
     if plan.rom is None and popper_rom:
         plan.rom = popper_rom
@@ -1023,43 +958,75 @@ def _table_file_transfers(
                     b2s_has_dmd=b2s_has_3rd_dmd,
                 )
 
+    eff_pup_inspect_dir: Path | None = None
+    if plan.pup_dir is not None:
+        dest_pup_dir = dest / "pupvideos" / plan.pup_dir.name
+        # If the user already migrated and customized 10.9's screens.pup (e.g. switched PuP-Pack Option .bat
+        # in 10.9), inspect 10.9's copy so .ini priorities always match the screens.pup that VPX 10.9 will run.
+        eff_pup_inspect_dir = dest_pup_dir if (dest_pup_dir / "screens.pup").is_file() else plan.pup_dir
     pup_screens: PupScreensInfo | None = (
-        inspect_pup_screens(plan.pup_dir) if plan.pup_dir is not None else None
+        inspect_pup_screens(eff_pup_inspect_dir) if eff_pup_inspect_dir is not None else None
     )
+    if pup_screens is not None and plan.pup_dir is not None and eff_pup_inspect_dir != plan.pup_dir:
+        # Preserve whether the *source* community PuP-Pack authored its own displays.pup
+        pup_screens.has_displays_pup = (plan.pup_dir / "displays.pup").is_file()
     if pup_screens is not None and pup_screens.custompos_issue:
         plan.warnings.append(
             f"{pup_screens.custompos_issue}; review in VPX 10.9 (or report upstream to vpinball)"
         )
-    use_pup_scoreview = bool(
-        (not is_desktop) and pup_screens is not None and pup_screens.has_active_scoreview
+    is_pupdmd_table = is_native_pupdmd_script(script_text, info.uses_vpinmame)
+    dmd_is_disabled = bool(matched_dmd_ov and matched_dmd_ov.enabled is False)
+    policy = resolve_display_policy(
+        pup_screens=pup_screens,
+        is_native_pupdmd=is_pupdmd_table,
+        has_b2s=b2s_tr is not None,
+        b2s_has_3rd_dmd=b2s_has_3rd_dmd,
+        b2s_self_contained_dmd=b2s_self_contained_dmd,
+        b2s_dmd_img_size=b2s_dmd_img_size,
+        b2s_is_parked=b2s_is_parked,
+        dmd_disabled=dmd_is_disabled,
+        topper_on_scoreview=bool(cabinet.pinup_topper_custompos),
+        ini_path=dest / f"{plan.stem}.ini",
     )
+    if (not is_desktop) and policy.backglass_needs_b2s_priority and pup_screens is not None and b2s_tr is not None:
+        _apply_table_ini_section(
+            "Backglass",
+            B2S_BACKGLASS_INI_SETTINGS,
+            "Priority.B2S=40 (PuP Screen 2 has no background; prioritize .directb2s)",
+            "Prioritize .directb2s over empty/popup-only PuP-Pack Backglass",
+            "B2S Backglass",
+            force_update=bool(cabinet.force_dmd_ini) or ini_needs_b2s_backglass_fix(dest / f"{plan.stem}.ini"),
+        )
+        if pup_screens.backglass_popup_child_count > 0:
+            plan.warnings.append(
+                f"detected PuP-Pack Backglass Screen 2 with no background "
+                f"({pup_screens.backglass_popup_child_count} ForcePop overlay screen(s)) alongside {b2s_tr.dest.name}: "
+                f"set [Backglass] Priority.B2S=40 in {plan.stem}.ini so VPX 10.9 renders the .directb2s backglass "
+                "instead of black (VPX 10.9 RC2 cannot composite PuP ForcePop clips over live B2S)"
+            )
+        else:
+            plan.warnings.append(
+                f"detected PuP-Pack Backglass Screen 2 active/ForceBack with no media or triggers alongside {b2s_tr.dest.name}: "
+                f"set [Backglass] Priority.B2S=40 in {plan.stem}.ini so VPX 10.9 renders the .directb2s backglass instead of black"
+            )
+    elif (not is_desktop) and policy.backglass_clear_stale_b2s:
+        _apply_table_ini_section(
+            "Backglass",
+            PUP_BACKGLASS_INI_CLEANUP,
+            "clear stale [Backglass] Priority.B2S=40 (active Backglass PuP-Pack)",
+            "Restore Backglass PuP-Pack priority",
+            "PuP Backglass",
+            force_update=True,
+        )
 
-    # B2S owns the ScoreView window for:
-    # - Type A: self-contained 3-screen B2S (embedded <Score Parent="DMD"> or <DMD Target="ScoreView">)
-    # - Type B: full-frame 3-screen B2S (<DMDImage> >= 400x200 with aspect <= 3.0, e.g. 24 / Big Bang Bar),
-    #   when active (not parked behind a PuP-Pack) and not hidden via <HideB2SDMD>1</HideB2SDMD>.
-    # - Disabled virtualdmd alongside a 3-screen B2S (e.g. Centaur).
-    b2s_type_b_fullframe = bool(
-        (not use_pup_scoreview)
-        and b2s_has_3rd_dmd
-        and not b2s_self_contained_dmd
-        and b2s_tr is not None
-        and not (b2s_is_parked and plan.pup_dir is not None)
-        and not (matched_dmd_ov is not None and matched_dmd_ov.enabled is False)
-        and is_fullframe_b2s_dmd_image(b2s_dmd_img_size)
-    )
-    use_b2s_scoreview = (not use_pup_scoreview) and b2s_has_3rd_dmd and (
-        b2s_self_contained_dmd
-        or b2s_type_b_fullframe
-        or (matched_dmd_ov is not None and matched_dmd_ov.enabled is False)
-    )
+    use_pup_scoreview = (not is_desktop) and policy.use_pup_scoreview
+    b2s_type_b_fullframe = (not is_desktop) and policy.b2s_type_b_fullframe
+    use_b2s_scoreview = (not is_desktop) and policy.use_b2s_scoreview
 
     cw, ch, cut_x, cut_y, cut_w, cut_h = resolve_cutout_with_override(
         cabinet.default_dmd_cutout, matched_sv_plan
     )
     cutout_rect = (cut_x, cut_y, cut_w, cut_h)
-    is_pupdmd_table = is_native_pupdmd_script(script_text, info.uses_vpinmame)
-    dmd_is_disabled = bool(matched_dmd_ov and matched_dmd_ov.enabled is False)
 
     if b2s_type_b_fullframe and b2s_tr is not None and b2s_dmd_img_size is not None:
         # Never hardlink a .directb2s that we patch in the 10.9 destination
@@ -1740,14 +1707,22 @@ def _attach_rom(
         if not note:
             plan.base_rom = chain[-1] if chain else rom_name
     else:
+        target_rom = chain[-1] if chain else rom_zip.stem
         if not note:
-            plan.base_rom = rom_zip.stem
-        names_for_state.append(rom_zip.stem)
+            plan.base_rom = target_rom
+        names_for_state.append(target_rom)
+        if rom_zip.stem.casefold() != target_rom.casefold():
+            names_for_state.append(rom_zip.stem)
         zip_note = note
-        if not chain and rom_zip.stem.casefold() != rom_name.casefold():
+        dest_zip_name = rom_zip.name
+        if chain and rom_zip.stem.casefold() != target_rom.casefold():
+            dest_zip_name = f"{target_rom}.zip"
+            ren_note = f"renamed from {rom_zip.name} for PinMAME alias {target_rom}"
+            zip_note = f"{note}; {ren_note}" if note else ren_note
+        elif not chain and rom_zip.stem.casefold() != rom_name.casefold():
             prefix_note = f"PinMAME prefix match for {rom_name}"
             zip_note = f"{note}; {prefix_note}" if note else prefix_note
-        _add(plan, "COPY", rom_zip, plan.dest_dir / "pinmame" / "roms" / rom_zip.name, "rom", zip_note)
+        _add(plan, "COPY", rom_zip, plan.dest_dir / "pinmame" / "roms" / dest_zip_name, "rom", zip_note)
         parents = (
             split_set_parents(
                 rom_zip,
@@ -1779,6 +1754,9 @@ def _attach_rom(
             lines.append(f"{previous},{target}")
             previous = target
             names_for_state.append(target)
+    elif rom_zip is not None and rom_zip.stem.casefold() != rom_name.casefold():
+        # VPX 10.9 libpinmame requires exact driver matching after alias.txt (no _ prefix lookup).
+        lines.append(f"{rom_name},{rom_zip.stem}")
 
     # Under VPMAlias / alias.txt, PinMAME stores NVRAM and CFG under the aliased name.
     # If the alias has no NVRAM/CFG of its own yet, seed it from the base ROM's state.

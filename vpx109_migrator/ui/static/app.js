@@ -429,18 +429,43 @@
 
   function updateProgressUI(job) {
     const wrap = document.getElementById('progress-wrap');
+    const mWrap = document.getElementById('m109-progress-wrap');
+    const mBtn = document.getElementById('btn-m109-scan');
+    const mCancel = document.getElementById('btn-m109-cancel');
     if (!job || job.status === 'idle') {
       wrap.classList.remove('visible');
+      if (mWrap) mWrap.classList.remove('visible');
+      if (mBtn) { mBtn.disabled = false; mBtn.textContent = 'Scan 10.9 Tables'; }
+      if (mCancel) mCancel.style.display = 'none';
       setBusy(false);
       syncFooterDock();
       return;
     }
-    wrap.classList.add('visible');
     const running = job.status === 'running';
-    setBusy(running);
     const total = Number(job.total || 0);
     const cur = Number(job.current || 0);
     const pct = total > 0 ? Math.min(100, Math.round((cur / total) * 100)) : (running ? 15 : 100);
+    if (job.kind === 'manage109_scan' && mWrap) {
+      wrap.classList.remove('visible');
+      mWrap.classList.add('visible');
+      document.getElementById('m109-progress-fill').style.width = pct + '%';
+      document.getElementById('m109-progress-msg').textContent = job.message || '';
+      document.getElementById('m109-progress-count').textContent = total > 0 ? `${cur} / ${total} (${pct}%)` : '';
+      document.getElementById('m109-progress-item').textContent = job.current_item || '';
+      if (mBtn) {
+        mBtn.disabled = running;
+        mBtn.textContent = running ? 'Scanning...' : 'Scan 10.9 Tables';
+      }
+      if (mCancel) mCancel.style.display = running ? 'inline-block' : 'none';
+      setBusy(running);
+      syncFooterDock();
+      return;
+    }
+    if (mWrap) mWrap.classList.remove('visible');
+    if (mBtn) { mBtn.disabled = running; mBtn.textContent = 'Scan 10.9 Tables'; }
+    if (mCancel) mCancel.style.display = 'none';
+    wrap.classList.add('visible');
+    setBusy(running);
     document.getElementById('progress-fill').style.width = pct + '%';
     document.getElementById('progress-msg').textContent = job.message || '';
     document.getElementById('progress-count').textContent = total > 0 ? `${cur} / ${total} (${pct}%)` : '';
@@ -1204,6 +1229,11 @@
       }
       pollTimer = null;
       if (data.job.status === 'done') {
+        if (data.job.kind === 'manage109_scan' && data.job.result) {
+          renderM109Table(data.job.result);
+          showBanner(data.job.message, 'ok');
+          return;
+        }
         appState.scan_summary = data.scan_summary;
         renderResults(data.scan_summary, data.tables, data.checklist);
         if (data.job.kind === 'execute' && data.job.result) {
@@ -1842,6 +1872,25 @@
         </ul>
       `,
     },
+    manage109_columns: {
+      title: 'Per-Table ScoreView Modes & Buttons Explained',
+      body: `
+        <p><strong>ScoreView / FullDMD modes:</strong></p>
+        <ul>
+          <li><strong>Animated Video:</strong> Loops a FullDMD <code>.mp4</code> behind your DMD via a lightweight per-table PuP-Pack (<code>Priority.PUP = 40</code>).</li>
+          <li><strong>Static PNG (.nix):</strong> Draws a static bezel image behind your DMD via VPX 10.9's Nixie plugin (<code>Priority.Nixie = 40</code>, zero video decode overhead).</li>
+          <li><strong>Off (Plain DMD):</strong> No generated FullDMD background — VPX 10.9 renders the DMD by itself.</li>
+          <li><strong>Real PuP-Pack:</strong> Table has its own community PuP-Pack driving ScoreView (videos, topper, or popups).</li>
+          <li><strong>3-Screen B2S:</strong> Table's <code>.directb2s</code> file includes a 3rd-screen speaker/artwork panel (<em>Native</em> = built-in scores or non-DMD artwork; <em>Active</em> = migrator embedded a <code>&lt;DMD&gt;</code> overlay; <em>Needs Overlay</em> = speaker panel ready for a <code>&lt;DMD&gt;</code> overlay).</li>
+        </ul>
+        <p><strong>Per-row buttons:</strong></p>
+        <ul>
+          <li><strong>i</strong> + <strong>Fix&hellip;</strong> (shown right next to any <em>Needs Attention</em> warning): Click <strong>i</strong> to see the exact file and <code>.ini</code> changes planned for that table; click <strong>Fix&hellip;</strong> to preview and apply them without changing its current mode. The <strong>Fix Checked / Visible&hellip;</strong> button in the <em>Needs Attention</em> view runs these exact same per-table fixes in one batch.</li>
+          <li><strong>DMD Pos&hellip;</strong>: Adjust the DMD rectangle coordinates on ScoreView (or inside a 3-screen <code>.directb2s</code>).</li>
+          <li><strong>Apply / Remove (B2S Overlay):</strong> Embeds or cleanly strips the reversible <code>&lt;DMD Target="ScoreView"&gt;</code> overlay from the table's 10.9 <code>.directb2s</code>.</li>
+        </ul>
+      `,
+    },
     pac_key: {
       title: 'Encrypted .pac Colorization Key (vni.key)',
       body: `
@@ -1877,7 +1926,7 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
 
   document.addEventListener('click', (ev) => {
     const btn = ev.target.closest && ev.target.closest('.info-btn');
-    if (btn) {
+    if (btn && btn.dataset.info) {
       ev.preventDefault();
       ev.stopPropagation();
       openInfoModal(btn.dataset.info);
@@ -1899,8 +1948,10 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
 
   // ---- Top-level Tabs (Migrate vs Manage 10.9) & Manage 10.9 Controller ----
   let m109Tables = [];
+  let m109LastCounts = {};
   let m109Selected = new Set();
   let m109PendingModes = {}; // { stem: 'pup-video' | 'nix' | 'none' }
+  let m109View = 'all'; // 'all' | 'attention' | 'b2s' | 'popper' | 'pac'
   let m109Filter = 'all';
   let m109PendingAction = null;
   let m109DmdPresets = null;
@@ -1991,33 +2042,362 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
     return '<span class="muted">&mdash;</span>';
   }
 
+  function m109IsB2sTable(t) {
+    return ['b2s-overlay', 'b2s-native', 'b2s-needs-overlay'].includes(t.scoreview_mode)
+      || ['active', 'native', 'needs_reapply', 'eligible'].includes(t.b2s_overlay_state);
+  }
+
+  function m109IsPathOnlyWarn(t) {
+    return Boolean(t.attention_reason && t.attention_reason.includes('260-char path limit'));
+  }
+
+  function m109IsPacOnlyWarn(t) {
+    return Boolean(t.attention_reason && t.attention_reason.includes('.pac colorization'));
+  }
+
+  function m109ModeLabel(mode) {
+    if (mode === 'pup-video') return 'Animated Video';
+    if (mode === 'nix') return 'Static PNG (.nix)';
+    if (mode === 'none') return 'Off (Plain DMD)';
+    return mode;
+  }
+
+  function m109EvalFullDmdSwitch(t, targetMode) {
+    const curEdit = m109CurrentEditableMode(t);
+    if (curEdit === null) {
+      return {
+        status: 'managed',
+        wouldChange: false,
+        cue: '',
+        cueCls: 'cue-muted',
+      };
+    }
+    if (curEdit === targetMode) {
+      return {
+        status: 'already',
+        wouldChange: false,
+        cue: '',
+        cueCls: 'cue-muted',
+      };
+    }
+    if (targetMode === 'pup-video') {
+      if (t.rom && t.bg_media_kind === 'video') {
+        return { status: 'change', wouldChange: true, cue: '→ Animated Video', cueCls: 'cue-change' };
+      }
+      if (t.bg_media_kind === 'image' && curEdit !== 'nix') {
+        return { status: 'fallback', wouldChange: true, cue: '→ Static PNG (image only)', cueCls: 'cue-warn' };
+      }
+      return { status: 'skip', wouldChange: false, cue: 'Skipped (needs ROM + video)', cueCls: 'cue-muted' };
+    }
+    if (targetMode === 'nix') {
+      if (t.bg_media_kind === 'video' || t.bg_media_kind === 'image') {
+        return { status: 'change', wouldChange: true, cue: '→ Static PNG (.nix)', cueCls: 'cue-change' };
+      }
+      return { status: 'skip', wouldChange: false, cue: 'Skipped (no media)', cueCls: 'cue-muted' };
+    }
+    // targetMode === 'none'
+    return { status: 'change', wouldChange: true, cue: '→ Off (Plain DMD)', cueCls: 'cue-change' };
+  }
+
+  function m109ActiveBulkMode() {
+    const el = document.getElementById('m109-fulldmd-mode');
+    return el ? el.value : 'pup-video';
+  }
+
   function m109FilteredTables() {
     const q = (document.getElementById('m109-q').value || '').trim().toLowerCase();
+    const bulkMode = m109ActiveBulkMode();
     return m109Tables.filter((t) => {
-      if (m109Filter === 'attention' && !t.needs_attention) return false;
-      if (m109Filter === 'not_popper' && t.in_popper_109 !== false) return false;
-      if (m109Filter === 'pac_only' && !t.has_pac_only) return false;
-      if (!['all', 'attention', 'not_popper', 'pac_only'].includes(m109Filter) && t.scoreview_mode !== m109Filter) return false;
+      if (m109View === 'attention' && !t.needs_attention) return false;
+      if (m109View === 'b2s' && !m109IsB2sTable(t)) return false;
+      if (m109View === 'pac' && !t.has_pac_only) return false;
+
+      if (m109Filter === 'would_change' && !m109EvalFullDmdSwitch(t, bulkMode).wouldChange) return false;
+      else if (m109Filter === 'b2s-all' && !m109IsB2sTable(t)) return false;
+      else if (m109Filter === 'not_popper' && t.in_popper_109 !== false) return false;
+      else if (m109Filter === 'no_info' && t.has_info) return false;
+      else if (m109Filter === 'pac_only' && !t.has_pac_only) return false;
+      else if (m109Filter === 'fix_display' && (!t.needs_attention || m109IsPacOnlyWarn(t) || m109IsPathOnlyWarn(t))) return false;
+      else if (!['all', 'would_change', 'b2s-all', 'not_popper', 'no_info', 'pac_only', 'fix_display'].includes(m109Filter) && t.scoreview_mode !== m109Filter) return false;
+
       if (q && !t.stem.toLowerCase().includes(q) && !(t.rom || '').toLowerCase().includes(q)) return false;
       return true;
     });
   }
 
-  function updateM109SelectionSummary() {
-    const selCount = m109Selected.size;
+  function m109TargetTables() {
     const vis = m109FilteredTables();
+    if (m109Selected.size > 0) {
+      return vis.filter((t) => m109Selected.has(t.stem));
+    }
+    return vis;
+  }
+
+  function updateM109SelectionSummary() {
+    const vis = m109FilteredTables();
+    const targets = m109TargetTables();
+    const checkedInVis = vis.filter((t) => m109Selected.has(t.stem)).length;
     const el = document.getElementById('m109-sel-summary');
     if (el) {
-      el.textContent = selCount > 0
-        ? `${selCount} table(s) selected`
-        : `None checked (actions apply to all ${vis.length} visible table(s))`;
+      el.textContent = checkedInVis > 0
+        ? `Applies to ${checkedInVis} checked table(s)`
+        : `Applies to all ${vis.length} visible table(s) below`;
     }
     const master = document.getElementById('m109-chk-master');
     if (master) {
-      const checkedVis = vis.filter((t) => m109Selected.has(t.stem)).length;
-      master.checked = vis.length > 0 && checkedVis === vis.length;
-      master.indeterminate = checkedVis > 0 && checkedVis < vis.length;
+      master.checked = vis.length > 0 && checkedInVis === vis.length;
+      master.indeterminate = checkedInVis > 0 && checkedInVis < vis.length;
     }
+
+    if (m109View === 'all') {
+      const mode = m109ActiveBulkMode();
+      const modeLbl = m109ModeLabel(mode);
+      let wouldSwitch = 0;
+      let already = 0;
+      let managed = 0;
+      let skipped = 0;
+      targets.forEach((t) => {
+        const ev = m109EvalFullDmdSwitch(t, mode);
+        if (ev.wouldChange) wouldSwitch += 1;
+        else if (ev.status === 'already') already += 1;
+        else if (ev.status === 'managed') managed += 1;
+        else skipped += 1;
+      });
+      const dispBtn = document.getElementById('btn-m109-display');
+      if (dispBtn) {
+        dispBtn.disabled = wouldSwitch === 0;
+        dispBtn.textContent = wouldSwitch > 0
+          ? `Switch ${wouldSwitch} Table${wouldSwitch === 1 ? '' : 's'} to ${modeLbl}…`
+          : `Already ${modeLbl} (0 to Switch)`;
+      }
+      const sumEl = document.getElementById('m109-all-summary');
+      if (sumEl) {
+        const bits = [];
+        if (already) bits.push(`${already} already ${modeLbl}`);
+        if (managed) bits.push(`${managed} B2S/PuP unchanged`);
+        if (skipped) bits.push(`${skipped} skipped (no media/ROM)`);
+        sumEl.textContent = bits.join(' · ');
+      }
+    } else if (m109View === 'attention') {
+      const fixable = targets.filter((t) => t.needs_attention && !m109IsPathOnlyWarn(t) && !m109IsPacOnlyWarn(t));
+      const pacOnly = targets.filter((t) => t.needs_attention && m109IsPacOnlyWarn(t));
+      const pathOnly = targets.filter((t) => t.needs_attention && m109IsPathOnlyWarn(t));
+      const fixBtn = document.getElementById('btn-m109-fix-all');
+      if (fixBtn) {
+        fixBtn.disabled = fixable.length === 0;
+        fixBtn.textContent = fixable.length > 0
+          ? `Fix ${fixable.length} Table${fixable.length === 1 ? '' : 's'}…`
+          : 'No Display / INI Fixes Needed';
+      }
+      const extraEl = document.getElementById('m109-attn-extra');
+      if (extraEl) {
+        const bits = [];
+        if (pacOnly.length) bits.push(`${pacOnly.length} .pac conversion(s) — use the Encrypted .pac tab or row Fix button`);
+        if (pathOnly.length) bits.push(`${pathOnly.length} manual 260-char path warning(s)`);
+        extraEl.textContent = bits.join(' · ');
+      }
+    } else if (m109View === 'b2s') {
+      const needApply = targets.filter((t) => t.b2s_overlay_state === 'eligible' || t.b2s_overlay_state === 'needs_reapply').length;
+      const canRemove = targets.filter((t) => t.b2s_overlay_state === 'active').length;
+      const nativeCnt = targets.filter((t) => t.b2s_overlay_state === 'native').length;
+      const applyBtn = document.getElementById('btn-m109-b2s-reapply');
+      const remBtn = document.getElementById('btn-m109-b2s-remove');
+      if (applyBtn) {
+        applyBtn.disabled = needApply === 0;
+        applyBtn.textContent = needApply > 0
+          ? `Apply Overlays (${needApply})…`
+          : 'Apply Overlays (0)';
+      }
+      if (remBtn) {
+        remBtn.disabled = canRemove === 0;
+        remBtn.textContent = canRemove > 0
+          ? `Remove Overlays (${canRemove})…`
+          : 'Remove Overlays (0)';
+      }
+      const b2sSum = document.getElementById('m109-b2s-summary');
+      if (b2sSum) {
+        const bits = [];
+        if (needApply) bits.push(`${needApply} need overlay`);
+        if (canRemove) bits.push(`${canRemove} active removable`);
+        if (nativeCnt) bits.push(`${nativeCnt} native (built-in)`);
+        b2sSum.textContent = bits.join(' · ');
+      }
+    } else if (m109View === 'popper') {
+      const syncBtn = document.getElementById('btn-m109-sync-media');
+      const popBtn = document.getElementById('btn-m109-popper-add');
+      const upd = Boolean((document.getElementById('m109-update-media') || {}).checked);
+      const notPopVis = targets.filter((t) => t.in_popper_109 === false).length;
+      const noInfoVis = targets.filter((t) => !t.has_info).length;
+      const notPopAll = m109Tables.filter((t) => t.in_popper_109 === false).length;
+      if (syncBtn) {
+        syncBtn.disabled = targets.length === 0;
+        syncBtn.textContent = targets.length > 0
+          ? `Sync Media & .info (${targets.length})…`
+          : 'Sync Media & .info (0)';
+      }
+      if (popBtn) {
+        popBtn.textContent = notPopAll > 0
+          ? `Add ${notPopAll} to Popper 10.9…`
+          : 'Add / Update Popper 10.9…';
+      }
+      const popSum = document.getElementById('m109-popper-summary');
+      if (popSum) {
+        const bits = [];
+        if (notPopVis) bits.push(`${notPopVis} not in Popper 10.9`);
+        if (noInfoVis) bits.push(`${noInfoVis} missing .info`);
+        bits.push(upd ? 'checks all targeted tables for newer media' : 'adds missing media & .info only');
+        popSum.textContent = bits.join(' · ');
+      }
+    } else if (m109View === 'pac') {
+      const pacTargets = targets.filter((t) => t.has_pac_only);
+      const pacBtn = document.getElementById('btn-m109-convert-pac');
+      if (pacBtn) {
+        pacBtn.disabled = pacTargets.length === 0;
+        pacBtn.textContent = pacTargets.length > 0
+          ? `Convert .pac on ${pacTargets.length} Table${pacTargets.length === 1 ? '' : 's'}…`
+          : 'Convert .pac (0)';
+      }
+      const pacSum = document.getElementById('m109-pac-summary');
+      if (pacSum) {
+        const totalFiles = pacTargets.reduce((acc, t) => acc + (t.pac_count || 1), 0);
+        const badgeVis = (document.getElementById('m109-pac-badge') || {}).style && document.getElementById('m109-pac-badge').style.display !== 'none';
+        const typedKey = ((document.getElementById('m109-pac-key') || {}).value || (document.getElementById('opt-pac_key') || {}).value || '').trim();
+        const bits = [];
+        if (pacTargets.length) bits.push(`${totalFiles} .pac file(s) ready`);
+        if (pacTargets.length && !badgeVis && !typedKey) bits.push('enter 32-char vni.key to convert');
+        pacSum.textContent = bits.join(' · ');
+      }
+    }
+  }
+
+  function renderM109FilterPills() {
+    const c = m109LastCounts || {};
+    const pillsWrap = document.getElementById('m109-filter-pills');
+    if (!pillsWrap) return;
+    let pills = [];
+    if (m109View === 'all') {
+      const b2sTot = m109Tables.filter(m109IsB2sTable).length;
+      const mode = m109ActiveBulkMode();
+      const chgCnt = m109Tables.filter((t) => m109EvalFullDmdSwitch(t, mode).wouldChange).length;
+      pills = [
+        ['all', `All (${c.total || m109Tables.length})`],
+        ['would_change', `Would Change (${chgCnt})`],
+        ['pup-video', `Animated (${c.pup_video || 0})`],
+        ['nix', `Static .nix (${c.nix || 0})`],
+        ['b2s-all', `3-Screen B2S (${b2sTot})`],
+        ['pup-real', `Real PuP (${c.pup_real || 0})`],
+        ['plain', `Plain (${c.plain || 0})`],
+      ];
+    } else if (m109View === 'attention') {
+      const attn = m109Tables.filter((t) => t.needs_attention);
+      const dispCnt = attn.filter((t) => !m109IsPacOnlyWarn(t) && !m109IsPathOnlyWarn(t)).length;
+      const pacCnt = attn.filter(m109IsPacOnlyWarn).length;
+      if (pacCnt > 0 && dispCnt > 0) {
+        pills = [
+          ['all', `All Attention (${attn.length})`],
+          ['fix_display', `Display / INI / Alias (${dispCnt})`],
+          ['pac_only', `.pac (${pacCnt})`],
+        ];
+      }
+    } else if (m109View === 'b2s') {
+      const b2sAll = m109Tables.filter(m109IsB2sTable);
+      pills = [
+        ['all', `All B2S (${b2sAll.length})`],
+        ['b2s-needs-overlay', `Needs Overlay (${c.b2s_needs_overlay || 0})`],
+        ['b2s-overlay', `Active Overlay (${c.b2s_overlay || 0})`],
+        ['b2s-native', `Native (${c.b2s_native || 0})`],
+      ];
+    } else if (m109View === 'popper') {
+      const noInfoCnt = m109Tables.filter((t) => !t.has_info).length;
+      pills = [
+        ['all', `All Tables (${m109Tables.length})`],
+        ['not_popper', `Not in Popper (${c.not_in_popper || 0})`],
+        ['no_info', `Missing .info (${noInfoCnt})`],
+      ];
+    }
+    pillsWrap.innerHTML = pills.map(([id, label]) =>
+      `<button type="button" class="pill ${m109Filter === id ? 'active' : ''}" data-m109-filter="${esc(id)}">${esc(label)}</button>`
+    ).join('');
+    pillsWrap.querySelectorAll('.pill').forEach((p) => {
+      p.addEventListener('click', () => {
+        m109Filter = p.dataset.m109Filter;
+        renderM109Rows();
+        pillsWrap.querySelectorAll('.pill').forEach((x) => x.classList.toggle('active', x.dataset.m109Filter === m109Filter));
+      });
+    });
+  }
+
+  function setM109View(viewId, { preserveSelection = false } = {}) {
+    m109View = viewId;
+    m109Filter = (viewId === 'popper' && (m109LastCounts.not_in_popper || 0) > 0) ? 'not_popper' : 'all';
+    if (!preserveSelection) m109Selected.clear();
+    const titles = {
+      all: 'All 10.9 Tables — Browse & Switch FullDMD Modes',
+      attention: 'Needs Attention — Recommended VPX 10.9 Repairs',
+      b2s: '3-Screen B2S ScoreView Overlays',
+      popper: 'Popper Media, .info & Popper 10.9 Registration',
+      pac: 'Encrypted .pac Colorizations',
+    };
+    const titleEl = document.getElementById('m109-view-title');
+    if (titleEl) titleEl.textContent = titles[viewId] || 'Manage 10.9 Tables';
+    document.querySelectorAll('.m109-view-card').forEach((card) => {
+      const active = card.dataset.m109View === viewId;
+      card.classList.toggle('active', active);
+      card.setAttribute('aria-selected', active ? 'true' : 'false');
+    });
+    document.querySelectorAll('.m109-view-bar').forEach((bar) => {
+      bar.style.display = bar.dataset.m109Bar === viewId ? '' : 'none';
+    });
+    renderM109FilterPills();
+    renderM109Rows();
+  }
+
+  function openM109FixInfoModal(tbl) {
+    if (!tbl) return;
+    const isPathOnly = m109IsPathOnlyWarn(tbl);
+    document.getElementById('info-modal-title').textContent =
+      (isPathOnly ? 'Attention Details — ' : 'Planned Fix — ') + tbl.stem;
+    const details = (tbl.fix_details && tbl.fix_details.length)
+      ? tbl.fix_details
+      : (tbl.attention_reason ? [tbl.attention_reason] : []);
+    const detailItems = details.map((d) => `<li>${esc(d)}</li>`).join('');
+    const extraNotes = (tbl.notes || []).filter((n) => !details.some((d) => d.includes(n)));
+    const notesHtml = extraNotes.length
+      ? `<p style="margin-top:10px;"><strong>Additional context:</strong></p><ul>${extraNotes.map((n) => `<li>${esc(n)}</li>`).join('')}</ul>`
+      : '';
+    const tipHtml = isPathOnly
+      ? '<div class="info-tip"><strong>Note:</strong> Path-length warnings cannot be renamed automatically because scripts or PuP-Packs may reference these filenames.</div>'
+      : '<div class="info-tip"><strong>Safe preview:</strong> Clicking <strong>Fix&hellip;</strong> (or <strong>Fix Checked / Visible&hellip;</strong>) always shows an exact file-by-file dry-run preview before writing anything.</div>';
+    document.getElementById('info-modal-body').innerHTML = `
+      <p><strong>Why flagged:</strong> ${esc(tbl.attention_reason || 'Needs attention')}</p>
+      <p><strong>${isPathOnly ? 'Recommended action:' : 'What clicking Fix will do:'}</strong></p>
+      <ul>${detailItems}</ul>
+      ${notesHtml}
+      ${tipHtml}
+    `;
+    document.getElementById('info-modal').classList.add('open');
+  }
+
+  function buildM109FixPayload(tablesList) {
+    const stems = [];
+    const overrides = {};
+    let defaultMode = 'pup-video';
+    tablesList.forEach((tbl) => {
+      stems.push(tbl.stem);
+      const curEdit = m109CurrentEditableMode(tbl);
+      if (curEdit !== null) {
+        overrides[tbl.stem] = curEdit;
+      } else if (tbl.scoreview_mode === 'pup-real' && tbl.bg_media_kind === 'image') {
+        overrides[tbl.stem] = 'nix';
+      } else if (tbl.scoreview_mode === 'pup-real') {
+        overrides[tbl.stem] = 'pup-video';
+      }
+    });
+    const payload = { fulldmd_mode: defaultMode, stems };
+    if (Object.keys(overrides).length > 0) {
+      payload.overrides = overrides;
+    }
+    return payload;
   }
 
   function m109CurrentEditableMode(t) {
@@ -2059,32 +2439,62 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
     });
     updateM109PendingBar();
     const c = data.counts || {};
+    m109LastCounts = c;
     document.getElementById('m109-results').style.display = '';
-    document.getElementById('m109-cards').innerHTML = [
-      ['10.9 Tables', c.total || 0, ''],
-      ['Animated Video', c.pup_video || 0, 'ok'],
-      ['Static .nix', c.nix || 0, ''],
-      ['3-Screen B2S', (c.b2s_overlay || 0) + (c.b2s_native || 0) + (c.b2s_needs_overlay || 0), ''],
-      ['Real PuP-Packs', c.pup_real || 0, ''],
-      ['Needs Attention', c.needs_attention || 0, (c.needs_attention || 0) > 0 ? 'warn' : 'ok'],
-    ].map(([k, v, cls]) => `<div class="card"><div class="k">${esc(k)}</div><div class="v ${cls}">${esc(v)}</div></div>`).join('');
-
-    const pills = [
-      ['all', `All (${c.total || 0})`],
-      ['attention', `Attention (${c.needs_attention || 0})`],
-      ['pup-video', `Animated (${c.pup_video || 0})`],
-      ['nix', `Static .nix (${c.nix || 0})`],
-      ['b2s-overlay', `B2S Overlay (${c.b2s_overlay || 0})`],
-      ['b2s-needs-overlay', `B2S Needs Overlay (${c.b2s_needs_overlay || 0})`],
-      ['pup-real', `Real PuP (${c.pup_real || 0})`],
-      ['plain', `Plain (${c.plain || 0})`],
+    const b2sTot = m109Tables.filter(m109IsB2sTable).length;
+    const b2sNeed = c.b2s_needs_overlay || 0;
+    const attnCnt = c.needs_attention || 0;
+    const notPopCnt = c.not_in_popper || 0;
+    const pacCnt = c.pac_only || 0;
+    const viewCards = [
+      {
+        id: 'all',
+        title: 'All 10.9 Tables',
+        val: c.total || 0,
+        cls: '',
+        sub: `${c.pup_video || 0} video · ${c.nix || 0} .nix · ${c.pup_real || 0} PuP`,
+      },
+      {
+        id: 'attention',
+        title: 'Needs Attention',
+        val: attnCnt,
+        cls: attnCnt > 0 ? 'warn' : 'ok',
+        sub: attnCnt > 0 ? 'Click to review & fix' : 'All tables look good',
+      },
+      {
+        id: 'b2s',
+        title: '3-Screen B2S',
+        val: b2sTot,
+        cls: b2sNeed > 0 ? 'warn' : '',
+        sub: b2sNeed > 0 ? `${b2sNeed} need overlay` : 'Overlays & native panels',
+      },
+      {
+        id: 'popper',
+        title: 'Popper & Media',
+        val: notPopCnt > 0 ? notPopCnt : (c.total || 0),
+        cls: notPopCnt > 0 ? 'warn' : '',
+        sub: notPopCnt > 0 ? 'Not in Popper 10.9 yet' : 'Sync medias/ & .info',
+      },
+      {
+        id: 'pac',
+        title: 'Encrypted .pac',
+        val: pacCnt,
+        cls: pacCnt > 0 ? 'warn' : '',
+        sub: pacCnt > 0 ? 'Convert to .pal/.vni' : 'None pending',
+      },
     ];
-    if ((c.not_in_popper || 0) > 0) {
-      pills.push(['not_popper', `Not in Popper (${c.not_in_popper})`]);
-    }
-    if ((c.pac_only || 0) > 0) {
-      pills.push(['pac_only', `.pac (${c.pac_only})`]);
-    }
+    const cardsWrap = document.getElementById('m109-cards');
+    cardsWrap.innerHTML = viewCards.map((vc) => `
+      <button type="button" class="m109-view-card ${m109View === vc.id ? 'active' : ''}" role="tab" aria-selected="${m109View === vc.id ? 'true' : 'false'}" data-m109-view="${esc(vc.id)}">
+        <span class="vk">${esc(vc.title)}</span>
+        <span class="vv ${vc.cls}">${esc(vc.val)}</span>
+        <span class="vs">${esc(vc.sub)}</span>
+      </button>
+    `).join('');
+    cardsWrap.querySelectorAll('.m109-view-card').forEach((card) => {
+      card.addEventListener('click', () => setM109View(card.dataset.m109View));
+    });
+
     const pacCardDesc = document.getElementById('m109-pac-desc');
     const m109PacBadge = document.getElementById('m109-pac-badge');
     const m109PacInp = document.getElementById('m109-pac-key');
@@ -2105,19 +2515,7 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
         : 'Convert encrypted Pin2DMD <code>.pac</code> files in 10.9 <code>vni/</code> folders into native <code>.pal</code> + <code>.vni</code> using your own 32-char hex key.';
     }
     renderPacKeyBadge(data.has_pac_key, data.pac_key_source);
-    const pillsWrap = document.getElementById('m109-filter-pills');
-    pillsWrap.innerHTML = pills.map(([id, label]) =>
-      `<button type="button" class="pill ${m109Filter === id ? 'active' : ''}" data-m109-filter="${esc(id)}">${esc(label)}</button>`
-    ).join('');
-    pillsWrap.querySelectorAll('.pill').forEach((p) => {
-      p.addEventListener('click', () => {
-        m109Filter = p.dataset.m109Filter;
-        renderM109Rows();
-        pillsWrap.querySelectorAll('.pill').forEach((x) => x.classList.toggle('active', x.dataset.m109Filter === m109Filter));
-      });
-    });
-
-    renderM109Rows();
+    setM109View(m109View, { preserveSelection: true });
     if (data.vpx109_ini_check) {
       renderVpx109IniCheck(data.vpx109_ini_check);
     }
@@ -2131,25 +2529,58 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
       updateM109SelectionSummary();
       return;
     }
+    const bgSourceLabels = {
+      'table-medias': 'medias/',
+      'fulldmd-pup': 'FullDMD PuP',
+      'pup-injected': 'PuP BG',
+      popper: 'Popper',
+      'nix-png': 'Nixie PNG',
+    };
     tbody.innerHTML = vis.map((t) => {
       const checked = m109Selected.has(t.stem) ? 'checked' : '';
+      const bgKindLbl = t.bg_media_kind === 'video' ? 'Video' : (t.bg_media_kind === 'image' ? 'Image' : t.bg_media_kind);
+      const bgSrcLbl = bgSourceLabels[t.bg_media_source] || t.bg_media_source;
       const bgLbl = t.bg_media_kind
-        ? `<span class="badge b-empty">${esc(t.bg_media_kind)} (${esc(t.bg_media_source)})</span>`
-        : '<span class="muted">none</span>';
+        ? `<span class="badge b-empty">${esc(bgKindLbl)} &middot; ${esc(bgSrcLbl)}</span>`
+        : '<span class="muted">None</span>';
       const medLbl = `${t.media_count} file(s)` + (t.has_info ? ' &middot; <span class="badge b-ok">.info</span>' : ' &middot; <span class="badge b-warn">no .info</span>');
       const popLbl = t.in_popper_109 === true
         ? '<span class="badge b-popper">In Popper 10.9</span>'
         : (t.in_popper_109 === false ? '<span class="badge b-warn">Not in Popper</span>' : '<span class="muted">&mdash;</span>');
-      const attn = t.attention_reason ? `<div class="sub" style="color:var(--warn); margin-top:2px;">${esc(t.attention_reason)}</div>` : '';
 
       const curEdit = m109CurrentEditableMode(t);
       const pendingVal = m109PendingModes[t.stem];
       const isDirty = Boolean(pendingVal && pendingVal !== curEdit);
+      // Single clear one-click Fix button + (i) detail button right next to any attention reason
+      const isPathOnlyWarn = m109IsPathOnlyWarn(t);
+      const isPacOnlyWarn = m109IsPacOnlyWarn(t);
+      const fixInfoBtn = t.needs_attention
+        ? ` <button type="button" class="info-btn m109-fix-info-btn" data-stem="${esc(t.stem)}" title="Details on what will be changed for this table" aria-label="Details on what will be changed for ${esc(t.stem)}">i</button>`
+        : '';
+      let fixBtnHtml = '';
+      if (t.needs_attention && !isPathOnlyWarn) {
+        if (isPacOnlyWarn) {
+          fixBtnHtml = ` <button type="button" class="btn-primary btn-sm m109-row-pac" data-stem="${esc(t.stem)}" title="Preview and convert encrypted .pac to .pal/.vni">Fix: Convert .pac&hellip;</button>`;
+        } else {
+          fixBtnHtml = ` <button type="button" class="btn-primary btn-sm m109-row-fix" data-stem="${esc(t.stem)}" title="Preview and apply the recommended fix for this table without changing its mode">Fix&hellip;</button>`;
+        }
+      }
+      const attn = t.attention_reason
+        ? `<div class="sub" style="color:var(--warn); margin-top:3px;">${esc(t.attention_reason)}${fixInfoBtn}${fixBtnHtml}</div>`
+        : '';
+
       let svCell = '';
       const dmdTargetKeys = Object.keys(t.dmd_targets || {});
       const dmdPosBtn = dmdTargetKeys.length
         ? `<button type="button" class="btn-sm m109-row-dmdpos" data-stem="${esc(t.stem)}" title="Adjust ScoreView DMD position (${esc(dmdTargetKeys.join(', '))})">DMD Pos&hellip;</button>`
         : '';
+      let svPlanCue = '';
+      if (m109View === 'all' && !isDirty) {
+        const bulkEv = m109EvalFullDmdSwitch(t, m109ActiveBulkMode());
+        if (bulkEv.cue) {
+          svPlanCue = `<div><span class="m109-plan-cue ${bulkEv.cueCls}">${esc(bulkEv.cue)}</span></div>`;
+        }
+      }
       if (curEdit !== null) {
         const chosen = pendingVal || curEdit;
         const canVideo = Boolean(t.rom && t.bg_media_kind === 'video');
@@ -2162,15 +2593,13 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
           ? `<button type="button" class="btn-ok btn-sm m109-row-apply" data-stem="${esc(t.stem)}" title="Preview and apply this table's mode change">Apply</button>`
           : '';
         svCell = `<div class="m109-row-ctrl">
-          <select class="m109-row-mode" data-stem="${esc(t.stem)}" aria-label="FullDMD mode for ${esc(t.stem)}">
+          <select class="m109-row-mode" data-stem="${esc(t.stem)}" aria-label="FullDMD mode for ${esc(t.stem)}" title="Switch this table's FullDMD ScoreView background mode">
             <option value="pup-video" ${chosen === 'pup-video' ? 'selected' : ''} ${vidDis}>Animated Video${vidTitle}</option>
             <option value="nix" ${chosen === 'nix' ? 'selected' : ''} ${nixDis}>Static PNG (.nix)${nixTitle}</option>
             <option value="none" ${chosen === 'none' ? 'selected' : ''}>Off (Plain DMD)</option>
           </select>
           ${applyBtn}${dmdPosBtn}
-        </div>`;
-      } else if (t.scoreview_mode === 'pup-real' && t.needs_attention) {
-        svCell = `<div class="m109-row-ctrl">${m109ModeBadge(t.scoreview_mode)} <button type="button" class="btn-primary btn-sm m109-row-patch" data-stem="${esc(t.stem)}">Patch</button>${dmdPosBtn}</div>`;
+        </div>${svPlanCue}`;
       } else if (dmdPosBtn) {
         svCell = `<div class="m109-row-ctrl">${m109ModeBadge(t.scoreview_mode)} ${dmdPosBtn}</div>`;
       } else {
@@ -2179,20 +2608,30 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
 
       let b2sCell = m109B2sBadge(t.b2s_overlay_state);
       if (t.b2s_overlay_state === 'needs_reapply' || t.b2s_overlay_state === 'eligible') {
-        b2sCell = `<div class="m109-row-ctrl">${b2sCell} <button type="button" class="btn-primary btn-sm m109-row-b2s" data-stem="${esc(t.stem)}" data-b2s-act="reapply">Apply</button></div>`;
+        const b2sCue = m109View === 'b2s'
+          ? '<div><span class="m109-plan-cue cue-change">&rarr; Embed &lt;DMD&gt; Overlay</span></div>'
+          : '';
+        b2sCell = `<div class="m109-row-ctrl">${b2sCell} <button type="button" class="btn-sm m109-row-fix" data-stem="${esc(t.stem)}" title="Embed <DMD Target=&quot;ScoreView&quot;> in .directb2s and set Priority.B2S = 40 in .ini">Apply</button></div>${b2sCue}`;
       } else if (t.b2s_overlay_state === 'active') {
-        b2sCell = `<div class="m109-row-ctrl">${b2sCell} <button type="button" class="btn-sm m109-row-b2s" data-stem="${esc(t.stem)}" data-b2s-act="remove">Remove</button></div>`;
+        b2sCell = `<div class="m109-row-ctrl">${b2sCell} <button type="button" class="btn-sm m109-row-b2s" data-stem="${esc(t.stem)}" data-b2s-act="remove" title="Strip embedded <DMD> overlay and restore original .directb2s bytes">Remove</button></div>`;
       }
 
-      const pacTag = t.has_pac_only
-        ? ` <span class="badge b-warn">.pac</span> <button type="button" class="btn-sm m109-row-pac" data-stem="${esc(t.stem)}" title="Convert encrypted .pac to .pal/.vni">Convert .pac</button>`
+      const pacCue = (m109View === 'pac' && t.has_pac_only)
+        ? '<div><span class="m109-plan-cue cue-change">&rarr; Decrypt .pac to .pal/.vni</span></div>'
         : '';
+      const popCue = (m109View === 'popper' && (!t.has_info || t.in_popper_109 === false))
+        ? `<div><span class="m109-plan-cue cue-change">${!t.has_info && t.in_popper_109 === false ? '&rarr; Create .info &amp; add to Popper' : (!t.has_info ? '&rarr; Create .info' : '&rarr; Add to Popper 10.9')}</span></div>`
+        : '';
+
+      const pacTag = t.has_pac_only && !isPacOnlyWarn
+        ? ` <span class="badge b-warn">.pac</span> <button type="button" class="btn-sm m109-row-pac" data-stem="${esc(t.stem)}" title="Convert encrypted .pac to .pal/.vni">Convert .pac</button>`
+        : (t.has_pac_only ? ' <span class="badge b-warn">.pac</span>' : '');
       const lpTag = (t.long_path_count || 0) > 0
         ? ` <span class="badge b-warn" title="${esc(t.long_path_count)} file(s) exceed Windows 260-char path limit (max ${esc(t.max_path_len)} chars)">260+ path</span>`
         : '';
       return `<tr class="${isDirty ? 'm109-dirty' : ''}">
         <td class="chk-col"><input type="checkbox" class="m109-row-chk" data-stem="${esc(t.stem)}" ${checked}></td>
-        <td><strong>${esc(t.stem)}</strong>${pacTag}${lpTag}${attn}</td>
+        <td><strong>${esc(t.stem)}</strong>${pacTag}${lpTag}${attn}${pacCue}${popCue}</td>
         <td><code>${esc(t.rom || '—')}</code></td>
         <td>${svCell}</td>
         <td>${b2sCell}</td>
@@ -2236,15 +2675,25 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
         );
       });
     });
-    tbody.querySelectorAll('.m109-row-patch').forEach((btn) => {
+    tbody.querySelectorAll('.m109-fix-info-btn').forEach((btn) => {
+      btn.addEventListener('click', (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        const tbl = m109Tables.find((x) => x.stem === btn.dataset.stem);
+        if (tbl) openM109FixInfoModal(tbl);
+      });
+    });
+    tbody.querySelectorAll('.m109-row-fix').forEach((btn) => {
       btn.addEventListener('click', () => {
         const stem = btn.dataset.stem;
-        const selMode = (document.getElementById('m109-fulldmd-mode') || {}).value || 'pup-video';
+        const tbl = m109Tables.find((x) => x.stem === stem);
+        const payload = tbl ? buildM109FixPayload([tbl]) : { fulldmd_mode: 'pup-video', stems: [stem] };
+        const reason = (tbl && tbl.attention_reason) || 'Recommended display / ROM alias repair';
         openM109Preview(
-          `Patch PuP-Pack ScoreView ("${stem}")`,
-          'Updates displays.pup, ScoreView background/priority, and cleans up stale migrator .nix files on this PuP-Pack table.',
+          `Fix "${stem}"`,
+          reason,
           '/api/manage109/display',
-          { fulldmd_mode: selMode, stems: [stem] },
+          payload,
           false
         );
       });
@@ -2304,8 +2753,10 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
   async function runM109Scan() {
     hideBanner();
     const btn = document.getElementById('btn-m109-scan');
-    btn.disabled = true;
-    btn.textContent = 'Scanning...';
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = 'Scanning...';
+    }
     try {
       const res = await api('/api/manage109/scan', {
         method: 'POST',
@@ -2315,15 +2766,22 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
           popper_db: document.getElementById('m109-popper_db').value.trim(),
           dmd_origin: document.getElementById('m109-dmd_origin').value.trim(),
           cabinet_profile: (document.getElementById('m109-cabinet-profile')?.value || '3-screen'),
+          async: true,
         }),
       });
-      renderM109Table(res);
-      showBanner(`Scanned ${res.counts.total} table(s) in ${res.dest_tables}.`, 'ok');
+      if (res.job) {
+        if (appState) appState.job = res.job;
+        updateProgressUI(res.job);
+        if (pollTimer) clearTimeout(pollTimer);
+        pollJob();
+      } else {
+        renderM109Table(res);
+        showBanner(`Scanned ${res.counts.total} table(s) in ${res.dest_tables}.`, 'ok');
+        if (btn) { btn.disabled = false; btn.textContent = 'Scan 10.9 Tables'; }
+      }
     } catch (err) {
       showBanner(err.message, 'err');
-    } finally {
-      btn.disabled = false;
-      btn.textContent = 'Scan 10.9 Tables';
+      if (btn) { btn.disabled = false; btn.textContent = 'Scan 10.9 Tables'; }
     }
   }
 
@@ -2375,6 +2833,11 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
   }
 
   document.getElementById('btn-m109-scan').addEventListener('click', runM109Scan);
+  document.getElementById('btn-m109-cancel').addEventListener('click', async () => {
+    try {
+      await api('/api/cancel', { method: 'POST', body: '{}' });
+    } catch (_e) {}
+  });
   document.getElementById('btn-m109-pending-reset').addEventListener('click', () => {
     m109PendingModes = {};
     updateM109PendingBar();
@@ -2406,26 +2869,55 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
     m109Selected.clear();
     renderM109Rows();
   });
-  document.getElementById('btn-m109-sel-attn').addEventListener('click', () => {
-    m109Selected.clear();
-    m109Tables.filter((t) => t.needs_attention).forEach((t) => m109Selected.add(t.stem));
+  const btnM109FixAll = document.getElementById('btn-m109-fix-all');
+  if (btnM109FixAll) {
+    btnM109FixAll.addEventListener('click', () => {
+      const fixTables = m109TargetTables().filter(
+        (t) => t.needs_attention && !m109IsPathOnlyWarn(t) && !m109IsPacOnlyWarn(t)
+      );
+      if (!fixTables.length) return;
+      const payload = buildM109FixPayload(fixTables);
+      openM109Preview(
+        `Fix ${fixTables.length} Attention Table${fixTables.length === 1 ? '' : 's'}`,
+        'Applies each table\'s recommended VPX 10.9 repair (same as each row\'s Fix button) without changing existing FullDMD modes.',
+        '/api/manage109/display',
+        payload,
+        false
+      );
+    });
+  }
+  document.getElementById('m109-fulldmd-mode').addEventListener('change', () => {
+    renderM109FilterPills();
     renderM109Rows();
   });
+  document.getElementById('m109-update-media').addEventListener('change', () => {
+    updateM109SelectionSummary();
+  });
+  document.getElementById('m109-pac-key').addEventListener('input', () => {
+    updateM109SelectionSummary();
+  });
   document.getElementById('btn-m109-display').addEventListener('click', () => {
-    const mode = document.getElementById('m109-fulldmd-mode').value;
-    const stems = m109TargetStems();
+    const mode = m109ActiveBulkMode();
+    const modeLbl = m109ModeLabel(mode);
+    const stems = m109TargetTables()
+      .filter((t) => m109EvalFullDmdSwitch(t, mode).wouldChange)
+      .map((t) => t.stem);
+    if (!stems.length) return;
     openM109Preview(
-      `Apply Display & FullDMD Setup (${mode})`,
-      `Target: ${stems.length} 10.9 table(s). Existing DMD cutouts are preserved; 3-screen B2S and real PuP-Packs are handled automatically.`,
+      `Switch ${stems.length} Table${stems.length === 1 ? '' : 's'} to ${modeLbl}`,
+      `Target: ${stems.length} 10.9 table(s). Existing DMD cutouts are preserved; 3-screen B2S and real PuP-Packs are left untouched.`,
       '/api/manage109/display',
       { fulldmd_mode: mode, stems },
       false
     );
   });
   document.getElementById('btn-m109-b2s-reapply').addEventListener('click', () => {
-    const stems = m109TargetStems();
+    const stems = m109TargetTables()
+      .filter((t) => t.b2s_overlay_state === 'eligible' || t.b2s_overlay_state === 'needs_reapply')
+      .map((t) => t.stem);
+    if (!stems.length) return;
     openM109Preview(
-      'Re-apply 3-Screen B2S ScoreView Overlays',
+      `Apply 3-Screen B2S Overlays (${stems.length} Table${stems.length === 1 ? '' : 's'})`,
       `Target: ${stems.length} 10.9 table(s). Embeds <DMD Target="ScoreView"> into eligible/updated 3-screen .directb2s files.`,
       '/api/manage109/b2s-overlays',
       { action: 'reapply', stems },
@@ -2433,9 +2925,12 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
     );
   });
   document.getElementById('btn-m109-b2s-remove').addEventListener('click', () => {
-    const stems = m109TargetStems();
+    const stems = m109TargetTables()
+      .filter((t) => t.b2s_overlay_state === 'active')
+      .map((t) => t.stem);
+    if (!stems.length) return;
     openM109Preview(
-      'Remove 3-Screen B2S ScoreView Overlays',
+      `Remove 3-Screen B2S Overlays (${stems.length} Table${stems.length === 1 ? '' : 's'})`,
       `Target: ${stems.length} 10.9 table(s). Strips migrator-embedded <DMD> blocks and restores exact original .directb2s bytes.`,
       '/api/manage109/b2s-overlays',
       { action: 'remove', stems },
@@ -2443,7 +2938,8 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
     );
   });
   document.getElementById('btn-m109-sync-media').addEventListener('click', () => {
-    const stems = m109TargetStems();
+    const stems = m109TargetTables().map((t) => t.stem);
+    if (!stems.length) return;
     const upd = document.getElementById('m109-update-media').checked;
     openM109Preview(
       'Sync Popper Media & .info Files',
@@ -2458,11 +2954,12 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
     loadPopperPreview();
   });
   document.getElementById('btn-m109-convert-pac').addEventListener('click', () => {
-    const stems = m109TargetStems();
+    const stems = m109TargetTables().filter((t) => t.has_pac_only).map((t) => t.stem);
+    if (!stems.length) return;
     const pk = (document.getElementById('m109-pac-key').value || document.getElementById('opt-pac_key').value || '').trim();
     const rmPac = document.getElementById('m109-remove-pac').checked;
     openM109Preview(
-      'Convert Encrypted .pac Colorizations',
+      `Convert Encrypted .pac Colorizations (${stems.length} Table${stems.length === 1 ? '' : 's'})`,
       `Target: ${stems.length} 10.9 table(s). Decrypts .pac files in vni/ into native .pal + .vni via tools/pac_convert.py.`,
       '/api/manage109/convert-pac',
       { pac_key: pk, stems, remove_pac: rmPac },

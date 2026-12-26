@@ -2,18 +2,9 @@
 
 # VPX 10.9 Cabinet Migrator
 
-Migrate a legacy **Visual Pinball X (≤ 10.8) + PinUP Popper** cabinet into **VPX 10.9's per-table folder layout** — and manage VPX 10.9 tables directly *(Manage mode coming in `v1.1.0`)* — via a browser UI or CLI, with no external dependencies.
+Migrate a legacy **Visual Pinball X (≤ 10.8) + PinUP Popper** cabinet into **VPX 10.9's per-table folder layout** — via a browser UI or CLI, with no external dependencies *(tested against **Visual Pinball X 10.9.0 RC2**)*.
 
-[Two Modes](#-two-modes) · [Quick Start](#-quick-start) · [New in v1.0.8](#-new-in-v108) · [Video Demo](#-video-demo) · [Features](#-features) · [CLI Options](#-cli-reference) · [After Migrating](#-after-migrating) · [Technical Docs](#-technical-docs)
-
----
-
-## 🧭 Two Modes
-
-| Mode | Status | Use It To |
-| --- | --- | --- |
-| **Migrate (`10.8 → 10.9`)** | **Available (`v1.0.8`)** | Build per-table VPX 10.9 folders from an existing VPX ≤ 10.8 cabinet, check `VPinballX.ini` &amp; DOF, import into Popper 10.9, and retire verified 10.8 tables in stages. |
-| **Manage 10.9** | **🚧 Coming Soon** *([`v1.1.0` pre-release](https://github.com/sharkusk/vpx109-migrator/releases))* | Manage `10.9\Tables\` directly with no 10.8 install required — switch FullDMD modes per table, set up newly added 10.9 tables, maintain 3-screen B2S overlays &amp; PuP-Packs, convert `.pac` files, sync Popper media/`.info`, register tables in Popper, and check `VPinballX.ini`. |
+[Quick Start](#-quick-start) · [New in v1.1.0](#-new-in-v110) · [Coming in v1.2.0](#-coming-in-v120) · [Video Demo](#-video-demo) · [Features](#-features) · [CLI Reference](#-cli-reference) · [After Migrating](#-after-migrating) · [Technical Docs](#-technical-docs)
 
 ---
 
@@ -26,9 +17,7 @@ Migrate a legacy **Visual Pinball X (≤ 10.8) + PinUP Popper** cabinet into **V
    - **`vpx109-migrator-*-win64-portable.zip`** (~11 MB — uses Popper's `ffmpeg.exe` if present).
    - **`vpx109-migrator-*-win64-portable-ffmpeg.zip`** (includes `ffmpeg.exe` for `.mp4` → `.png` static FullDMD frame extraction).
 2. Extract anywhere and double-click **`run_migrator_ui.bat`**.
-3. Pick a mode:
-   - **Migrate (`10.8 → 10.9`):** Click **Auto-Discover** → **Scan Cabinet** → review → **Migrate Selected Tables**.
-   - **Manage 10.9 *(🚧 Coming Soon — `v1.1.0` pre-release)*:** Open the **Manage 10.9** tab → **Scan 10.9 Tables**.
+3. Click **Auto-Discover** → **Scan Cabinet** → review → **Migrate Selected Tables**.
 
 ### macOS / Linux / Existing Python 3.9+
 ```bash
@@ -41,21 +30,19 @@ python3 migrate_vpx109.py         # Guided terminal wizard (or run_migrator.bat)
 
 ---
 
-## ✨ New in v1.0.8
+## ✨ New in v1.1.0
 
-- **Animated FullDMD Backgrounds, Virtual Toppers & PuP ScoreView (`--fulldmd-mode pup-video`):** Switch between **Animated Video**, **Static PNG (`.nix`)**, and **Off** for FullDMD backgrounds, with automatic ScoreView/virtual Topper setup for 3-screen PuP-Packs.
-- **3-Screen B2S ScoreView Overlays (`--b2s-overlays reapply|remove`):** Automatically configures active 3-screen `.directb2s` tables to show the DMD over the speaker panel, with one-click re-apply (after downloading a new `.directb2s`) or removal.
-- **Popper 10.9 Import, Staged Retirement & Asset Previews:** Add migrated tables to a new `"Visual Pinball X 10.9"` Popper emulator, track `Verified` / `Needs Fix` notes across sessions, expand every planned file before running, and retire verified 10.8 tables into `_retired_to_109/` with 1-click Restore.
-- **Media & `.info` Refresh (`Sync Media & .info` / `--update-media`):** Update changed Popper media and refresh `<TableName>.info` metadata and play stats in existing 10.9 folders.
-- **Sibling Sidecar Folders & `--include-ignored`:** Migrates `.UltraDMD`, `.Flex`, and resource folders sitting next to `.vpx` files, and lists any unclaimed folders for review.
-- **`VPinballX.ini` Health Check & Windows Portable ZIPs:** Checks and fixes global VPX 10.9 display priorities, Windowed ScoreView, `AlphaDMD`, `DOFPath`, and Frontend folder; available as no-install Windows portable ZIPs.
+- **Encrypted `.pac` Colorization Conversion (`--pac-key` / `vni.key`):** Supply your own 32-char hex `vni.key` (in the Web UI, `--pac-key`, `VNI_KEY`, `vni.key`, `pac2vni.ini`, or `DmdDevice.ini`) to convert Pin2DMD `.pac` files into native `.pal` + `.vni` during migration.
+- **Scan-Time Windows 260-Character Path Check:** Flags destination paths at or over Windows' 260-character limit before copying starts.
+- **Built-In PinMAME Alias & Prefix Support:** Automatically writes `pinmame/alias.txt` (and stages aliased ROM zips) for built-in VPinMAME aliases (e.g., *Kingpin* `kpv106 → kpb105`) and underscore-prefix ROMs (e.g., `poto → poto_a32`) required by VPX 10.9's `libpinmame`.
+- **Smarter PuP-Pack, Backglass & ScoreView Compatibility:** Auto-fixes hybrid `.directb2s` + empty/popup-only Backglass PuP-Packs (*Wizard of OZ*, *Megadeth*), empty-ScoreView PuP placeholders, remapped Screen 5 child screens (*Back to the Future*, *Addams Family*), hybrid FlexDMD/PuP-DMD originals (*Thundercats*, *Goonies*, *Stranger Things*), and re-runs against customized 10.9 `screens.pup` files.
+- **`PUPVideos` Retirement & Web UI Info Buttons (`i`):** Optional retirement of unshared `PUPVideos` folders already copied to 10.9 when retiring verified 10.8 tables, plus inline `(i)` help dialogs across Scan Options and Review & Migrate.
+- **Modular Package & Cleanup:** Refactored into the `vpx109_migrator/` package (keeping `migrate_vpx109.py` and `.bat` launchers compatible) and cleaned up obsolete migrator `.nix` / `_Popper.ini` files on mode switches.
 
-### 🚧 Coming Soon *(testing in [`v1.1.0` pre-release](https://github.com/sharkusk/vpx109-migrator/releases))*
+### 🚧 Coming in v1.2.0
 
-- **`Manage 10.9` Tab & `--switch-fulldmd` CLI:** Manage `10.9\Tables\` directly without 10.8 — switch FullDMD modes per table or in batches, set up brand-new 10.9 tables (3-screen B2S overlays, PuP-Pack patching, FullDMD), re-apply/remove B2S overlays, sync Popper media/`.info`, register tables in Popper 10.9, and run the `VPinballX.ini` Health Check.
-- **Encrypted `.pac` Conversion (`--pac-key` / `--convert-pac`):** Supply your own 32-char hex `vni.key` (in the Web UI, `--pac-key`, `VNI_KEY`, `vni.key` / `pac2vni.ini`, or `DmdDevice.ini`) to convert encrypted `.pac` colorizations into `.pal` + `.vni` during migration or in `Manage 10.9`.
-- **Scan-Time Windows Path-Length Check:** Flags destination paths at or over Windows' 260-character limit during Migrate and Manage 10.9 scans before copying starts.
-- **Web UI Info Buttons (`i`):** Inline help dialogs across Step 2, Step 3, and `Manage 10.9` explaining each option.
+- **Manage 10.9 Tab & Visual ScoreView DMD Position Editor:** Manage `10.9\Tables\` directly with no 10.8 install required — switch FullDMD modes per table or in batches, visually drag/resize or auto-detect DMD cutouts over your actual table artwork (`.nix`, 3-screen `.directb2s`, `displays.pup`), maintain B2S overlays and PuP-Packs, and process brand-new 10.9 tables.
+- **Single-Screen Desktop Profile:** Dedicated display configuration support for 1-screen desktop VPX 10.9 setups (2-screen support planned for a subsequent release).
 
 ---
 
@@ -80,12 +67,12 @@ Expanding a table lists every planned or completed file transfer (`COPY`, `LINK`
 
 ## 🧩 Features
 
-- **Two Modes: Migrate (`10.8 → 10.9`) &amp; Manage 10.9 *(🚧 Coming Soon in `v1.1.0`)***
 - **Local Web UI, Remote LAN Control & Terminal Wizard**
-- **ROMs, Aliases, Colorizations, PuP-Packs, UltraDMD/FlexDMD & `VPReg.stg` Splitting**
+- **ROMs, Aliases, Colorizations (`.pac` → `.pal`/`.vni`), PuP-Packs, UltraDMD/FlexDMD & `VPReg.stg` Splitting**
 - **DMD Overrides, 3-Screen B2S Overlays & FullDMD Backgrounds (Video or Static PNG)**
 - **Global `VPinballX.ini` & DirectOutput (DOF) Pre-Flight Checks**
 - **Copy, Same-Drive NTFS Hardlink, Move & Staged Retirement**
+- **Manage 10.9 Mode & Visual DMD Position Editor *(🚧 Coming in `v1.2.0`)***
 
 <details>
 <summary><strong>1. Web UI, Remote LAN & Auto-Discovery</strong></summary>
@@ -147,13 +134,9 @@ Expanding a table lists every planned or completed file transfer (`COPY`, `LINK`
 </details>
 
 <details>
-<summary><strong>7. Manage 10.9 Mode <em>(🚧 Coming Soon — <code>v1.1.0</code> pre-release)</em></strong></summary>
+<summary><strong>7. Manage 10.9 Mode <em>(🚧 Coming in <code>v1.2.0</code>)</em></strong></summary>
 
-Manage tables directly inside `10.9\Tables\` — whether migrated earlier or added brand new to 10.9:
-
-- **Per-Table &amp; Batch FullDMD Switching:** Change individual tables or batches between **Animated Video**, **Static PNG (`.nix`)**, and **Off**, or adjust per-table ScoreView DMD positions (`.nix`, 3-screen `.directb2s`, `displays.pup`) using presets detected from your cabinet.
-- **New Tables, B2S, PuP &amp; `.pac` Maintenance:** Apply/re-apply/remove 3-screen B2S overlays, patch real PuP-Packs, and convert encrypted `.pac` colorizations.
-- **Media, Popper &amp; `VPinballX.ini`:** Sync Popper media/`.info`, register new 10.9 tables in Popper, and run the `VPinballX.ini` Health Check.
+Planned for `v1.2.0`: manage tables directly inside `10.9\Tables\` — whether migrated earlier or added brand new to 10.9 — including per-table &amp; batch FullDMD switching, a visual **ScoreView DMD Position Editor** with live artwork preview and auto-detect cutout, 3-screen B2S / PuP-Pack / `.pac` maintenance, Popper sync, and single-screen desktop support.
 
 </details>
 
@@ -274,8 +257,8 @@ python3 migrate_vpx109.py --execute
 | `--retire-from-108` / `--retire-staging DIR` / `--no-merge-stats` / `--no-retire-popper` / `--no-retire-pupvideos` | Stage verified 10.8 tables into `_retired_to_109/` and remove 10.8 Popper rows. |
 | `--list-retired` / `--restore-retired TABLE` | List staged retirement batches or restore a retired table back to 10.8. |
 | `--b2s-overlays {reapply,remove}` | Re-apply or remove 3-screen B2S ScoreView `<DMD>` overlays in `--dest-tables`. |
-| `--switch-fulldmd {pup-video,nix,none}` | *(v1.1.0 pre-release)* Switch FullDMD / ScoreView setup directly in `--dest-tables`. |
-| `--pac-key HEX32` / `--convert-pac` / `--remove-converted-pac` | *(v1.1.0 pre-release)* Convert encrypted `.pac` colorizations to `.pal` + `.vni` using your own 32-char hex `vni.key` (also auto-reads `vni.key`, `pac2vni.ini`, `VNI_KEY`, or `DmdDevice.ini`). |
+| `--switch-fulldmd {pup-video,nix,none}` | Switch FullDMD / ScoreView setup directly in `--dest-tables` *(CLI preview; Web UI Manage tab coming in `v1.2.0`)*. |
+| `--pac-key HEX32` / `--convert-pac` / `--remove-converted-pac` | Convert encrypted `.pac` colorizations to `.pal` + `.vni` using your own 32-char hex `vni.key` (also auto-reads `vni.key`, `pac2vni.ini`, `VNI_KEY`, or `DmdDevice.ini`). |
 | `--recursive` / `--include-ignored` | Scan subfolders under Tables, or include tables from Popper's `IgnoreFileScan` list (`--include-tests` alias kept). |
 | `--empty-vpreg` / `--no-split-parents` | Write empty `user/VPReg.stg` files, or skip split-set parent ROMs. |
 | `--parked-b2s MODE` | Restore parked backglasses (`auto`, `none`, or comma-separated suffixes). |

@@ -3141,5 +3141,463 @@ def run_self_test() -> int:
         dt_kinds = {tr.kind for tr in dt_plan.transfers}
         assert "vpx" in dt_kinds and "rom" in dt_kinds and "directb2s" in dt_kinds, dt_kinds
         assert "directb2s_overlay" not in dt_kinds and "nix" not in dt_kinds and "pup_displays" not in dt_kinds, dt_kinds
+
+        # 12) Hybrid .directb2s + empty/ForcePop-only Screen 2 PuP-Pack (e.g. Wizard of OZ, Megadeth):
+        #    Must detect backglass_claims_empty, set [Backglass] Priority.B2S=40 (preserving [ScoreView] Priority.PUP=40),
+        #    emit a clear table note, and flag/patch in Manage 10.9 — without false-positiving real PuP backglasses!
+        woz_root = sv_root / "woz_hybrid_test"
+        woz_tables = woz_root / "Tables"
+        woz_pup_root = woz_root / "PUPVideos"
+        woz_dest = woz_root / "dest109"
+        woz_tables.mkdir(parents=True)
+        woz_pup = woz_pup_root / "woz_test"
+        woz_pup.mkdir(parents=True)
+        (woz_pup / "screens.pup").write_text(
+            "ScreenNum,ScreenDes,PlayList,PlayFile,Loopit,Active,Priority,CustomPos\r\n"
+            "0,Topper,,,1,ForceOn,,\r\n"
+            '2,"Backglass-No Videos!","","",,ForceBack,,""\r\n'
+            '5,"Fullscreen Videos","","",,ForcePop,,"2,0,0,100,100"\r\n'
+            '7,"Top Left","","",,ForcePop,,"2,0,0,50,45.7"\r\n',
+            encoding="utf-8",
+        )
+        (woz_pup / "triggers.pup").write_text(
+            "ID,Active,Descript,Trigger,ScreenNum,PlayList,PlayFile,Volume,Priority,Length,Counter,RestSeconds,Loop,Defaults\r\n"
+            "1,1,Attract,E100,5,Attract,Attract.mp4,,1,,,3,normal,0\r\n"
+            "2,1,Mode,E28,5,TNPLH,TNPLH.mp4,,1,,,3,Loop,0\r\n",
+            encoding="utf-8",
+        )
+        woz_ps = inspect_pup_screens(woz_pup)
+        assert woz_ps.backglass_claims_empty is True and woz_ps.backglass_popup_child_count == 2, woz_ps
+        # Real PuP backglass with ForceBack child overlay (like Barbwire) must NOT trigger backglass_claims_empty
+        real_bg_pup = woz_pup_root / "real_bg_test"
+        real_bg_pup.mkdir()
+        (real_bg_pup / "screens.pup").write_text(
+            "ScreenNum,ScreenDes,PlayList,PlayFile,Loopit,Active,Priority,CustomPos\r\n"
+            "2,Backglass,,,0,ForceBack,,\r\n"
+            '13,Overlays,,,0,ForceBack,,"2,0,0,100,100"\r\n',
+            encoding="utf-8",
+        )
+        assert inspect_pup_screens(real_bg_pup).backglass_claims_empty is False
+        # End-to-end Migrate check for Wizard of OZ pattern (including ScoreView Topper remap + Backglass B2S priority)
+        (woz_tables / "WozHybrid.vpx").write_bytes(
+            build_compound_file({"GameStg": {"GameData": b'Const cGameName = "woz_test"\n'}})
+        )
+        (woz_tables / "WozHybrid.directb2s").write_text(
+            "<DirectB2SData><Images><BackglassImage Value=\"AA==\"/></Images></DirectB2SData>\n",
+            encoding="utf-8",
+        )
+        woz_args = build_parser().parse_args(
+            [
+                "--no-config",
+                "--source-vpx", str(woz_root),
+                "--source-tables", str(woz_tables),
+                "--source-pupvideos", str(woz_pup_root),
+                "--dest-tables", str(woz_dest),
+                "--fulldmd-mode", "pup-video",
+                "--migrate-dmd-positions",
+            ]
+        )
+        woz_cab = Cabinet.open(woz_args)
+        woz_cab.pinup_topper_custompos = "5,10,2,80,35"
+        woz_plan = analyze_table(woz_tables / "WozHybrid.vpx", woz_cab, {})
+        assert any("[Backglass] Priority.B2S=40" in w and "ForcePop" in w for w in woz_plan.warnings), woz_plan.warnings
+        for tr in woz_plan.transfers:
+            execute_transfer(tr, dry_run=False)
+        woz_ini_vals = read_ini_values(woz_dest / "WozHybrid" / "WozHybrid.ini")
+        assert woz_ini_vals.get("backglass", {}).get("priority.b2s") == "40", woz_ini_vals
+        assert woz_ini_vals.get("scoreview", {}).get("priority.pup") == "40", woz_ini_vals
+        # Manage 10.9 detects already-migrated table missing [Backglass] Priority.B2S=40 and patches it cleanly
+        (woz_dest / "WozHybrid" / "WozHybrid.ini").write_text("[ScoreView]\nPriority.PUP = 40\n", encoding="utf-8")
+        woz_m_ctx = build_manage109_context(woz_dest, pup_root=woz_pup_root)
+        woz_m_ctx.topper_on_sv = "5,10,2,80,35"
+        woz_scan1 = scan_109_tables(woz_dest, woz_m_ctx, only=["WozHybrid"])
+        assert len(woz_scan1) == 1 and woz_scan1[0].needs_attention is True, woz_scan1
+        assert "Priority.B2S = 40" in woz_scan1[0].attention_reason, woz_scan1[0].attention_reason
+        woz_m_plans = plan_109_display_actions(woz_scan1, woz_m_ctx, fulldmd_mode="pup-video")
+        woz_m_exec = execute_109_plans(woz_m_plans, dry_run=False)
+        assert woz_m_exec["counts"]["failed"] == 0, woz_m_exec
+        woz_ini_fixed = read_ini_values(woz_dest / "WozHybrid" / "WozHybrid.ini")
+        assert woz_ini_fixed.get("backglass", {}).get("priority.b2s") == "40", woz_ini_fixed
+        assert woz_ini_fixed.get("scoreview", {}).get("priority.pup") == "40", woz_ini_fixed
+        woz_scan2 = scan_109_tables(woz_dest, woz_m_ctx, only=["WozHybrid"])
+        assert woz_scan2[0].needs_attention is False, woz_scan2[0]
+
+        # 10) Built-in VPinMAME aliases (e.g. Kingpin kpv106 -> kpb105, POTO poto -> poto_a32):
+        #     VPX 10.9 libpinmame does not embed win32com/Alias.cpp, so aliases MUST resolve BEFORE
+        #     checking zips (even when pre-rename kpv106.zip exists alongside kpb105.zip) and emit pinmame/alias.txt!
+        kp_root = sv_root / "kingpin_alias_test"
+        kp_tables = kp_root / "Tables"
+        kp_roms = kp_root / "VPinMAME" / "roms"
+        kp_dest = kp_root / "dest109"
+        kp_tables.mkdir(parents=True)
+        kp_roms.mkdir(parents=True)
+        (kp_tables / "Kingpin (Capcom 1996).vpx").write_bytes(
+            build_compound_file({"GameStg": {"GameData": b'LoadVPM "01130000","CAPCOM.VBS",3.10\nConst cGameName = "kpv106"\n'}})
+        )
+        (kp_roms / "kpv106.zip").write_bytes(b"PK\x05\x06" + b"\x00" * 18)
+        (kp_roms / "kpb105.zip").write_bytes(b"PK\x05\x06" + b"\x00" * 20)
+        kp_args = build_parser().parse_args(
+            [
+                "--no-config",
+                "--source-vpx", str(kp_root),
+                "--source-tables", str(kp_tables),
+                "--source-vpinmame", str(kp_root / "VPinMAME"),
+                "--source-roms", str(kp_roms),
+                "--dest-tables", str(kp_dest),
+            ]
+        )
+        kp_cab = Cabinet.open(kp_args)
+        assert kp_cab.aliases.get("kpv106") == "kpb105" and kp_cab.aliases.get("poto") == "poto_a32"
+        kp_plan = analyze_table(kp_tables / "Kingpin (Capcom 1996).vpx", kp_cab, {})
+        for tr in kp_plan.transfers:
+            execute_transfer(tr, dry_run=False)
+        kp_out = kp_dest / "Kingpin (Capcom 1996)"
+        assert (kp_out / "pinmame" / "roms" / "kpb105.zip").is_file()
+        assert (kp_out / "pinmame" / "alias.txt").is_file()
+        assert "kpv106,kpb105" in (kp_out / "pinmame" / "alias.txt").read_text(encoding="utf-8")
+        # Also works when ONLY pre-rename kpv106.zip exists (copied as kpb105.zip)
+        (kp_roms / "kpb105.zip").unlink()
+        kp_dest2 = kp_root / "dest109_prerename"
+        kp_args2 = build_parser().parse_args(
+            [
+                "--no-config",
+                "--source-vpx", str(kp_root),
+                "--source-tables", str(kp_tables),
+                "--source-vpinmame", str(kp_root / "VPinMAME"),
+                "--source-roms", str(kp_roms),
+                "--dest-tables", str(kp_dest2),
+            ]
+        )
+        kp_cab2 = Cabinet.open(kp_args2)
+        kp_plan2 = analyze_table(kp_tables / "Kingpin (Capcom 1996).vpx", kp_cab2, {})
+        for tr in kp_plan2.transfers:
+            execute_transfer(tr, dry_run=False)
+        kp_out2 = kp_dest2 / "Kingpin (Capcom 1996)"
+        assert (kp_out2 / "pinmame" / "roms" / "kpb105.zip").is_file()
+        assert "kpv106,kpb105" in (kp_out2 / "pinmame" / "alias.txt").read_text(encoding="utf-8")
+        # Manage 10.9 flags an already-migrated Kingpin missing alias.txt / kpb105.zip and repairs it in-place
+        (kp_out2 / "pinmame" / "alias.txt").unlink()
+        (kp_out2 / "pinmame" / "roms" / "kpb105.zip").rename(kp_out2 / "pinmame" / "roms" / "kpv106.zip")
+        kp_m_ctx = build_manage109_context(kp_dest2)
+        kp_m_scan = scan_109_tables(kp_dest2, kp_m_ctx)
+        assert len(kp_m_scan) == 1 and kp_m_scan[0].needs_attention is True, kp_m_scan
+        kp_m_plans = plan_109_display_actions(kp_m_scan, kp_m_ctx, fulldmd_mode="none")
+        kp_m_res = execute_109_plans(kp_m_plans, dry_run=False)
+        assert kp_m_res["counts"]["failed"] == 0
+        assert (kp_out2 / "pinmame" / "roms" / "kpb105.zip").is_file()
+        assert "kpv106,kpb105" in (kp_out2 / "pinmame" / "alias.txt").read_text(encoding="utf-8")
+        assert scan_109_tables(kp_dest2, kp_m_ctx)[0].needs_attention is False
+
+        # 11) Empty ForceBack ScoreView PuP-Pack alongside 3-screen .directb2s (Megadeth Option 4 pattern)
+        #     vs native PuP-DMD with empty CSV Screen 1 (Pizza Time pattern):
+        import base64 as _b64
+        import struct as _struct
+        import zlib as _zlib
+
+        def _make_png_bytes(w: int, h: int) -> bytes:
+            def _chunk(tag: bytes, data: bytes) -> bytes:
+                return _struct.pack(">I", len(data)) + tag + data + _struct.pack(">I", _zlib.crc32(tag + data) & 0xFFFFFFFF)
+            ihdr = _struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0)
+            raw = b"\x00" + b"\x00\x00\x00" * w
+            return b"\x89PNG\r\n\x1a\n" + _chunk(b"IHDR", ihdr) + _chunk(b"IDAT", _zlib.compress(raw * h)) + _chunk(b"IEND", b"")
+
+        mg_root = sv_root / "megadeth_opt4_test"
+        mg_tables = mg_root / "Tables"
+        mg_pups = mg_root / "PUPVideos"
+        mg_dest = mg_root / "dest109"
+        mg_tables.mkdir(parents=True)
+        mg_pup = mg_pups / "MegadethOpt4"
+        mg_pup.mkdir(parents=True)
+        (mg_pup / "screens.pup").write_text(
+            "ScreenNum,ScreenDes,PlayList,PlayFile,Loopit,Active,Priority,CustomPos\r\n"
+            "0,Topper,,,0,off,,\r\n"
+            "1,DMD,,,0,ForceBack,,\r\n"
+            "2,Backglass,,,0,ForceBack,,\r\n"
+            "5,Music2,,,0,ForceBack,,\r\n"
+            '11,Overlay,,,0,ForceBack,,"2,0,0,100,100"\r\n'
+            '12,MusicVideos,,,0,ForceBack,,"2,13.9,16.3,72.3,67.3"\r\n',
+            encoding="utf-8",
+        )
+        (mg_pup / "triggers.pup").write_text(
+            "ID,Active,Descript,Trigger,ScreenNum,PlayList,PlayFile,Volume,Priority,Length,Counter,RestSeconds,Loop,Defaults\r\n"
+            "1,1,BG Overlay,D0,11,PuPOverlays,overlay.png,,1,,,,SetBG,0\r\n",
+            encoding="utf-8",
+        )
+        mg_ps = inspect_pup_screens(mg_pup)
+        assert mg_ps.scoreview_claims_empty is True and mg_ps.backglass_claims_empty is False, mg_ps
+        (mg_tables / "MegadethOpt4.vpx").write_bytes(
+            build_compound_file(
+                {"GameStg": {"GameData": b'Const cGameName = "MegadethOpt4"\nSet FlexDMD = CreateObject("FlexDMD.FlexDMD")\n'}}
+            )
+        )
+        b2s_dmd_b64 = _b64.b64encode(_make_png_bytes(640, 360)).decode("ascii")
+        b2s_xml_plain = (
+            f'<DirectB2SData><DMDType Value="3" /><Images><BackglassImage Value="AA=="/>'
+            f'<DMDImage Value="{b2s_dmd_b64}"/></Images></DirectB2SData>\n'
+        )
+        (mg_tables / "MegadethOpt4.directb2s").write_text(b2s_xml_plain, encoding="utf-8")
+        mg_args = build_parser().parse_args(
+            [
+                "--no-config",
+                "--source-vpx", str(mg_root),
+                "--source-tables", str(mg_tables),
+                "--source-pupvideos", str(mg_pups),
+                "--dest-tables", str(mg_dest),
+                "--fulldmd-mode", "pup-video",
+                "--migrate-dmd-positions",
+            ]
+        )
+        mg_cab = Cabinet.open(mg_args)
+        mg_plan = analyze_table(mg_tables / "MegadethOpt4.vpx", mg_cab, {})
+        for tr in mg_plan.transfers:
+            execute_transfer(tr, dry_run=False)
+        mg_out = mg_dest / "MegadethOpt4"
+        mg_ini_vals = read_ini_values(mg_out / "MegadethOpt4.ini")
+        assert mg_ini_vals.get("scoreview", {}).get("priority.b2s") == "40", mg_ini_vals
+        assert '<DMD Target="ScoreView"' in (mg_out / "MegadethOpt4.directb2s").read_text(encoding="utf-8")
+        # Manage 10.9 detects already-migrated Megadeth Option 4 (old Priority.PUP=40 + stale [Backglass] Priority.B2S=40 + unpatched .directb2s) and fixes BOTH
+        (mg_out / "MegadethOpt4.directb2s").write_text(b2s_xml_plain, encoding="utf-8")
+        (mg_out / "MegadethOpt4.ini").write_text("[ScoreView]\nPriority.PUP = 40\n\n[Backglass]\nPriority.B2S = 40\n", encoding="utf-8")
+        if (mg_out / "MegadethOpt4.b2s-overlay.json").is_file():
+            (mg_out / "MegadethOpt4.b2s-overlay.json").unlink()
+        mg_m_ctx = build_manage109_context(mg_dest, pup_root=mg_pups)
+        mg_m_scan = scan_109_tables(mg_dest, mg_m_ctx)
+        assert len(mg_m_scan) == 1 and mg_m_scan[0].needs_attention is True, mg_m_scan
+        assert mg_m_scan[0].scoreview_mode == "b2s-needs-overlay", mg_m_scan[0]
+        mg_m_plans = plan_109_display_actions(mg_m_scan, mg_m_ctx, fulldmd_mode="pup-video")
+        mg_m_res = execute_109_plans(mg_m_plans, dry_run=False)
+        assert mg_m_res["counts"]["failed"] == 0, mg_m_res
+        mg_fixed_ini = read_ini_values(mg_out / "MegadethOpt4.ini")
+        assert mg_fixed_ini.get("scoreview", {}).get("priority.b2s") == "40", mg_fixed_ini
+        assert "priority.b2s" not in mg_fixed_ini.get("backglass", {}), mg_fixed_ini
+        assert '<DMD Target="ScoreView"' in (mg_out / "MegadethOpt4.directb2s").read_text(encoding="utf-8")
+        assert scan_109_tables(mg_dest, mg_m_ctx)[0].needs_attention is False
+
+        # 12) Refined is_native_pupdmd_script() — Thundercats/Goonies disabled PuPDMD, CyberRace comments,
+        #     Stranger Things/Voodoos Backglass-only labels + turnonultradmd=1, vs true native PuPDMD:
+        from vpx109_migrator.scoreview import is_native_pupdmd_script
+
+        assert is_native_pupdmd_script(
+            'Const EnableFlexDMD = True\nConst EnablePuPDMD = False\nPuPlayer.LabelNew pDMD,"Score",f,20,0,0,1,1,0,0,1,0\n',
+            False,
+        ) is False
+        assert is_native_pupdmd_script(
+            "' PuPlayer.LabelSet pDMD, \"Score\", 0, 1, \"\"\nSet FlexDMD = CreateObject(\"FlexDMD.FlexDMD\")\n",
+            False,
+        ) is False
+        assert is_native_pupdmd_script(
+            'turnonultradmd = 1\nPuPlayer.LabelNew pBackglass,"Play1",f,20,0,0,1,1,0,0,1,0\n',
+            False,
+        ) is False
+        # True native PuP-DMD cases MUST remain True
+        assert is_native_pupdmd_script(
+            'Dim bUsePUPDMD\nbUsePUPDMD = False\nIf HasPuP Then bUsePUPDMD = True\nPuPlayer.LabelShowPage pDMD,1,0,""\n',
+            False,
+        ) is True
+        assert is_native_pupdmd_script(
+            'turnonultradmd = 0\nPuPlayer.LabelNew pBackglass,"Play1",f,20,0,0,1,1,0,0,1,0\n',
+            False,
+        ) is True
+        assert is_native_pupdmd_script(
+            'Const HasPuP = True\nPuPlayer.LabelNew pDMD,"CurScore",f,60,0,0,1,1,0,0,1,0\n',
+            False,
+        ) is True
+        # End-to-end Thundercats check: disabled PuPDMD boilerplate must STILL get displays.pup in Migrate + Manage 10.9
+        tc_root = sv_root / "thundercats_test"
+        tc_tables = tc_root / "Tables"
+        tc_pups = tc_root / "PUPVideos"
+        tc_dest = tc_root / "dest109"
+        tc_tables.mkdir(parents=True)
+        tc_pup = tc_pups / "thundercats"
+        tc_pup.mkdir(parents=True)
+        (tc_pup / "screens.pup").write_text(
+            "ScreenNum,ScreenDes,PlayList,PlayFile,Loopit,Active,Priority,CustomPos\r\n"
+            "2,Backglass,,,0,ForceBack,,\r\n"
+            "5,Music2,,,0,off,,\r\n"
+            '13,"DMD Underlay",,,0,ForceBack,,"5,0,0,100,100"\r\n',
+            encoding="utf-8",
+        )
+        (tc_tables / "Thundercats.vpx").write_bytes(
+            build_compound_file(
+                {
+                    "GameStg": {
+                        "GameData": (
+                            b'Const cGameName = "thundercats"\n'
+                            b"Const EnableFlexDMD = True\n"
+                            b"Const EnablePuPDMD = False\n"
+                            b'If EnablePuPDMD Then PuPlayer.LabelNew pDMD,"Score",f,20,0,0,1,1,0,0,1,0\n'
+                        )
+                    }
+                }
+            )
+        )
+        tc_args = build_parser().parse_args(
+            [
+                "--no-config",
+                "--source-vpx", str(tc_root),
+                "--source-tables", str(tc_tables),
+                "--source-pupvideos", str(tc_pups),
+                "--dest-tables", str(tc_dest),
+                "--fulldmd-mode", "pup-video",
+                "--migrate-dmd-positions",
+            ]
+        )
+        tc_plan = analyze_table(tc_tables / "Thundercats.vpx", Cabinet.open(tc_args), {})
+        for tr in tc_plan.transfers:
+            execute_transfer(tr, dry_run=False)
+        tc_disp = tc_dest / "Thundercats" / "pupvideos" / "thundercats" / "displays.pup"
+        assert tc_disp.is_file(), "Thundercats with EnablePuPDMD=False must receive displays.pup"
+        # Manage 10.9 detects missing displays.pup on already-migrated Thundercats and creates it via Patch
+        tc_disp.unlink()
+        tc_m_ctx = build_manage109_context(tc_dest, pup_root=tc_pups)
+        tc_m_scan = scan_109_tables(tc_dest, tc_m_ctx)
+        assert len(tc_m_scan) == 1 and tc_m_scan[0].needs_attention is True, tc_m_scan
+        assert "displays.pup" in tc_m_scan[0].attention_reason
+        tc_m_res = execute_109_plans(plan_109_display_actions(tc_m_scan, tc_m_ctx, fulldmd_mode="pup-video"), dry_run=False)
+        assert tc_m_res["counts"]["failed"] == 0 and tc_disp.is_file()
+        assert scan_109_tables(tc_dest, tc_m_ctx)[0].needs_attention is False
+
+        # 13) Manage 10.9 false-positive guards:
+        #     (a) Non-DMD 3-screen B2S artwork panel already having [ScoreView] Priority.B2S=40 (e.g. Flash/Xenon/Defender)
+        #     (b) Topper-only PuP-Pack alongside Native 3-screen B2S (e.g. Taxi/Tom & Jerry)
+        #     (c) Backglass-only PuP-Pack in Plain mode (e.g. Beatles with ScoreViewOutput=0)
+        fp_dest = sv_root / "m109_fp_dest"
+        # (a) Non-DMD 3-screen B2S artwork panel
+        fp_a = fp_dest / "FlashNonDmd"
+        fp_a.mkdir(parents=True)
+        (fp_a / "FlashNonDmd.vpx").write_bytes(build_compound_file({"GameStg": {"GameData": b'Const cGameName = "flash_l1"\n'}}))
+        (fp_a / "FlashNonDmd.directb2s").write_text(b2s_xml_plain, encoding="utf-8")
+        (fp_a / "FlashNonDmd.ini").write_text("[ScoreView]\nPriority.B2S = 40\n", encoding="utf-8")
+        # (b) Topper-only PuP + Native 3-screen B2S
+        fp_b = fp_dest / "TaxiTopperB2S"
+        (fp_b / "pupvideos" / "taxi_l4").mkdir(parents=True)
+        (fp_b / "TaxiTopperB2S.vpx").write_bytes(build_compound_file({"GameStg": {"GameData": b'Const cGameName = "taxi_l4"\n'}}))
+        (fp_b / "TaxiTopperB2S.directb2s").write_text(b2s_xml_plain, encoding="utf-8")
+        (fp_b / "TaxiTopperB2S.ini").write_text("[ScoreView]\nPriority.B2S = 40\n", encoding="utf-8")
+        (fp_b / "pupvideos" / "taxi_l4" / "screens.pup").write_text(
+            "ScreenNum,ScreenDes,PlayList,PlayFile,Loopit,Active,Priority,CustomPos\r\n"
+            "0,Topper,,,0,ForceBack,,\r\n"
+            "2,Backglass,BG,bg.mp4,1,ForceBack,,\r\n"
+            "5,FullDMD,,,0,off,,\r\n",
+            encoding="utf-8",
+        )
+        # (c) Backglass-only PuP in Plain mode with browsing video in medias/ + ScoreViewOutput=0
+        fp_c = fp_dest / "BeatlesPlain"
+        (fp_c / "pupvideos" / "seawitfp").mkdir(parents=True)
+        (fp_c / "medias").mkdir(parents=True)
+        (fp_c / "BeatlesPlain.vpx").write_bytes(build_compound_file({"GameStg": {"GameData": b'Const cGameName = "seawitfp"\n'}}))
+        (fp_c / "BeatlesPlain.ini").write_text("[ScoreView]\nScoreViewOutput = 0\n", encoding="utf-8")
+        (fp_c / "medias" / "(ScoreView) BeatlesPlain.mp4").write_bytes(b"MP4")
+        (fp_c / "pupvideos" / "seawitfp" / "screens.pup").write_text(
+            "ScreenNum,ScreenDes,PlayList,PlayFile,Loopit,Active,Priority,CustomPos\r\n"
+            "2,Backglass,,,0,ForceBack,,\r\n"
+            "5,FullDMD,,,0,off,,\r\n",
+            encoding="utf-8",
+        )
+        fp_ctx = build_manage109_context(fp_dest)
+        fp_ctx.topper_on_sv = "5,10,2,80,35"
+        fp_res = {t.stem: t for t in scan_109_tables(fp_dest, fp_ctx)}
+        assert fp_res["FlashNonDmd"].scoreview_mode == "b2s-native" and not fp_res["FlashNonDmd"].needs_attention, fp_res["FlashNonDmd"]
+        assert fp_res["TaxiTopperB2S"].scoreview_mode == "b2s-native" and not fp_res["TaxiTopperB2S"].needs_attention, fp_res["TaxiTopperB2S"]
+        assert fp_res["BeatlesPlain"].scoreview_mode == "plain" and not fp_res["BeatlesPlain"].needs_attention, fp_res["BeatlesPlain"]
+
+        # 14) Shared Migrate / Manage 10.9 parity:
+        #     (a) Manage 10.9 resolves conditional/last cGameName + local scripts/*.vbs includes
+        #     (b) Manage 10.9 detects missing <Table>.ini on standalone native 3-screen B2S and creates Priority.B2S=40
+        #     (c) Manage 10.9 detects underscore-prefix ROM zips needing pinmame/alias.txt (e.g. poto -> poto_a32)
+        par_dest = sv_root / "m109_parity_dest"
+        # (a) Local scripts/*.vbs + conditional ROM + prefix zip (poto -> poto_a32)
+        par_a = par_dest / "PhantomDirect"
+        (par_a / "scripts").mkdir(parents=True)
+        (par_a / "pinmame" / "roms").mkdir(parents=True)
+        (par_a / "scripts" / "phantom_defs.vbs").write_text(
+            'If True Then\n  cGameName = "poto"\nEnd If\n', encoding="utf-8"
+        )
+        (par_a / "PhantomDirect.vpx").write_bytes(
+            build_compound_file(
+                {
+                    "GameStg": {
+                        "GameData": (
+                            b'ExecuteGlobal GetTextFile("phantom_defs.vbs")\n'
+                            b'LoadVPM "01560000", "de.vbs", 3.26\n'
+                        )
+                    }
+                }
+            )
+        )
+        (par_a / "pinmame" / "roms" / "poto_a32.zip").write_bytes(b"PK\x05\x06" + b"\x00" * 18)
+        # (b) Standalone native 3-screen B2S with NO .ini file at all
+        par_b = par_dest / "DinerNoIni"
+        par_b.mkdir(parents=True)
+        (par_b / "DinerNoIni.vpx").write_bytes(
+            build_compound_file({"GameStg": {"GameData": b'Const cGameName = "diner_l4"\n'}})
+        )
+        b2s_self_contained_xml = (
+            '<DirectB2SData Version="1.0"><Scores><Score Parent="DMD" Digits="7" /></Scores>'
+            '<Images><DMDImage Value="' + base64.b64encode(png_1920).decode("ascii") + '" /></Images></DirectB2SData>'
+        )
+        (par_b / "DinerNoIni.directb2s").write_text(b2s_self_contained_xml, encoding="utf-8")
+
+        par_ctx = build_manage109_context(par_dest)
+        par_scan = {t.stem: t for t in scan_109_tables(par_dest, par_ctx)}
+        assert par_scan["PhantomDirect"].rom == "poto", par_scan["PhantomDirect"]
+        assert par_scan["PhantomDirect"].needs_attention is True, par_scan["PhantomDirect"]
+        assert "poto_a32" in par_scan["PhantomDirect"].attention_reason, par_scan["PhantomDirect"]
+        assert par_scan["DinerNoIni"].scoreview_mode == "b2s-native", par_scan["DinerNoIni"]
+        assert par_scan["DinerNoIni"].needs_attention is True, par_scan["DinerNoIni"]
+        assert "Priority.B2S" in par_scan["DinerNoIni"].attention_reason, par_scan["DinerNoIni"]
+
+        par_res = execute_109_plans(
+            plan_109_display_actions(list(par_scan.values()), par_ctx, fulldmd_mode="none"),
+            dry_run=False,
+        )
+        assert par_res["counts"]["failed"] == 0, par_res
+        assert "poto,poto_a32" in (par_a / "pinmame" / "alias.txt").read_text(encoding="utf-8")
+        assert read_ini_values(par_b / "DinerNoIni.ini").get("scoreview", {}).get("priority.b2s") == "40"
+        par_rescan = {t.stem: t for t in scan_109_tables(par_dest, par_ctx)}
+        assert not par_rescan["PhantomDirect"].needs_attention, par_rescan["PhantomDirect"]
+        assert not par_rescan["DinerNoIni"].needs_attention, par_rescan["DinerNoIni"]
+
+        # 15) Native PuPDMD Topper-only table (e.g. Jurassic Park LE / Munsters) with stale migrator displays.pup:
+        #     Manage 10.9 flags it with fix_details AND Fix actually removes displays.pup (not 0 actions!).
+        jp_dest = sv_root / "m109_jp_dest"
+        jp_dir = jp_dest / "MunstersTest"
+        jp_pup = jp_dir / "pupvideos" / "mmunsters"
+        jp_pup.mkdir(parents=True)
+        (jp_dir / "MunstersTest.vpx").write_bytes(
+            build_compound_file(
+                {
+                    "GameStg": {
+                        "GameData": (
+                            b'Const cGameName = "mmunsters"\n'
+                            b'turnonultradmd = 0\n'
+                            b'PuPlayer.Init pBackglass, cGameName\n'
+                            b'PuPlayer.LabelNew pBackglass, "curscore", "Arial", 7, 12971496, 0, 1, 1, 50, 87, 1, 1\n'
+                        )
+                    }
+                }
+            )
+        )
+        (jp_pup / "screens.pup").write_text(
+            "ScreenNum,ScreenDes,PlayList,PlayFile,Loopit,Active,Priority,CustomPos\r\n"
+            "0,Topper,,,0,show,,\"5,10,2,80,35\"\r\n"
+            "2,Backglass,,,0,ForceBack,,\r\n"
+            "5,FullDMD,,,0,off,,\r\n",
+            encoding="utf-8",
+        )
+        (jp_pup / "displays.pup").write_text(
+            render_pup_displays_json((128, 340, 1664, 416)),
+            encoding="utf-8",
+        )
+        jp_ctx = build_manage109_context(jp_dest)
+        jp_ctx.topper_on_sv = "5,10,2,80,35"
+        jp_scan = scan_109_tables(jp_dest, jp_ctx)
+        assert len(jp_scan) == 1 and jp_scan[0].needs_attention is True, jp_scan
+        assert jp_scan[0].fix_details and any("displays.pup" in d for d in jp_scan[0].fix_details), jp_scan[0]
+        jp_plans = plan_109_display_actions(jp_scan, jp_ctx, fulldmd_mode="pup-video")
+        assert jp_plans and any(tr.action == "REMOVE" and tr.dest.name == "displays.pup" for tr in jp_plans[0].transfers), jp_plans
+        jp_res = execute_109_plans(jp_plans, dry_run=False)
+        assert jp_res["counts"]["removed"] >= 1 and not (jp_pup / "displays.pup").exists(), jp_res
+        assert scan_109_tables(jp_dest, jp_ctx)[0].needs_attention is False
     print("self-test passed")
     return 0

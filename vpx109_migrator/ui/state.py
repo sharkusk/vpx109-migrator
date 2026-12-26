@@ -1471,6 +1471,7 @@ class MigratorAppState:
             "in_popper_109": t.in_popper_109,
             "needs_attention": bool(t.needs_attention),
             "attention_reason": t.attention_reason,
+            "fix_details": list(t.fix_details),
             "notes": list(t.notes),
             "dmd_targets": dict(t.dmd_targets),
         }
@@ -1526,7 +1527,7 @@ class MigratorAppState:
             "vpx109_ini_check": core.vpx109_ini_check_to_dict(ini_check) if ini_check is not None else None,
         }
 
-    def manage109_scan(
+    def _prepare_manage109_scan(
         self,
         *,
         dest_tables: str | None = None,
@@ -1534,8 +1535,7 @@ class MigratorAppState:
         popper_db: str | None = None,
         dmd_origin: str | None = None,
         cabinet_profile: str | None = None,
-    ) -> dict[str, Any]:
-        """Scan ``10.9/Tables`` directly (no 10.8 source tables required)."""
+    ) -> tuple[Path, str, str, str, str, str, Path | None, str]:
         with self.lock:
             dest_raw = (dest_tables if dest_tables is not None else self.paths.get("dest_tables", "")).strip()
             media_raw = (popper_media if popper_media is not None else self.paths.get("popper_media", "")).strip()
@@ -1561,7 +1561,22 @@ class MigratorAppState:
         dest = Path(dest_raw)
         if not dest.is_dir():
             raise ValueError(f"VPX 10.9 Tables folder does not exist: {dest}")
+        return dest, media_raw, db_raw, vpx_raw, pup_raw, origin_raw, scan_root_p, prof
 
+    def _run_manage109_scan_core(
+        self,
+        dest: Path,
+        media_raw: str,
+        db_raw: str,
+        vpx_raw: str,
+        pup_raw: str,
+        origin_raw: str,
+        scan_root_p: Path | None,
+        prof: str,
+        *,
+        progress_cb: Any = None,
+        cancel_check: Any = None,
+    ) -> dict[str, Any] | None:
         dmd_orig = core.parse_dmd_origin(origin_raw) if origin_raw else None
         ctx = core.build_manage109_context(
             dest,
@@ -1573,7 +1588,9 @@ class MigratorAppState:
             dmd_origin=dmd_orig,
             cabinet_profile=prof,
         )
-        tables = core.scan_109_tables(dest, ctx)
+        tables = core.scan_109_tables(dest, ctx, progress_cb=progress_cb, cancel_check=cancel_check)
+        if cancel_check is not None and cancel_check():
+            return None
         ini_check: core.Vpx109IniCheckResult | None = None
         try:
             dof_chk = self.last_dof_check
@@ -1607,6 +1624,111 @@ class MigratorAppState:
                 self.last_dest = dest
 
         return self._manage109_summary(dest, tables, ctx, ini_check)
+
+    def manage109_scan(
+        self,
+        *,
+        dest_tables: str | None = None,
+        popper_media: str | None = None,
+        popper_db: str | None = None,
+        dmd_origin: str | None = None,
+        cabinet_profile: str | None = None,
+    ) -> dict[str, Any]:
+        """Scan ``10.9/Tables`` directly (no 10.8 source tables required)."""
+        params = self._prepare_manage109_scan(
+            dest_tables=dest_tables,
+            popper_media=popper_media,
+            popper_db=popper_db,
+            dmd_origin=dmd_origin,
+            cabinet_profile=cabinet_profile,
+        )
+        summary = self._run_manage109_scan_core(*params)
+        assert summary is not None
+        return summary
+
+    def start_manage109_scan(
+        self,
+        *,
+        dest_tables: str | None = None,
+        popper_media: str | None = None,
+        popper_db: str | None = None,
+        dmd_origin: str | None = None,
+        cabinet_profile: str | None = None,
+    ) -> dict[str, Any]:
+        """Start an asynchronous Manage 10.9 table scan with live job progress."""
+        params = self._prepare_manage109_scan(
+            dest_tables=dest_tables,
+            popper_media=popper_media,
+            popper_db=popper_db,
+            dmd_origin=dmd_origin,
+            cabinet_profile=cabinet_profile,
+        )
+        with self.lock:
+            if self.job["status"] == "running":
+                raise ValueError("Another scan or migration job is already running.")
+            self.cancel_event.clear()
+            self._job_counter += 1
+            job_id = self._job_counter
+            self.job = {
+                "id": job_id,
+                "kind": "manage109_scan",
+                "status": "running",
+                "current": 0,
+                "total": 0,
+                "current_item": "Discovering 10.9 table folders...",
+                "message": "Scanning VPX 10.9 tables...",
+                "error": "",
+                "result": None,
+            }
+
+        thread = threading.Thread(
+            target=self._run_manage109_scan_worker,
+            args=(job_id, params),
+            daemon=True,
+        )
+        thread.start()
+        return {"job": dict(self.job)}
+
+    def _run_manage109_scan_worker(
+        self,
+        job_id: int,
+        params: tuple[Path, str, str, str, str, str, Path | None, str],
+    ) -> None:
+        dest = params[0]
+
+        def _on_progress(idx: int, total: int, stem: str) -> None:
+            with self.lock:
+                self.job["current"] = idx
+                self.job["total"] = total
+                self.job["current_item"] = stem
+                self.job["message"] = f"Scanning 10.9 table {idx} of {total}..."
+
+        try:
+            summary = self._run_manage109_scan_core(
+                *params,
+                progress_cb=_on_progress,
+                cancel_check=self.cancel_event.is_set,
+            )
+            if self.cancel_event.is_set() or summary is None:
+                with self.lock:
+                    self.job["status"] = "cancelled"
+                    self.job["current_item"] = ""
+                    self.job["message"] = "10.9 scan cancelled."
+                return
+            total_found = int((summary.get("counts") or {}).get("total", 0))
+            with self.lock:
+                self.job["status"] = "done"
+                self.job["current"] = total_found
+                self.job["total"] = total_found
+                self.job["current_item"] = ""
+                self.job["result"] = summary
+                self.job["message"] = f"Scanned {total_found} table(s) in {dest}."
+        except Exception as exc:
+            traceback.print_exc()
+            with self.lock:
+                self.job["status"] = "error"
+                self.job["error"] = str(exc)
+                self.job["message"] = f"10.9 scan failed: {exc}"
 
     def manage109_display(
         self,

@@ -7,6 +7,7 @@ rules can never drift between workflows.
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 import json
 import os
 import re
@@ -57,6 +58,15 @@ B2S_SCOREVIEW_INI_SETTINGS: dict[str, str] = {
     **_STALE_WINDOWED_SV_KEYS,
 }
 
+B2S_BACKGLASS_INI_SETTINGS: dict[str, str] = {
+    "Priority.B2S": "40",
+    "Priority.PUP": INI_DELETE_KEY,
+}
+
+PUP_BACKGLASS_INI_CLEANUP: dict[str, str] = {
+    "Priority.B2S": INI_DELETE_KEY,
+}
+
 NIXIE_SCOREVIEW_INI_SETTINGS: dict[str, str] = {
     "Priority.Nixie": "40",
     "Priority.PUP": INI_DELETE_KEY,
@@ -72,11 +82,57 @@ PLAIN_SCOREVIEW_INI_CLEANUP: dict[str, str] = {
 _NATIVE_PUPDMD_RE = re.compile(
     r"(?i)\b(?:LabelNew|LabelSet|LabelShowPage|PuPDMDDriverType|pDMD\s*\.\s*Init|PuPDMD)\b"
 )
+_PUPDMD_DISABLE_RE = re.compile(
+    r"(?im)(?:^|:|\b(?:Then|Else)\b)\s*(?:Const\s+|Dim\s+[^:\r\n]*:\s*)?(?:EnablePuPDMD|UsePuPDMD|bUsePuPDMD)\s*=\s*(?:False|0)\b"
+)
+_PUPDMD_ENABLE_RE = re.compile(
+    r"(?im)(?:^|:|\b(?:Then|Else)\b)\s*(?:Const\s+|Dim\s+[^:\r\n]*:\s*)?(?:EnablePuPDMD|UsePuPDMD|bUsePuPDMD)\s*=\s*(?:True|1)\b"
+)
+_ULTRADMD_ON_RE = re.compile(
+    r"(?im)(?:^|:|\b(?:Then|Else)\b)\s*(?:Const\s+|Dim\s+[^:\r\n]*:\s*)?(?:turnonultradmd|UseUltraDMD|EnableUltraDMD)\s*=\s*(?:1|True)\b"
+)
+_ULTRADMD_OFF_RE = re.compile(
+    r"(?im)(?:^|:|\b(?:Then|Else)\b)\s*(?:Const\s+|Dim\s+[^:\r\n]*:\s*)?(?:turnonultradmd|UseUltraDMD|EnableUltraDMD)\s*=\s*(?:0|False)\b"
+)
+_LABELNEW_TARGET_RE = re.compile(r"(?i)\bLabelNew\s+([A-Za-z0-9_]+)")
+_DMD_LABEL_TARGET_RE = re.compile(r"(?i)^(?:p?dmd|p?largedmd|p?dmdfull|p?dmdtext|1|5)$")
+
+
+def _strip_vbscript_comments(script_text: str) -> str:
+    """Strip VBScript single-quote comments outside double-quoted string literals."""
+    out_lines: list[str] = []
+    for line in script_text.splitlines():
+        if "'" not in line:
+            out_lines.append(line)
+            continue
+        in_str = False
+        cut = len(line)
+        for idx, ch in enumerate(line):
+            if ch == '"':
+                in_str = not in_str
+            elif ch == "'" and not in_str:
+                cut = idx
+                break
+        out_lines.append(line[:cut])
+    return "\n".join(out_lines)
 
 
 def is_native_pupdmd_script(script_text: str, uses_vpinmame: bool) -> bool:
-    """Return True when a non-VPinMAME original drives its own PuPDMD labels in script."""
-    return (not uses_vpinmame) and bool(_NATIVE_PUPDMD_RE.search(script_text))
+    """Return True when a non-VPinMAME original actively drives its own PuPDMD labels in script."""
+    if uses_vpinmame or not script_text:
+        return False
+    code = _strip_vbscript_comments(script_text)
+    if not _NATIVE_PUPDMD_RE.search(code):
+        return False
+    # Tables with disabled PuPDMD boilerplate (e.g. Thundercats / Goonies: Const EnablePuPDMD = False)
+    if _PUPDMD_DISABLE_RE.search(code) and not _PUPDMD_ENABLE_RE.search(code):
+        return False
+    # OrbitalPin-style tables using UltraDMD on ScoreView + PuP labels only on Backglass (e.g. Stranger Things / Voodoos)
+    if _ULTRADMD_ON_RE.search(code) and not _ULTRADMD_OFF_RE.search(code):
+        targets = _LABELNEW_TARGET_RE.findall(code)
+        if not any(_DMD_LABEL_TARGET_RE.match(t) for t in targets):
+            return False
+    return True
 
 
 def is_fullframe_b2s_dmd_image(img_size: tuple[int, int] | None) -> bool:
@@ -137,32 +193,36 @@ def is_migrator_generated_nix(nix_path: Path) -> bool:
 
 
 def ini_needs_b2s_scoreview_fix(ini_path: Path) -> bool:
-    """Return True when an existing ``<TableName>.ini`` lacks ``Priority.B2S=40`` or has stale PuP/Nixie/windowed keys."""
+    """Return True when ``<TableName>.ini`` is missing or lacks ``Priority.B2S=40`` / has stale PuP/Nixie/windowed keys."""
     if not ini_path.is_file():
-        return False
+        return True
     try:
         cur_sv = read_ini_values(ini_path).get("scoreview", {})
         return (
             cur_sv.get("priority.b2s", "") != "40"
             or bool(cur_sv.get("priority.pup", ""))
             or bool(cur_sv.get("priority.nixie", ""))
+            or bool(cur_sv.get("scoreviewdisplay", ""))
             or bool(cur_sv.get("scoreviewwidth", ""))
+            or bool(cur_sv.get("scoreviewheight", ""))
             or bool(cur_sv.get("scoreviewwndx", ""))
+            or bool(cur_sv.get("scoreviewwndy", ""))
         )
     except OSError:
         return True
 
 
 def ini_needs_pup_scoreview_fix(ini_path: Path) -> bool:
-    """Return True when an existing ``<TableName>.ini`` lacks ``Priority.PUP=40`` or has stale B2S/Nixie/windowed keys."""
+    """Return True when ``<TableName>.ini`` is missing or lacks ``Priority.PUP=40`` / has stale B2S/Nixie/windowed keys."""
     if not ini_path.is_file():
-        return False
+        return True
     try:
         cur_sv = read_ini_values(ini_path).get("scoreview", {})
         return (
             cur_sv.get("priority.pup", "") != "40"
             or bool(cur_sv.get("priority.b2s", ""))
             or bool(cur_sv.get("priority.nixie", ""))
+            or bool(cur_sv.get("scoreviewdisplay", ""))
             or bool(cur_sv.get("scoreviewwidth", ""))
             or bool(cur_sv.get("scoreviewheight", ""))
             or bool(cur_sv.get("scoreviewwndx", ""))
@@ -173,15 +233,16 @@ def ini_needs_pup_scoreview_fix(ini_path: Path) -> bool:
 
 
 def ini_needs_nixie_scoreview_fix(ini_path: Path) -> bool:
-    """Return True when an existing ``<TableName>.ini`` lacks ``Priority.Nixie=40`` or has stale PuP/B2S/windowed keys."""
+    """Return True when ``<TableName>.ini`` is missing or lacks ``Priority.Nixie=40`` / has stale PuP/B2S/windowed keys."""
     if not ini_path.is_file():
-        return False
+        return True
     try:
         cur_sv = read_ini_values(ini_path).get("scoreview", {})
         return (
             cur_sv.get("priority.nixie", "") != "40"
             or bool(cur_sv.get("priority.pup", ""))
             or bool(cur_sv.get("priority.b2s", ""))
+            or bool(cur_sv.get("scoreviewdisplay", ""))
             or bool(cur_sv.get("scoreviewwidth", ""))
             or bool(cur_sv.get("scoreviewheight", ""))
             or bool(cur_sv.get("scoreviewwndx", ""))
@@ -189,6 +250,131 @@ def ini_needs_nixie_scoreview_fix(ini_path: Path) -> bool:
         )
     except OSError:
         return True
+
+
+def ini_needs_b2s_backglass_fix(ini_path: Path) -> bool:
+    """Return True when ``<TableName>.ini`` does not set ``[Backglass] Priority.B2S = 40``."""
+    if not ini_path.is_file():
+        return True
+    try:
+        cur_bg = read_ini_values(ini_path).get("backglass", {})
+        return cur_bg.get("priority.b2s", "") != "40" or bool(cur_bg.get("priority.pup", ""))
+    except OSError:
+        return True
+
+
+def ini_has_stale_b2s_backglass(ini_path: Path | None) -> bool:
+    """Return True when an existing ``<TableName>.ini`` sets ``[Backglass] Priority.B2S = 40``."""
+    if ini_path is None or not ini_path.is_file():
+        return False
+    try:
+        return read_ini_values(ini_path).get("backglass", {}).get("priority.b2s", "") == "40"
+    except OSError:
+        return False
+
+
+@dataclass(frozen=True)
+class DisplayPolicy:
+    """Single-source-of-truth Backglass & ScoreView ownership policy for Migrate and Manage 10.9."""
+
+    backglass_needs_b2s_priority: bool
+    backglass_clear_stale_b2s: bool
+    use_pup_scoreview: bool
+    use_b2s_scoreview: bool
+    b2s_type_b_fullframe: bool
+    want_pup_topper: bool
+    is_pure_bg_only_pup: bool
+
+    @property
+    def scoreview_owner(self) -> str:
+        """One of ``'pup'``, ``'b2s'``, or ``'fulldmd'``."""
+        if self.use_pup_scoreview:
+            return "pup"
+        if self.use_b2s_scoreview:
+            return "b2s"
+        return "fulldmd"
+
+
+def resolve_display_policy(
+    *,
+    pup_screens: PupScreensInfo | None,
+    is_native_pupdmd: bool,
+    has_b2s: bool,
+    b2s_has_3rd_dmd: bool = False,
+    b2s_self_contained_dmd: bool = False,
+    b2s_dmd_img_size: tuple[int, int] | None = None,
+    b2s_is_parked: bool = False,
+    b2s_scoreview_claimed: bool = False,
+    dmd_disabled: bool = False,
+    scoreview_disabled: bool = False,
+    topper_on_scoreview: bool = False,
+    ini_path: Path | None = None,
+) -> DisplayPolicy:
+    """Compute Backglass and ScoreView ownership using one shared rule set.
+
+    Called by ``planner.py`` (Migrate), ``manage109.scan_109_tables``, and
+    ``manage109.plan_109_display_actions`` so display priority decisions stay
+    identical across both workflows.
+    """
+
+    backglass_needs_b2s_priority = bool(
+        pup_screens is not None and has_b2s and pup_screens.backglass_claims_empty
+    )
+    backglass_clear_stale_b2s = bool(
+        pup_screens is not None
+        and not backglass_needs_b2s_priority
+        and pup_screens.has_active_backglass
+        and ini_has_stale_b2s_backglass(ini_path)
+    )
+    use_pup_scoreview = bool(
+        pup_screens is not None
+        and pup_screens.has_active_scoreview
+        and not (pup_screens.scoreview_claims_empty and not is_native_pupdmd)
+    )
+    b2s_type_b_fullframe = bool(
+        (not use_pup_scoreview)
+        and has_b2s
+        and b2s_has_3rd_dmd
+        and not b2s_self_contained_dmd
+        and not (b2s_is_parked and pup_screens is not None)
+        and not dmd_disabled
+        and not scoreview_disabled
+        and is_fullframe_b2s_dmd_image(b2s_dmd_img_size)
+    )
+    use_b2s_scoreview = bool(
+        (not use_pup_scoreview)
+        and has_b2s
+        and (
+            b2s_scoreview_claimed
+            or (
+                b2s_has_3rd_dmd
+                and not scoreview_disabled
+                and (b2s_self_contained_dmd or b2s_type_b_fullframe or dmd_disabled)
+            )
+        )
+    )
+    want_pup_topper = bool(
+        pup_screens is not None
+        and not use_pup_scoreview
+        and not use_b2s_scoreview
+        and pup_screens.has_active_topper
+        and topper_on_scoreview
+    )
+    is_pure_bg_only_pup = bool(
+        pup_screens is not None
+        and not use_pup_scoreview
+        and not use_b2s_scoreview
+        and not want_pup_topper
+    )
+    return DisplayPolicy(
+        backglass_needs_b2s_priority=backglass_needs_b2s_priority,
+        backglass_clear_stale_b2s=backglass_clear_stale_b2s,
+        use_pup_scoreview=use_pup_scoreview,
+        use_b2s_scoreview=use_b2s_scoreview,
+        b2s_type_b_fullframe=b2s_type_b_fullframe,
+        want_pup_topper=want_pup_topper,
+        is_pure_bg_only_pup=is_pure_bg_only_pup,
+    )
 
 
 def _file_needs_media_refresh(src: Path, dest: Path) -> bool:
@@ -434,10 +620,15 @@ def build_real_pup_scoreview_transfers(
     cut_x, cut_y, cut_w, cut_h = cutout
     eff_mode = bg_mode if bg_mode is not None else ("pup-video" if allow_bg_inject else "none")
 
-    if pup_screens.has_active_scoreview:
-        displays_dest = dest_pup_dir / "displays.pup"
+    displays_dest = dest_pup_dir / "displays.pup"
+    source_had_own_displays = (source_pup_dir != dest_pup_dir) and pup_screens.has_displays_pup
+    eff_active_sv = bool(
+        pup_screens.has_active_scoreview
+        and not (pup_screens.scoreview_claims_empty and not is_native_pupdmd)
+    )
+    if eff_active_sv:
         if is_native_pupdmd:
-            if not pup_screens.has_displays_pup and is_migrator_generated_displays_pup(displays_dest):
+            if not source_had_own_displays and is_migrator_generated_displays_pup(displays_dest):
                 transfers.append(
                     Transfer(
                         "REMOVE",
@@ -541,16 +732,29 @@ def build_real_pup_scoreview_transfers(
                 patch_note = "; " + " & ".join(bits)
         return transfers, displays_note, patch_note, True
 
-    # Backglass-only PuP-Pack: optional virtual Topper remap and/or FullDMD background injection
+    # Backglass-only / Topper-only PuP-Pack: optional virtual Topper remap and/or FullDMD background injection
+    if is_native_pupdmd and not source_had_own_displays and is_migrator_generated_displays_pup(displays_dest):
+        transfers.append(
+            Transfer(
+                "REMOVE",
+                None,
+                displays_dest,
+                "pup_displays_cleanup",
+                "remove generated displays.pup (table renders native PuPDMD)",
+                already_exists=True,
+            )
+        )
+        displays_note = f"removed generated pupvideos/{dest_pup_dir.name}/displays.pup (native PuPDMD)"
+
     if not pup_screens.has_screens_pup or pup_screens.custompos_issue or dmd_disabled:
-        return transfers, "", "", False
+        return transfers, displays_note, "", bool(transfers)
 
     want_topper = bool(pup_screens.has_active_topper and topper_custompos)
     dest_has_injected_bg = pup_screens.has_injected_bg or (dest_pup_dir / "FullDMD_VPX109").is_dir()
     if not want_topper:
         # Pure backglass-only PuP-Pack: only patch into PuP for Animated Video; in Static PNG or Off mode,
         # keep the PuP-Pack untouched (unpatching any old FullDMD_VPX109) so Nixie .nix or Plain DMD owns ScoreView.
-        if eff_mode != "pup-video" or bg_video is None:
+        if is_native_pupdmd or eff_mode != "pup-video" or bg_video is None:
             if dest_has_injected_bg:
                 unpatch_src = dest_pup_dir if (dest_pup_dir / "screens.pup").is_file() else source_pup_dir
                 transfers.extend(
@@ -558,11 +762,16 @@ def build_real_pup_scoreview_transfers(
                         unpatch_src, dest_pup_dir, remove_displays_pup=True, skip_unchanged=skip_unchanged
                     )
                 )
-            return transfers, "", "", False
+            return transfers, displays_note, "", bool(is_native_pupdmd and transfers)
         bg_media_spec: tuple[str, Path, str, bytes | None] | None = ("COPY", bg_video, f"bg{bg_video.suffix.casefold()}", None)
     else:
-        # 3-screen virtual Topper requires PUP on ScoreView: support Animated Video OR Static PNG inside PuP-Pack.
-        bg_media_spec = _resolve_pup_bg_media(eff_mode, bg_video, bg_static_img, existing_nix_png, ffmpeg_path)
+        # 3-screen virtual Topper requires PUP on ScoreView: support Animated Video OR Static PNG inside PuP-Pack
+        # (unless the table renders its own native PuPDMD).
+        bg_media_spec = (
+            None
+            if is_native_pupdmd
+            else _resolve_pup_bg_media(eff_mode, bg_video, bg_static_img, existing_nix_png, ffmpeg_path)
+        )
         if bg_media_spec is None and eff_mode == "none" and dest_has_injected_bg:
             unpatch_src = dest_pup_dir if (dest_pup_dir / "screens.pup").is_file() else source_pup_dir
             transfers.extend(
@@ -570,7 +779,7 @@ def build_real_pup_scoreview_transfers(
                     unpatch_src, dest_pup_dir, remove_displays_pup=False, skip_unchanged=skip_unchanged
                 )
             )
-            return transfers, "", "removed injected FullDMD background (kept virtual Topper)", True
+            return transfers, displays_note, "removed injected FullDMD background (kept virtual Topper)", True
 
     media_name_p = bg_media_spec[2] if bg_media_spec is not None else None
     patched_files, bg_sn = patch_pup_pack_for_scoreview(
@@ -582,7 +791,7 @@ def build_real_pup_scoreview_transfers(
     )
     did_bg_inject = bg_sn is not None and bg_media_spec is not None
     if not (patched_files and (want_topper or did_bg_inject)):
-        return transfers, "", "", False
+        return transfers, displays_note, "", bool(transfers)
 
     if did_bg_inject and bg_media_spec is not None:
         transfers.extend(

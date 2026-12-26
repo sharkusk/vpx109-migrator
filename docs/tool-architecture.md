@@ -81,15 +81,15 @@ models → cfb → script_parser
 
 ## 3. Two Modes, One Core Engine (`scoreview.py`)
 
-The Web UI exposes two top-level tabs backed by the same core modules so display and migration rules never drift:
+The codebase shares one core engine between **Migrate (`10.8 → 10.9`)** and **Manage 10.9** so display, ROM, alias, and migration rules never drift. *(In `v1.1.0`, the `Manage 10.9` tab is hidden in `index.html` while its UX and visual DMD Position Editor are finalized for `v1.2.0`; the shared backend modules and CLI `--switch-fulldmd` remain intact and unit-tested.)*
 
 | Workflow | Entry Point | Source Dependency | Primary Modules |
 | --- | --- | --- | --- |
-| **Migrate (`10.8 → 10.9`)** | `Migrate` tab / CLI default | Legacy 10.8 cabinet + 10.9 destination | `planner.py` → `scoreview.py` → `executor.py` + `popper.py` (Popper 10.9 & Staged Retirement) |
-| **Manage 10.9** | `Manage 10.9` tab / `--switch-fulldmd` | `10.9\Tables\` only (**zero 10.8 dependency**) | `manage109.py` → `scoreview.py` → `executor.py` + `popper.py` (new-table registration) |
+| **Migrate (`10.8 → 10.9`)** | Web UI default / CLI default | Legacy 10.8 cabinet + 10.9 destination | `planner.py` → `scoreview.py` → `executor.py` + `popper.py` (Popper 10.9 & Staged Retirement) |
+| **Manage 10.9** | `--switch-fulldmd` *(Web UI tab coming in `v1.2.0`)* | `10.9\Tables\` only (**zero 10.8 dependency**) | `manage109.py` → `scoreview.py` → `executor.py` + `popper.py` (new-table registration) |
 
 ### Zero-Drift Guarantees
-- **Shared ScoreView/B2S/PuP/FullDMD engine (`scoreview.py`):** Both `planner.py` and `manage109.py` call the exact same decision and transfer-planning functions (`plan_b2s_scoreview`, `plan_real_pup_scoreview`, `plan_fulldmd_background`, `is_native_pupdmd_script`, `is_fullframe_b2s_dmd_image`, `PUP_SCOREVIEW_INI_SETTINGS`, `B2S_SCOREVIEW_INI_SETTINGS`).
+- **Shared Display Policy & Transfer Engine (`scoreview.py`, `script_parser.py`, `discovery.py`):** Both `planner.py` and `manage109.py` call the exact same Backglass/ScoreView decision and transfer-planning functions (`resolve_display_policy`, `build_b2s_overlay_transfers`, `build_real_pup_scoreview_transfers`, `build_fulldmd_pup_transfers`, `build_nix_layout_transfers`, `build_fulldmd_cleanup_transfers`, `is_native_pupdmd_script`, `is_fullframe_b2s_dmd_image`, `ini_needs_*_fix`, `PUP_SCOREVIEW_INI_SETTINGS`, `B2S_SCOREVIEW_INI_SETTINGS`, `B2S_BACKGLASS_INI_SETTINGS`), plus shared script include/ROM resolution (`merge_included_scripts`, `select_script_rom`) and PinMAME prefix alias matching (`select_prefix_rom_zip`).
 - **Shared `VPinballX.ini` Health Check:** Both `/api/scan` (Migrate) and `/api/manage109/scan` (Manage 10.9) call `inspect_vpx109_ini()` with the same monitor/DOF parameters, and the Web UI dynamically mounts the single `#vpx109-ini-box` widget into whichever tab is active (`#migrate-ini-slot` or `#m109-ini-slot`).
 - **Cutout recovery hierarchy in `manage109.py` (zero 10.8 dependency):** When 10.8's `DmdDevice.ini` is no longer present, `manage109.py` recovers a table's DMD cutout in priority order:
   1. `<TableName>.b2s-overlay.json` sidecar

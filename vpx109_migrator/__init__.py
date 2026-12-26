@@ -268,6 +268,7 @@ from .diagnostics import (
     vpx109_ini_check_to_dict,
 )
 from .discovery import (
+    BUILTIN_VPM_ALIASES,
     DiscoveredPath,
     PATH_CONFIG_KEYS,
     _candidate_roots,
