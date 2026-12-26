@@ -74,7 +74,6 @@
     }
     document.querySelectorAll('.browse-btn').forEach(btn => {
       btn.style.display = 'inline-block';
-      btn.onclick = () => openFsBrowser(btn.dataset.browse || 'scan_root', btn.dataset.kind || 'dir');
     });
     document.querySelectorAll('input[data-path-key]').forEach(inp => {
       inp.onchange = () => refreshPathStatuses();
@@ -230,9 +229,9 @@
       });
       fsCtx.current = data.current || '';
       fsCtx.parent = data.parent || '';
-      if (fsCtx.kind === 'dir') fsCtx.selectedPath = fsCtx.current;
+      fsCtx.selectedPath = fsCtx.kind === 'dir' ? fsCtx.current : '';
       document.getElementById('fs-path-input').value = fsCtx.current;
-      document.getElementById('fs-note').textContent = data.note || '';
+      document.getElementById('fs-note').textContent = data.note || (fsCtx.kind === 'file' ? 'Click a file to select it (or double-click to confirm).' : '');
       document.getElementById('btn-fs-up').disabled = !fsCtx.parent && !fsCtx.current;
 
       const rootsEl = document.getElementById('fs-roots');
@@ -304,6 +303,8 @@
       fallbacks = ['source_vpx', 'scan_root'];
     } else if (popperKeys.includes(targetKey)) {
       fallbacks = ['source_popper_db', 'source_pupvideos', 'source_popper_media', 'scan_root', 'source_vpx'];
+    } else if (targetKey.includes('default_') || targetKey.startsWith('m109-')) {
+      fallbacks = ['m109-dest_tables', 'dest_tables', 'source_popper_media', 'scan_root', 'source_vpx'];
     }
     for (const k of fallbacks) {
       const v = readVal(k);
@@ -325,7 +326,13 @@
 
   function commitFsSelection() {
     const typed = document.getElementById('fs-path-input').value.trim();
-    const chosen = typed || fsCtx.selectedPath || fsCtx.current;
+    if (fsCtx.kind === 'file' && (!typed || (typed === fsCtx.current && !fsCtx.selectedPath))) {
+      document.getElementById('fs-note').textContent = 'Please click a file from the list (or double-click it) before clicking Select File.';
+      return;
+    }
+    const chosen = (fsCtx.kind === 'file'
+      ? ((typed && typed !== fsCtx.current) ? typed : fsCtx.selectedPath)
+      : (typed || fsCtx.selectedPath || fsCtx.current));
     const inputEl = getTargetInput(fsCtx.targetKey);
     if (chosen && inputEl) {
       inputEl.value = chosen;
@@ -1938,12 +1945,13 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
     pup_off_fallback: {
       title: 'Dual-State ScoreView: PuP ON & PuP OFF Fallback',
       body: `
-        <p>Lets you launch any PuP-Pack or Animated FullDMD table either normally (<strong>PuP ON</strong>) or with PuP disabled via <code>-c Plugin.PUP.Enable=0</code> (<strong>PuP OFF</strong>, e.g. Popper <code>[ALTMODE]</code>) using VPX 10.9's deterministic priority ladder:</p>
+        <p>Lets you launch any PuP-Pack or Animated FullDMD table either normally (<strong>PuP ON</strong>) or with PuP disabled via <code>-c Plugin.PUP.Enable=0</code> (<strong>PuP OFF</strong>, e.g. Popper <code>[ALTMODE]</code>).</p>
+        <p><strong>How VPX 10.9 picks which background to show:</strong> Each ScoreView renderer (PuP, B2S, Nixie) has a numeric priority (z-order) in <code>VPinballX.ini</code> and per-table <code>&lt;Table&gt;.ini</code> files &mdash; the <strong>highest active number wins</strong>. When PuP is turned off at launch, VPX automatically drops to the next highest configured renderer:</p>
         <ul>
-          <li><strong>40 — PuP Primary:</strong> Renders normally whenever PuP is enabled.</li>
-          <li><strong>35 — 3-Screen B2S Overlay:</strong> If a 3-screen <code>.directb2s</code> exists, embeds <code>&lt;DMD Target="ScoreView"&gt;</code> and sets <code>Priority.B2S = 35</code> (outranks global Nixie 30 when PuP is disabled).</li>
-          <li><strong>35 — Static PNG (.nix):</strong> If no 3-screen B2S exists and the table has Popper artwork, keeps <code>&lt;Table&gt;.nix</code> alongside <code>Priority.Nixie = 35</code>.</li>
-          <li><strong>30 — Global Default (LayoutFolder):</strong> If neither exists, VPX 10.9 falls right through to your centralized <code>default-dmd.nix</code> automatically with zero extra files!</li>
+          <li><strong>1. PuP Primary (<code>Priority.PUP = 40</code>):</strong> Wins whenever PuP is enabled.</li>
+          <li><strong>2. 3-Screen B2S Overlay (<code>Priority.B2S = 35</code>):</strong> If a 3-screen <code>.directb2s</code> exists, embeds <code>&lt;DMD Target="ScoreView"&gt;</code> and gives B2S priority <code>35</code> (above global Nixie <code>30</code> when PuP is off).</li>
+          <li><strong>3. Static PNG <code>.nix</code> (<code>Priority.Nixie = 35</code>):</strong> If no 3-screen B2S exists and the table has Popper artwork, keeps <code>&lt;Table&gt;.nix</code> at priority <code>35</code>.</li>
+          <li><strong>4. Global Default (global <code>Priority.Nixie = 30</code>):</strong> If neither exists, VPX 10.9 falls through to your centralized <code>LayoutFolder</code> (<code>default-dmd.nix</code>) automatically with zero per-table files.</li>
         </ul>
       `,
     },
@@ -2023,6 +2031,33 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
     box.appendChild(img);
   }
 
+  function parseDefaultDmdRectOption() {
+    const raw = String((appState && appState.options && appState.options.default_dmd_rect) || '').trim();
+    if (!raw) return null;
+    const parts = raw.split(',').map((s) => parseInt(s.trim(), 10));
+    if (parts.length !== 4 || parts.some((n) => !Number.isFinite(n))) return null;
+    if (parts[2] <= 0 || parts[3] <= 0) return null;
+    return parts;
+  }
+
+  function refreshDefaultDmdRectHints() {
+    const dmdVal = ((document.getElementById('m109-default_dmd_bg') || {}).value || (document.getElementById('opt-default_dmd_bg') || {}).value || '').trim();
+    const nd = (m109LastData && m109LastData.nixie_defaults) || {};
+    const hasImg = Boolean(dmdVal || nd.has_dmd_default);
+    const optRect = parseDefaultDmdRectOption();
+    const rect = optRect || ((nd.dmd_rect && nd.dmd_rect.length === 4) ? nd.dmd_rect : null);
+    let txt = '';
+    if (hasImg) {
+      txt = rect
+        ? `DMD cutout: X=${rect[0]}, Y=${rect[1]}, ${rect[2]}×${rect[3]} — click Position Default DMD… to adjust`
+        : 'DMD cutout: Auto default — click Position Default DMD… to drag, resize, or Auto-Detect';
+    }
+    ['mig-default-dmd-rect-hint', 'm109-default-dmd-rect-hint'].forEach((id) => {
+      const el = document.getElementById(id);
+      if (el) el.textContent = txt;
+    });
+  }
+
   function refreshDefaultBgPreviews() {
     const dmdVal = ((document.getElementById('m109-default_dmd_bg') || {}).value || (document.getElementById('opt-default_dmd_bg') || {}).value || '').trim();
     const nodmdVal = ((document.getElementById('m109-default_nodmd_bg') || {}).value || (document.getElementById('opt-default_nodmd_bg') || {}).value || '').trim();
@@ -2030,9 +2065,13 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
     renderThumbInto('prev-mig-nodmd', 'nodmd', nodmdVal);
     renderThumbInto('prev-m109-dmd', 'dmd', dmdVal);
     renderThumbInto('prev-m109-nodmd', 'nodmd', nodmdVal);
-    const posBtn = document.getElementById('btn-m109-pos-default-dmd');
     const hasStagedDmd = Boolean(m109LastData && m109LastData.nixie_defaults && m109LastData.nixie_defaults.has_dmd_default);
-    if (posBtn) posBtn.disabled = !dmdVal && !hasStagedDmd;
+    const canPos = Boolean(dmdVal || hasStagedDmd);
+    ['btn-m109-pos-default-dmd', 'btn-mig-pos-default-dmd'].forEach((id) => {
+      const btn = document.getElementById(id);
+      if (btn) btn.disabled = !canPos;
+    });
+    refreshDefaultDmdRectHints();
   }
 
   function syncDefaultBgPair(srcId, dstId) {
@@ -2133,27 +2172,14 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
     btn.addEventListener('click', () => switchTab(btn.dataset.tab));
   });
 
-  // Wire Browse buttons inside Step 2 & Manage 10.9 to reuse the built-in browse/FS picker
-  document.querySelectorAll('[data-browse-input]').forEach((btn) => {
-    btn.addEventListener('click', async () => {
-      const inp = document.getElementById(btn.dataset.browseInput);
-      const kind = btn.dataset.kind || 'dir';
-      if (!inp) return;
-      try {
-        const res = await api('/api/browse', {
-          method: 'POST',
-          body: JSON.stringify({ kind, initial: inp.value.trim(), title: 'Select ' + (kind === 'file' ? 'File' : 'Folder') }),
-        });
-        if (res.fallback === 'fs') {
-          openFsBrowser(inp.id, kind);
-        } else if (res.path) {
-          inp.value = res.path;
-          inp.dispatchEvent(new Event('change', { bubbles: true }));
-        }
-      } catch (err) {
-        showBanner(err.message, 'err');
-      }
-    });
+  // Single unified handler for all Browse buttons (Migrate Steps 1 & 2, Manage 10.9, and dynamic path rows)
+  document.addEventListener('click', (ev) => {
+    const btn = ev.target && ev.target.closest ? ev.target.closest('.browse-btn') : null;
+    if (!btn) return;
+    ev.preventDefault();
+    const targetKey = btn.dataset.browse || btn.dataset.browseInput || 'scan_root';
+    const kind = btn.dataset.kind || 'dir';
+    openFsBrowser(targetKey, kind);
   });
 
   function m109ModeBadge(mode) {
@@ -2179,11 +2205,11 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
       return '<span class="muted" style="font-size:11.5px;">Same</span>';
     }
     const map = {
-      'b2s-overlay': ['3-Screen B2S (35)', 'b-ok'],
-      'b2s-native': ['B2S Native (35)', 'b-ok'],
+      'b2s-overlay': ['3-Screen B2S', 'b-ok'],
+      'b2s-native': ['B2S Native', 'b-ok'],
       'b2s-needs-overlay': ['B2S Needs Overlay', 'b-warn'],
-      'nix': ['Static .nix (35)', 'b-split'],
-      'global-default': ['Global Default (30)', 'b-global'],
+      'nix': ['Static .nix', 'b-split'],
+      'global-default': ['Global Default', 'b-global'],
       'plain': ['Plain DMD', 'b-empty'],
     };
     const [lbl, cls] = map[t.pup_off_mode] || ['Plain DMD', 'b-empty'];
@@ -2506,12 +2532,12 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
       const canFbNix = Boolean(canNix);
       pupOffHtml = `
         <div class="insp-field" id="insp-fb-wrap">
-          <label for="insp-fb-sel"><span><strong>PuP OFF Fallback</strong> (<code>-c Plugin.PUP.Enable=0</code>)</span>${m109PupOffBadge(tbl)}</label>
+          <label for="insp-fb-sel"><span><strong>PuP OFF Fallback</strong> (<code>-c Plugin.PUP.Enable=0</code>) <button type="button" class="info-btn" data-info="pup_off_fallback" title="How PuP-Off fallback priorities work in VPX 10.9" aria-label="How PuP-Off fallback priorities work in VPX 10.9">i</button></span>${m109PupOffBadge(tbl)}</label>
           <select id="insp-fb-sel">
             <option value="auto" ${curFb === 'auto' ? 'selected' : ''}>Auto Cascade (B2S &rarr; Table .nix &rarr; Global Default)</option>
-            <option value="b2s" ${curFb === 'b2s' ? 'selected' : ''} ${canFbB2s ? '' : 'disabled'}>3-Screen B2S Overlay (Priority.B2S = 35)${canFbB2s ? '' : ' — no 3-screen B2S'}</option>
-            <option value="nix" ${curFb === 'nix' ? 'selected' : ''} ${canFbNix ? '' : 'disabled'}>Static PNG (.nix) — Table Media (Priority.Nixie = 35)${canFbNix ? '' : ' — no table media'}</option>
-            <option value="global-default" ${curFb === 'global-default' ? 'selected' : ''}>Global Default (LayoutFolder — Priority.Nixie = 30)</option>
+            <option value="b2s" ${curFb === 'b2s' ? 'selected' : ''} ${canFbB2s ? '' : 'disabled'}>3-Screen B2S Overlay${canFbB2s ? '' : ' — no 3-screen B2S'}</option>
+            <option value="nix" ${curFb === 'nix' ? 'selected' : ''} ${canFbNix ? '' : 'disabled'}>Static PNG (.nix) — Table Media${canFbNix ? '' : ' — no table media'}</option>
+            <option value="global-default" ${curFb === 'global-default' ? 'selected' : ''}>Global Default (LayoutFolder)</option>
             <option value="none" ${curFb === 'none' ? 'selected' : ''}>Off (Plain DMD)</option>
           </select>
         </div>
@@ -2669,7 +2695,7 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
       openM109Preview(`Remove 3-Screen B2S Overlay ("${tbl.stem}")`, 'Strips migrator-embedded <DMD> block and restores original bytes.', '/api/manage109/b2s-overlays', { action: 'remove', stems: [tbl.stem] }, true);
     });
     panel.querySelector('#insp-btn-b2s-add')?.addEventListener('click', () => {
-      openM109Preview(`Apply 3-Screen B2S Overlay ("${tbl.stem}")`, 'Embeds <DMD Target="ScoreView"> in 10.9 .directb2s and sets Priority.B2S = 40.', '/api/manage109/display', buildM109FixPayload([tbl]), false);
+      openM109Preview(`Apply 3-Screen B2S Overlay ("${tbl.stem}")`, 'Embeds <DMD Target="ScoreView"> in 10.9 .directb2s and activates 3-Screen B2S ScoreView.', '/api/manage109/display', buildM109FixPayload([tbl]), false);
     });
   }
 
@@ -2862,15 +2888,18 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
       const defDmd = (document.getElementById('m109-default_dmd_bg').value || '').trim();
       const defNo = (document.getElementById('m109-default_nodmd_bg').value || '').trim();
       const pupOff = Boolean((document.getElementById('m109-pup_off_fallback') || {}).checked);
+      const savedRect = parseDefaultDmdRectOption();
+      const payload = {
+        default_dmd_bg: defDmd,
+        default_nodmd_bg: defNo,
+        pup_off_fallback: pupOff,
+        update_vpx109_ini: true,
+        dry_run: false,
+      };
+      if (savedRect) payload.dmd_rect = savedRect;
       const res = await api('/api/manage109/global-defaults', {
         method: 'POST',
-        body: JSON.stringify({
-          default_dmd_bg: defDmd,
-          default_nodmd_bg: defNo,
-          pup_off_fallback: pupOff,
-          update_vpx109_ini: true,
-          dry_run: false,
-        }),
+        body: JSON.stringify(payload),
       });
       if (res.options && appState) appState.options = Object.assign(appState.options || {}, res.options);
       if (res.scan) {
@@ -2879,6 +2908,7 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
         m109LastData = Object.assign(m109LastData || {}, { nixie_defaults: res.nixie_defaults });
         renderM109DefaultsStatus(m109LastData);
       }
+      refreshDefaultDmdRectHints();
       const iniNote = res.ini_updated ? ` Updated [Plugin.Nixie] LayoutFolder in VPinballX.ini (backup: ${res.ini_backup}).` : '';
       const warnNote = (res.warnings && res.warnings.length) ? ` Note: ${res.warnings[0]}` : '';
       showBanner(`Saved Global Default ScoreView backgrounds in ${res.layout_folder}.${iniNote}${warnNote}`, (res.warnings && res.warnings.length) ? 'info' : 'ok');
@@ -2889,12 +2919,15 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
     }
   });
 
-  function openGlobalDefaultDmdModal() {
+  function openGlobalDefaultDmdModal(deferSave) {
     const nd = (m109LastData && m109LastData.nixie_defaults) || {};
     const defCut = (m109LastData && m109LastData.default_cutout) || [1920, 1080, 72, 588, 1776, 444];
     const cw = (nd.canvas_size && nd.canvas_size[0]) || defCut[0] || 1920;
     const ch = (nd.canvas_size && nd.canvas_size[1]) || defCut[1] || 1080;
-    const rect = (nd.dmd_rect && nd.dmd_rect.length === 4) ? nd.dmd_rect : [defCut[2], defCut[3], defCut[4], defCut[5]];
+    const optRect = parseDefaultDmdRectOption();
+    const stagedRect = (nd.dmd_rect && nd.dmd_rect.length === 4) ? nd.dmd_rect : null;
+    const rect = optRect || stagedRect || [defCut[2], defCut[3], defCut[4], defCut[5]];
+    const hasExplicitRect = Boolean(optRect || stagedRect);
     const pseudoTbl = {
       stem: 'Global Default (default-dmd.nix)',
       dmd_targets: {
@@ -2907,14 +2940,25 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
         },
       },
     };
-    m109DmdPosCtx = { tbl: pseudoTbl, target: 'nix', isGlobalDefault: true };
+    m109DmdPosCtx = {
+      tbl: pseudoTbl,
+      target: 'nix',
+      isGlobalDefault: true,
+      deferSave: Boolean(deferSave),
+      hasExplicitRect,
+    };
     document.getElementById('dmd-pos-title').textContent = 'Position Global Default DMD (default-dmd.nix)';
-    document.getElementById('dmd-pos-sub').textContent = 'Drag, resize, or Auto-Detect the DMD cutout for your centralized Default With-DMD background. Applies to all Global Default tables immediately.';
-    document.getElementById('btn-dmd-pos-apply').disabled = false;
+    document.getElementById('dmd-pos-sub').textContent = deferSave
+      ? 'Drag, resize, or Auto-Detect the DMD cutout for your Default With-DMD background. Saved into your migration options and written to default-dmd.nix when you migrate.'
+      : 'Drag, resize, or Auto-Detect the DMD cutout for your centralized Default With-DMD background. Applies to all Global Default tables immediately.';
+    const applyBtn = document.getElementById('btn-dmd-pos-apply');
+    applyBtn.textContent = deferSave ? 'Use This Position' : 'Apply Position';
+    applyBtn.disabled = false;
     document.getElementById('m109-dmd-pos-modal').classList.add('open');
     renderDmdPosTarget('nix');
   }
-  document.getElementById('btn-m109-pos-default-dmd')?.addEventListener('click', openGlobalDefaultDmdModal);
+  document.getElementById('btn-m109-pos-default-dmd')?.addEventListener('click', () => openGlobalDefaultDmdModal(false));
+  document.getElementById('btn-mig-pos-default-dmd')?.addEventListener('click', () => openGlobalDefaultDmdModal(true));
 
   // Bulk Actions dropdown menu & Bulk Switch modal
   const bulkMenu = document.getElementById('m109-bulk-menu');
@@ -2984,7 +3028,7 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
     if (!stems.length) return;
     openM109Preview(
       `Switch ${stems.length} Table(s) → ${m109ModeLabel(mode)}`,
-      `PuP-Off fallback: ${pupOff ? 'Enabled (40 → 35 → 30)' : 'Disabled'}. Existing DMD cutouts are preserved.`,
+      `PuP-Off fallback: ${pupOff ? 'Enabled (B2S → Static .nix → Global Default)' : 'Disabled'}. Existing DMD cutouts are preserved.`,
       '/api/manage109/display',
       { fulldmd_mode: mode, stems, pup_off_fallback: pupOff },
       false
@@ -3666,7 +3710,28 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
       });
     } else if (img) {
       img.onerror = () => { img.style.display = 'none'; if (adBtn) adBtn.disabled = true; };
-      img.onload = () => { img.style.display = 'block'; if (adBtn) adBtn.disabled = false; };
+      img.onload = () => {
+        img.style.display = 'block';
+        if (adBtn) adBtn.disabled = false;
+        if (isGlobalDef && m109DmdPosCtx && img.naturalWidth > 0 && img.naturalHeight > 0) {
+          const oldW = Math.max(1, Number(info.canvas[0]) || 1920);
+          const oldH = Math.max(1, Number(info.canvas[1]) || 1080);
+          if (oldW !== img.naturalWidth || oldH !== img.naturalHeight) {
+            info.canvas = [img.naturalWidth, img.naturalHeight];
+            if (!m109DmdPosCtx.hasExplicitRect) {
+              const sx = img.naturalWidth / oldW;
+              const sy = img.naturalHeight / oldH;
+              info.rect = [
+                Math.round(info.rect[0] * sx),
+                Math.round(info.rect[1] * sy),
+                Math.max(1, Math.round(info.rect[2] * sx)),
+                Math.max(1, Math.round(info.rect[3] * sy)),
+              ];
+            }
+            renderDmdPosTarget(targetKey, true);
+          }
+        }
+      };
       img.src = baseUrl;
     }
   }
@@ -3703,7 +3768,7 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
     metaEl.textContent = `Canvas: ${cw}×${ch} (${spaceLbl}) · DMD: X=${x}, Y=${y}, W=${w}, H=${h}${mediaTag}`;
   }
 
-  function renderDmdPosTarget(targetKey) {
+  function renderDmdPosTarget(targetKey, skipMediaLoad) {
     if (!m109DmdPosCtx) return;
     const tbl = m109DmdPosCtx.tbl;
     const targets = tbl.dmd_targets || {};
@@ -3770,11 +3835,17 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
       if (detSv.length) {
         groups.push({ title: 'Detected from Your Cabinet', items: detSv });
       }
+      const builtinSv = (p.builtin_scoreview && p.builtin_scoreview.length) ? p.builtin_scoreview : [
+        { label: 'Bottom 4:1 Default', norm: [72 / 1920, 588 / 1080, 1776 / 1920, 444 / 1080] },
+        { label: 'Centered 4:1', norm: [0.06, 0.30, 0.88, 0.40] },
+        { label: 'Upper 4:1', norm: [0.06, 0.08, 0.88, 0.40] },
+        { label: 'Full-Width Bottom 4:1', norm: [0.02, 0.56, 0.96, 0.42] },
+      ];
       groups.push({
         title: 'Common ScoreView Presets',
-        items: (p.builtin_scoreview || []).map((pr) => ({
+        items: builtinSv.map((pr) => ({
           label: pr.label,
-          rect: (p.canvas && p.canvas[0] === cw && p.canvas[1] === ch) ? pr.rect : scaleNorm(pr.norm),
+          rect: (pr.rect && p.canvas && p.canvas[0] === cw && p.canvas[1] === ch) ? pr.rect : scaleNorm(pr.norm),
         })),
       });
     }
@@ -3822,19 +3893,23 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
     });
 
     const noteEl = document.getElementById('dmd-pos-note');
-    if (targetKey === 'b2s' && info.is_pup_fallback) {
+    if (m109DmdPosCtx.isGlobalDefault) {
+      noteEl.innerHTML = m109DmdPosCtx.deferSave
+        ? '<strong>Global Default (<code>default-dmd.nix</code>):</strong> Saves this cutout into your migration options and writes <code>default-dmd.nix</code> into <code>[Plugin.Nixie] LayoutFolder</code> when you run Migration.'
+        : '<strong>Global Default (<code>default-dmd.nix</code>):</strong> Writes <code>default-dmd.nix</code> into <code>[Plugin.Nixie] LayoutFolder</code> so all Global Default DMD tables use this cutout automatically.';
+    } else if (targetKey === 'b2s' && info.is_pup_fallback) {
       noteEl.innerHTML = '<strong>PuP + B2S table:</strong> Updates <code>&lt;Displays&gt;&lt;DMD Target="ScoreView"&gt;</code> in this table&#39;s 10.9 <code>.directb2s</code> (plus a reversible <code>.b2s-overlay.json</code> sidecar) for B2S mode without changing PuP priority or <code>displays.pup</code>.';
     } else if (targetKey === 'b2s') {
       noteEl.innerHTML = 'Embeds <code>&lt;Displays&gt;&lt;DMD Target="ScoreView"&gt;</code> in <code>.directb2s</code> and updates <code>.b2s-overlay.json</code> so future <code>.directb2s</code> downloads can re-apply this exact position.';
     } else if (targetKey === 'nix' && info.is_pup_fallback) {
-      noteEl.innerHTML = '<strong>PuP + Nixie fallback:</strong> Updates <code>&lt;Table&gt;.nix</code> for non-PuP / 2-screen B2S fallback without changing <code>Priority.PUP = 40</code> or <code>displays.pup</code>.';
+      noteEl.innerHTML = '<strong>PuP + Nixie fallback:</strong> Updates <code>&lt;Table&gt;.nix</code> for non-PuP / 2-screen B2S fallback without changing your PuP-Pack settings.';
     } else if (targetKey === 'nix') {
-      noteEl.innerHTML = 'Updates <code>&lt;Table&gt;.nix</code> and sets <code>Priority.Nixie = 40</code> in <code>&lt;Table&gt;.ini</code>.';
+      noteEl.innerHTML = 'Updates <code>&lt;Table&gt;.nix</code> and enables Static PNG ScoreView in <code>&lt;Table&gt;.ini</code>.';
     } else {
       noteEl.innerHTML = 'Updates <code>displays.pup</code> inside this table&#39;s 10.9 <code>pupvideos/</code> folder.';
     }
     updateDmdPosPreview(false, false);
-    loadDmdPosMedia(tbl, targetKey, info);
+    if (!skipMediaLoad) loadDmdPosMedia(tbl, targetKey, info);
   }
 
   function openDmdPosModal(tbl, preferredTarget) {
@@ -3847,7 +3922,9 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
       keys.length > 1
         ? 'Drag or resize the DMD box over the preview media, or pick a preset below. Each renderer saves independently.'
         : `Drag or resize the DMD box over the preview media, or pick a preset for ${dmdPosTargetLabel(initialKey)}.`;
-    document.getElementById('btn-dmd-pos-apply').disabled = false;
+    const applyBtn = document.getElementById('btn-dmd-pos-apply');
+    applyBtn.textContent = 'Apply Position';
+    applyBtn.disabled = false;
     document.getElementById('m109-dmd-pos-modal').classList.add('open');
     renderDmdPosTarget(initialKey);
   }
@@ -4105,6 +4182,16 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
       const ry = parseInt(document.getElementById('dmd-pos-y').value, 10) || 0;
       const rw = parseInt(document.getElementById('dmd-pos-w').value, 10) || 0;
       const rh = parseInt(document.getElementById('dmd-pos-h').value, 10) || 0;
+      if (m109DmdPosCtx.isGlobalDefault && m109DmdPosCtx.deferSave) {
+        if (!appState) appState = { options: {} };
+        if (!appState.options) appState.options = {};
+        appState.options.default_dmd_rect = `${rx},${ry},${rw},${rh}`;
+        clearDmdPosMedia();
+        document.getElementById('m109-dmd-pos-modal').classList.remove('open');
+        refreshDefaultDmdRectHints();
+        showBanner(`Default With-DMD cutout set to X=${rx}, Y=${ry}, ${rw}×${rh}. Will be written to default-dmd.nix when you migrate (or click Save Global Defaults in Manage 10.9).`, 'ok');
+        return;
+      }
       if (m109DmdPosCtx.isGlobalDefault) {
         const defDmd = ((document.getElementById('m109-default_dmd_bg') || {}).value || (document.getElementById('opt-default_dmd_bg') || {}).value || '').trim();
         const defNo = ((document.getElementById('m109-default_nodmd_bg') || {}).value || (document.getElementById('opt-default_nodmd_bg') || {}).value || '').trim();
@@ -4128,6 +4215,7 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
           m109LastData = Object.assign(m109LastData || {}, { nixie_defaults: res.nixie_defaults });
           renderM109DefaultsStatus(m109LastData);
         }
+        refreshDefaultDmdRectHints();
         showBanner(`Updated Global Default DMD cutout in default-dmd.nix (${rx},${ry} ${rw}×${rh}).`, 'ok');
         return;
       }

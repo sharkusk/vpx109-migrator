@@ -1,6 +1,6 @@
 # VPX 10.9 Developer Guide & Technical Discoveries
 
-*Last updated for `v1.2.0-dev` · **Tested against:** Visual Pinball X 10.9.0 Release Candidate 2 (RC2, Windows x64 BGFX, commit `24fe1d6c7`).*
+*Last updated for `v1.2.0-rc1` · **Tested against:** Visual Pinball X 10.9.0 Release Candidate 2 (RC2, Windows x64 BGFX, commit `24fe1d6c7`).*
 
 This guide documents empirical behaviors, file formats, coordinate systems, and workarounds discovered while migrating and managing full multi-screen PinUP Popper cabinets on **Visual Pinball X 10.9.0 RC2**. It focuses strictly on **how VPX 10.9 and its plugins work** and the **methods used to solve real-world display, B2S, PuP-Pack, Nixie, ROM, and DOF problems** so other tools can adopt or integrate these techniques directly.
 

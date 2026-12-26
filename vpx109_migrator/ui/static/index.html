@@ -149,13 +149,13 @@
           </div>
         </label>
         <div class="cascade-strip" id="mig-pup-off-cascade">
-          <span class="cascade-step is-primary">40 PuP Primary</span>
+          <span class="cascade-step is-primary">1. PuP Primary</span>
           <span class="cascade-arrow">&rarr;</span>
-          <span class="cascade-step">35 3-Screen B2S Overlay (if present)</span>
+          <span class="cascade-step">2. 3-Screen B2S Overlay (if present)</span>
           <span class="cascade-arrow">&rarr;</span>
-          <span class="cascade-step">35 Static .nix (Table Media)</span>
+          <span class="cascade-step">3. Static .nix (Table Media)</span>
           <span class="cascade-arrow">&rarr;</span>
-          <span class="cascade-step">30 Global Default (LayoutFolder)</span>
+          <span class="cascade-step">4. Global Default</span>
         </div>
       </div>
 
@@ -168,13 +168,17 @@
           <div class="default-bg-card">
             <div class="default-bg-thumb" id="prev-mig-dmd"><span class="muted">No image</span></div>
             <div style="flex:1; min-width:0;">
-              <div class="opt-title" style="font-size:12.5px;">Default With-DMD <span class="badge b-split" style="margin-left:4px;">default-dmd.nix</span></div>
+              <div class="row" style="justify-content:space-between; gap:6px; margin-bottom:2px;">
+                <div class="opt-title" style="font-size:12.5px;">Default With-DMD <span class="badge b-split" style="margin-left:4px;">default-dmd.nix</span></div>
+                <button id="btn-mig-pos-default-dmd" type="button" class="btn-sm" disabled title="Visually position, resize, or Auto-Detect the DMD cutout for default-dmd.nix">Position Default DMD&hellip;</button>
+              </div>
               <div class="opt-desc" style="margin-bottom:6px;">Bezel + live DMD cutout for DMD tables without B2S, PuP, or table-specific media.</div>
               <div class="input-row">
                 <input id="opt-default_dmd_bg" type="text" placeholder="Optional PNG / JPG / WebP (or .mp4 frame)">
                 <button type="button" class="btn-sm browse-btn" data-browse-input="opt-default_dmd_bg" data-kind="file">Browse&hellip;</button>
                 <button type="button" class="btn-sm" data-clear-input="opt-default_dmd_bg" title="Clear default With-DMD background">&times;</button>
               </div>
+              <div id="mig-default-dmd-rect-hint" class="muted" style="font-size:11px; margin-top:4px;"></div>
             </div>
           </div>
           <div class="default-bg-card">
@@ -513,6 +517,7 @@
                 <button type="button" class="btn-sm browse-btn" data-browse-input="m109-default_dmd_bg" data-kind="file">Browse&hellip;</button>
                 <button type="button" class="btn-sm" data-clear-input="m109-default_dmd_bg" title="Clear default With-DMD">&times;</button>
               </div>
+              <div id="m109-default-dmd-rect-hint" class="muted" style="font-size:11px; margin-top:4px;"></div>
             </div>
           </div>
           <div class="default-bg-card">
@@ -626,7 +631,7 @@
       <input id="m109-bulk-pup-off" type="checkbox" checked>
       <div>
         <div class="opt-title">Configure PuP-Off Fallback (<code>-c Plugin.PUP.Enable=0</code>)</div>
-        <div class="opt-desc">Sets <code>Priority.B2S = 35</code> (3-screen B2S) or <code>Priority.Nixie = 35</code> (Static PNG <code>.nix</code>) on PuP-Pack and Animated FullDMD tables.</div>
+        <div class="opt-desc">Configures a 3-Screen B2S or Static PNG (<code>.nix</code>) fallback on PuP-Pack and Animated FullDMD tables when PuP is disabled.</div>
       </div>
     </label>
     <div id="m109-bulk-switch-hint" class="muted" style="font-size:12px;"></div>

@@ -1,6 +1,6 @@
 # `vpx109-migrator` Tool Architecture & Maintainer Guide
 
-*Last updated for `v1.2.0-dev` (keep this document, `docs/vpx109-platform-guide.md`, `README.md`, `scripts/README.md`, and the Web UI `i` info modals in sync on every release).*
+*Last updated for `v1.2.0-rc1` (keep this document, `docs/vpx109-platform-guide.md`, `README.md`, `scripts/README.md`, and the Web UI `i` info modals in sync on every release).*
 
 This document describes the internal codebase architecture, module boundaries, safety invariants, testing workflow, and release process of **`vpx109-migrator`**.
 
