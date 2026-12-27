@@ -754,28 +754,67 @@ def _find_containing_monitor(
     return None
 
 
-def directb2s_dmd_info(path: Path) -> tuple[bool, bool]:
-    """Inspect a ``.directb2s`` file for 3rd-screen DMD art and self-contained B2S scores/overlays.
+@dataclass(frozen=True)
+class B2sInspectResult:
+    """Single-pass structural summary of a ``.directb2s`` file for 3-screen ScoreView decisions."""
 
-    Returns ``(has_dmd, self_contained)``:
-    - ``has_dmd``: True when ``<DMDImage Value="...">`` is non-empty or ``Parent="DMD"`` bulbs exist
-      (matching VPX 10.9 ``B2SRenderer::RenderScoreView()``).
-    - ``self_contained``: True when ``<Score ... Parent="DMD">`` digits (Type A: Taxi/FunHouse/BK2K)
-      or a VPX 10.9 ``<DMD ... Target="ScoreView">`` overlay are embedded in the ``.directb2s``.
-      Type B ``.directb2s`` files (speaker-panel frames with ``has_dmd=True`` and ``self_contained=False``,
-      like Fish Tales or Big Bang Bar) expect PinMAME's DMD on top and should stay on ``Nixie``.
-    """
+    has_dmd_image: bool = False
+    has_dmd_elements: bool = False
+    has_dmd_scores: bool = False
+    has_sv_overlay: bool = False
+    has_bg_scores: bool = False
+    duplicate_bg_dmd_image: bool = False
+    dmd_type: int | None = None  # <DMDType Value="0..4" /> (0=NotDefined, 1=NoB2SDMD, 2=2ndMon, 3=3rdMon, 4=DiffMon)
+
+    @property
+    def is_duplicate_bg_dmd(self) -> bool:
+        """True when ``<DMDImage>`` is non-empty but NOT an active 3rd-screen B2S DMD.
+
+        Matches either:
+        - ``<DMDType Value="0" />`` (NotDefined) or ``<DMDType Value="1" />`` (NoB2SDMD) with zero
+          ``Parent="DMD"`` elements (e.g., *Aerosmith (Original 2019)*, where an earlier draft of
+          the Backglass was left in ``<DMDImage>`` while B2S DMD is disabled), OR
+        - ``<DMDImage>`` byte-for-byte identical to ``<BackglassImage>`` with zero ``Parent="DMD"`` elements.
+        """
+        if not self.has_dmd_image or self.has_dmd_elements:
+            return False
+        if self.dmd_type in {0, 1}:
+            return True
+        return bool(self.duplicate_bg_dmd_image)
+
+    @property
+    def has_backglass_only_scores(self) -> bool:
+        """True when B2S renders ``<Score Parent="Backglass">`` digits and has no ``Parent="DMD"`` scores."""
+        return bool(self.has_bg_scores and not self.has_dmd_scores)
+
+
+def directb2s_inspect(path: Path) -> B2sInspectResult:
+    """Stream-inspect a ``.directb2s`` for DMD art, B2S scores, DMDType, overlays, and unused/duplicate ``<DMDImage>``."""
 
     if not path.is_file():
-        return False, False
-    dmd_img_re = re.compile(rb'<DMDImage\b[^>]*\bValue\s*=\s*"[^"\s]')
+        return B2sInspectResult()
+    dmd_type_re = re.compile(rb'<DMDType\b[^>]*\bValue\s*=\s*["\'](\d+)["\']')
+    bg_img_re = re.compile(rb'<BackglassImage\b[^>]*\bValue\s*=\s*"')
+    dmd_img_re = re.compile(rb'<DMDImage\b[^>]*\bValue\s*=\s*"')
     dmd_score_re = re.compile(rb'<Score\b[^>]*\bParent\s*=\s*["\']DMD["\']')
+    bg_score_re = re.compile(rb'<Score\b[^>]*\bParent\s*=\s*["\']Backglass["\']')
     sv_overlay_re = re.compile(rb'<DMD\b[^>]*\bTarget\s*=\s*["\']ScoreView["\']')
+    b64_ws_re = re.compile(rb"&#x[0-9A-Fa-f]+;|\s+")
     chunk_size = 262144
     overlap = 512
+    sample_raw_len = 2048
+    prefix_cmp_len = 1024
     tail = b""
-    has_dmd = False
-    self_contained = False
+
+    dmd_type: int | None = None
+    bg_prefix: bytes | None = None
+    dmd_prefix: bytes | None = None
+    has_dmd_image = False
+    has_dmd_elements = False
+    has_dmd_scores = False
+    has_sv_overlay = False
+    has_bg_scores = False
+
     try:
         with path.open("rb") as fh:
             while True:
@@ -783,23 +822,87 @@ def directb2s_dmd_info(path: Path) -> tuple[bool, bool]:
                 if not chunk:
                     break
                 buf = tail + chunk
-                if not has_dmd:
-                    if b'Parent="DMD"' in buf or b"Parent='DMD'" in buf:
-                        has_dmd = True
-                    elif b"<DMDImage" in buf and dmd_img_re.search(buf):
-                        has_dmd = True
-                if not self_contained:
-                    if b"<Score" in buf and dmd_score_re.search(buf):
-                        self_contained = True
-                        has_dmd = True
-                    elif b"ScoreView" in buf and sv_overlay_re.search(buf):
-                        self_contained = True
-                        has_dmd = True
-                if has_dmd and self_contained:
-                    return True, True
+                if dmd_type is None and b"<DMDType" in buf:
+                    m_dt = dmd_type_re.search(buf)
+                    if m_dt is not None:
+                        try:
+                            dmd_type = int(m_dt.group(1))
+                        except ValueError:
+                            dmd_type = None
+                if not has_dmd_elements and (b'Parent="DMD"' in buf or b"Parent='DMD'" in buf):
+                    has_dmd_elements = True
+                if not has_dmd_scores and b"<Score" in buf and dmd_score_re.search(buf):
+                    has_dmd_scores = True
+                    has_dmd_elements = True
+                if not has_bg_scores and b"<Score" in buf and bg_score_re.search(buf):
+                    has_bg_scores = True
+                if not has_sv_overlay and b"ScoreView" in buf and sv_overlay_re.search(buf):
+                    has_sv_overlay = True
+                if bg_prefix is None and b"<BackglassImage" in buf:
+                    m_bg = bg_img_re.search(buf)
+                    if m_bg is not None:
+                        if m_bg.end() + sample_raw_len > len(buf):
+                            extra = fh.read(sample_raw_len)
+                            if extra:
+                                buf += extra
+                        sample = buf[m_bg.end() : m_bg.end() + sample_raw_len]
+                        end_q = sample.find(b'"')
+                        if end_q != -1:
+                            sample = sample[:end_q]
+                        bg_prefix = b64_ws_re.sub(b"", sample)[:prefix_cmp_len]
+                if dmd_prefix is None and b"<DMDImage" in buf:
+                    m_dmd = dmd_img_re.search(buf)
+                    if m_dmd is not None:
+                        if m_dmd.end() + sample_raw_len > len(buf):
+                            extra = fh.read(sample_raw_len)
+                            if extra:
+                                buf += extra
+                        sample = buf[m_dmd.end() : m_dmd.end() + sample_raw_len]
+                        end_q = sample.find(b'"')
+                        if end_q != -1:
+                            sample = sample[:end_q]
+                        dmd_prefix = b64_ws_re.sub(b"", sample)[:prefix_cmp_len]
+                        if dmd_prefix:
+                            has_dmd_image = True
                 tail = buf[-overlap:] if len(buf) > overlap else buf
     except OSError:
+        return B2sInspectResult()
+
+    dup_bg_dmd = bool(
+        bg_prefix
+        and dmd_prefix
+        and len(dmd_prefix) >= 16
+        and bg_prefix == dmd_prefix
+    )
+    return B2sInspectResult(
+        has_dmd_image=has_dmd_image,
+        has_dmd_elements=has_dmd_elements,
+        has_dmd_scores=has_dmd_scores,
+        has_sv_overlay=has_sv_overlay,
+        has_bg_scores=has_bg_scores,
+        duplicate_bg_dmd_image=dup_bg_dmd,
+        dmd_type=dmd_type,
+    )
+
+
+def directb2s_dmd_info(path: Path) -> tuple[bool, bool]:
+    """Inspect a ``.directb2s`` file for 3rd-screen DMD art and self-contained B2S scores/overlays.
+
+    Returns ``(has_dmd, self_contained)``:
+    - ``has_dmd``: True when ``<DMDImage Value="...">`` is non-empty (and is not a bogus duplicate of
+      ``<BackglassImage>`` with zero ``Parent="DMD"`` elements) or ``Parent="DMD"`` bulbs exist.
+    - ``self_contained``: True when ``<Score ... Parent="DMD">`` digits (Type A: Taxi/FunHouse/BK2K)
+      or a VPX 10.9 ``<DMD ... Target="ScoreView">`` overlay are embedded in the ``.directb2s``.
+      Type B ``.directb2s`` files (speaker-panel frames with ``has_dmd=True`` and ``self_contained=False``,
+      like Fish Tales or Big Bang Bar) expect PinMAME's DMD on top and receive a ``<DMD Target="ScoreView">``
+      overlay when full-frame.
+    """
+
+    insp = directb2s_inspect(path)
+    if insp.is_duplicate_bg_dmd:
         return False, False
+    has_dmd = bool(insp.has_dmd_image or insp.has_dmd_elements or insp.has_dmd_scores or insp.has_sv_overlay)
+    self_contained = bool(insp.has_dmd_scores or insp.has_sv_overlay)
     return has_dmd, self_contained
 
 

@@ -538,6 +538,9 @@ def make_handler(state: MigratorAppState, shutdown_fn: Any) -> type[BaseHTTPRequ
                     fb_overrides = body.get("fallback_overrides")
                     if fb_overrides is not None and not isinstance(fb_overrides, dict):
                         raise ValueError("fallback_overrides must be an object mapping table stem to fallback mode.")
+                    dmd_overrides = body.get("dmd_overrides")
+                    if dmd_overrides is not None and not isinstance(dmd_overrides, dict):
+                        raise ValueError("dmd_overrides must be an object mapping table stem to 'show' or 'hide'.")
                     pup_off_arg = body.get("pup_off_fallback")
                     res = state.manage109_display(
                         fulldmd_mode=str(body.get("fulldmd_mode") or "pup-video"),
@@ -545,6 +548,7 @@ def make_handler(state: MigratorAppState, shutdown_fn: Any) -> type[BaseHTTPRequ
                         overrides={str(k): str(v) for k, v in overrides.items()} if overrides else None,
                         pup_off_fallback=bool(pup_off_arg) if pup_off_arg is not None else None,
                         fallback_overrides={str(k): str(v) for k, v in fb_overrides.items()} if fb_overrides else None,
+                        dmd_overrides={str(k): str(v) for k, v in dmd_overrides.items()} if dmd_overrides else None,
                         dry_run=bool(body.get("dry_run", True)),
                     )
                     self._send_json(res)

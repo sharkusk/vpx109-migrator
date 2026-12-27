@@ -40,6 +40,7 @@ from .displays import (
     detect_windows_monitors,
     directb2s_dmd_image_size,
     directb2s_dmd_info,
+    directb2s_inspect,
     find_ffmpeg,
     find_vpx109_builtin_nixie_layouts,
     ini_section_matches,
@@ -144,6 +145,27 @@ def _read_nix_meta(nix_path: Path) -> tuple[bool, bool, str]:
     return has_dmd, has_pic, bg_src
 
 
+def _read_nix_picture_info(nix_path: Path) -> tuple[int, int, str] | None:
+    """Parse ``(canvas_w, canvas_h, bg_rel)`` from any ``.nix`` layout (including Picture-only layouts)."""
+    if not nix_path.is_file():
+        return None
+    try:
+        text = read_text(nix_path)
+    except OSError:
+        return None
+    mw = _NIX_WIDTH_RE.search(text)
+    mh = _NIX_HEIGHT_RE.search(text)
+    mi = _NIX_IMAGE_RE.search(text)
+    if not mi:
+        return None
+    cw = int(mw.group(1)) if mw else 1920
+    ch = int(mh.group(1)) if mh else 1080
+    bg_rel = mi.group(1).strip()
+    if cw > 0 and ch > 0 and bg_rel:
+        return (cw, ch, bg_rel)
+    return None
+
+
 def _read_nix_dmd_info(nix_path: Path) -> tuple[int, int, int, int, int, int, str] | None:
     """Parse ``(canvas_w, canvas_h, x, y, w, h, bg_rel)`` from a Nixie ``.nix`` layout."""
     if not nix_path.is_file():
@@ -237,6 +259,10 @@ class Table109Status:
     uses_vpinmame: bool = False
     is_native_pupdmd: bool = False
     has_dmd: bool = True
+    dmd_visible: bool = True
+    b2s_self_contained: bool = False
+    b2s_duplicate_bg_dmd: bool = False
+    b2s_has_backglass_scores: bool = False
     scoreview_mode: str = "plain"  # b2s-overlay | b2s-native | b2s-needs-overlay | pup-video | pup-real | nix | nix-nodmd | plain-dmd | global-default-dmd | global-default-nodmd | plain
     nix_has_dmd: bool | None = None
     nix_bg_source: str = ""  # table | plain-dmd | global-default-dmd | global-default-nodmd | ""
@@ -265,6 +291,7 @@ class Table109Status:
     fix_details: list[str] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
     dmd_targets: dict[str, dict[str, Any]] = field(default_factory=dict)
+    scoreview_preview: dict[str, Any] | None = None
 
 
 @dataclass
@@ -655,8 +682,55 @@ def scan_109_tables(
         bg_ini = ini_all.get("backglass", {})
         sv_disabled = sv_ini.get("scoreviewoutput") == "0"
         sv_has_b2s_prio = sv_ini.get("priority.b2s") == "40"
+
+        ps_real: PupScreensInfo | None = (
+            inspect_pup_screens(pup_dir) if (pup_dir is not None and not pup_is_generated) else None
+        )
+        b2s_overlay_state = "none"
+        b2s_dmd_img_size: tuple[int, int] | None = None
+        b2s_dmd_rect: tuple[int, int, int, int] | None = None
+        b2s_has_3rd_dmd = False
+        is_b2s_self_contained = False
+        b2s_scoreview_claimed = False
+        b2s_duplicate_bg_dmd = False
+        b2s_has_backglass_scores = False
+        has_tail_ov = False
+        sidecar_exists = False
+        if b2s_path is not None:
+            b2s_insp = directb2s_inspect(b2s_path)
+            b2s_duplicate_bg_dmd = b2s_insp.is_duplicate_bg_dmd
+            b2s_has_backglass_scores = bool(
+                b2s_insp.has_backglass_only_scores and not info.uses_flex_or_ultradmd and not is_native_pupdmd
+            )
+            has_tail_ov = _directb2s_tail_has_overlay(b2s_path)
+            sidecar_exists = (table_dir / f"{stem}{B2S_OVERLAY_SIDECAR_SUFFIX}").is_file()
+            if not b2s_duplicate_bg_dmd:
+                has_dmd_img = bool(
+                    b2s_insp.has_dmd_image
+                    or b2s_insp.has_dmd_elements
+                    or b2s_insp.has_dmd_scores
+                    or b2s_insp.has_sv_overlay
+                )
+                has_dmd_scores = bool(b2s_insp.has_dmd_scores or b2s_insp.has_sv_overlay)
+                b2s_has_3rd_dmd = bool(has_dmd_img)
+                is_b2s_self_contained = bool(has_dmd_scores and not has_tail_ov)
+                if has_dmd_img:
+                    b2s_dmd_img_size = directb2s_dmd_image_size(b2s_path)
+                if has_tail_ov:
+                    b2s_dmd_rect = _read_b2s_dmd_rect(b2s_path)
+                b2s_scoreview_claimed = bool(
+                    has_tail_ov
+                    or has_dmd_scores
+                    or sidecar_exists
+                    or (has_dmd_img and sv_has_b2s_prio)
+                )
+
         has_dmd = table_has_dmd(
-            info, combined_script, rom=rom, dmd_disabled=sv_disabled, is_native_pupdmd=is_native_pupdmd
+            info,
+            combined_script,
+            rom=rom,
+            dmd_disabled=(sv_disabled or b2s_has_backglass_scores),
+            is_native_pupdmd=is_native_pupdmd,
         )
         ini_priorities: dict[str, dict[str, str]] = {}
         sv_prio_out = {
@@ -673,34 +747,6 @@ def scan_109_tables(
         }
         if bg_prio_out:
             ini_priorities["Backglass"] = bg_prio_out
-
-        ps_real: PupScreensInfo | None = (
-            inspect_pup_screens(pup_dir) if (pup_dir is not None and not pup_is_generated) else None
-        )
-        b2s_overlay_state = "none"
-        b2s_dmd_img_size: tuple[int, int] | None = None
-        b2s_dmd_rect: tuple[int, int, int, int] | None = None
-        b2s_has_3rd_dmd = False
-        is_b2s_self_contained = False
-        b2s_scoreview_claimed = False
-        has_tail_ov = False
-        sidecar_exists = False
-        if b2s_path is not None:
-            has_dmd_img, has_dmd_scores = directb2s_dmd_info(b2s_path)
-            b2s_has_3rd_dmd = bool(has_dmd_img)
-            has_tail_ov = _directb2s_tail_has_overlay(b2s_path)
-            sidecar_exists = (table_dir / f"{stem}{B2S_OVERLAY_SIDECAR_SUFFIX}").is_file()
-            is_b2s_self_contained = bool(has_dmd_scores and not has_tail_ov)
-            if has_dmd_img and (has_tail_ov or not has_dmd_scores):
-                b2s_dmd_img_size = directb2s_dmd_image_size(b2s_path)
-            if has_tail_ov:
-                b2s_dmd_rect = _read_b2s_dmd_rect(b2s_path)
-            b2s_scoreview_claimed = bool(
-                has_tail_ov
-                or has_dmd_scores
-                or sidecar_exists
-                or (has_dmd_img and sv_has_b2s_prio)
-            )
 
         bg_media, bg_kind, bg_source = _find_table_bg_media(
             table_dir, stem, pup_dir, pup_is_generated, ctx.media_index
@@ -720,6 +766,7 @@ def scan_109_tables(
             b2s_self_contained_dmd=is_b2s_self_contained,
             b2s_dmd_img_size=b2s_dmd_img_size,
             b2s_scoreview_claimed=b2s_scoreview_claimed,
+            dmd_disabled=(sv_disabled or b2s_has_backglass_scores),
             scoreview_disabled=sv_disabled,
             topper_on_scoreview=bool(ctx.topper_on_sv),
             ini_path=ini_path,
@@ -728,7 +775,7 @@ def scan_109_tables(
             has_table_media=bg_media is not None,
             has_global_dmd_default=global_dmd_active,
         )
-        if b2s_path is not None:
+        if b2s_path is not None and not b2s_duplicate_bg_dmd:
             if has_tail_ov:
                 b2s_overlay_state = "active" if sidecar_exists else "native"
             elif is_b2s_self_contained:
@@ -944,6 +991,35 @@ def scan_109_tables(
                     f"Remove stale [Backglass] Priority.B2S = 40 from {stem}.ini so the active Backglass PuP-Pack renders instead of the static .directb2s.",
                 )
 
+        if b2s_duplicate_bg_dmd:
+            notes.append(
+                'Ignoring .directb2s <DMDImage> (duplicates <BackglassImage> with no Parent="DMD" elements)'
+            )
+            if has_tail_ov or sidecar_exists or sv_has_b2s_prio:
+                _flag_fix(
+                    "Duplicate Backglass in .directb2s <DMDImage> — remove B2S overlay",
+                    f'Strip migrator <DMD Target="ScoreView"> overlay and sidecar from {stem}.directb2s (its <DMDImage> duplicates <BackglassImage>).',
+                    f"Clear [ScoreView] Priority.B2S = 40 in {stem}.ini and use a Picture-only .nix (or Default Without-DMD) so the Backglass is not duplicated on ScoreView.",
+                )
+            elif scoreview_mode == "plain":
+                _flag_fix(
+                    "Duplicate Backglass in .directb2s <DMDImage> needs Picture-only .nix (or ScoreView disable)",
+                    f"Write a Picture-only {stem}.nix (Priority.Nixie = 40) or disable ScoreView so VPX 10.9 does not duplicate the Backglass onto ScoreView.",
+                )
+
+        if scoreview_mode in {"nix-nodmd", "global-default-nodmd", "blank-nodmd"}:
+            dmd_visible = False
+        elif scoreview_mode in {"nix", "plain-dmd", "global-default-dmd", "b2s-overlay", "pup-video"}:
+            dmd_visible = True
+        elif scoreview_mode == "b2s-native":
+            dmd_visible = bool(is_b2s_self_contained or has_tail_ov)
+        elif scoreview_mode == "pup-real":
+            dmd_visible = bool(is_native_pupdmd or (pup_dir is not None and (pup_dir / "displays.pup").is_file()))
+        elif scoreview_mode == "b2s-needs-overlay":
+            dmd_visible = bool(has_dmd)
+        else:
+            dmd_visible = bool(has_dmd and not sv_disabled)
+
         if is_desktop:
             # In 1-screen Desktop profile, suppress 3-screen-only ScoreView/Backglass/B2S/PuP attention flags
             needs_attention = False
@@ -1004,7 +1080,14 @@ def scan_109_tables(
                     "bg_rel": nix_info[6],
                     "is_pup_fallback": bool(scoreview_mode in {"pup-real", "pup-video"}),
                 }
-        if b2s_path is not None and not is_b2s_self_contained and is_fullframe_b2s_dmd_image(b2s_dmd_img_size) and b2s_dmd_img_size is not None:
+        if (
+            b2s_path is not None
+            and not b2s_duplicate_bg_dmd
+            and not is_b2s_self_contained
+            and not (scoreview_mode == "b2s-native" and not dmd_visible)
+            and is_fullframe_b2s_dmd_image(b2s_dmd_img_size)
+            and b2s_dmd_img_size is not None
+        ):
             iw, ih = b2s_dmd_img_size
             cur_b2s_rect = b2s_dmd_rect
             if cur_b2s_rect is None:
@@ -1032,6 +1115,10 @@ def scan_109_tables(
             uses_vpinmame=uses_vpinmame,
             is_native_pupdmd=is_native_pupdmd,
             has_dmd=has_dmd,
+            dmd_visible=dmd_visible,
+            b2s_self_contained=is_b2s_self_contained,
+            b2s_duplicate_bg_dmd=b2s_duplicate_bg_dmd,
+            b2s_has_backglass_scores=b2s_has_backglass_scores,
             scoreview_mode=scoreview_mode,
             nix_has_dmd=nix_has_dmd,
             nix_bg_source=nix_bg_source,
@@ -1069,6 +1156,112 @@ def scan_109_tables(
             else:
                 tgt_info["preview_kind"] = ""
                 tgt_info["preview_label"] = ""
+
+        # Populate a ScoreView preview descriptor for modes without an editable DMD target
+        # (3-Screen B2S Native, Global Defaults, Picture-only .nix, Native PuPDMD, Plain/Blank)
+        sv_prev: dict[str, Any] | None = None
+        if scoreview_mode == "b2s-native" and b2s_path is not None:
+            iw, ih = b2s_dmd_img_size if b2s_dmd_img_size is not None else (cw_def, ch_def)
+            sv_prev = {
+                "kind": "b2s",
+                "canvas": [iw, ih],
+                "rect": None,
+                "editable": False,
+                "edit_global": False,
+                "label": "3-Screen B2S Native" if is_b2s_self_contained else "3-Screen B2S Panel (DMD Hidden)",
+                "note": (
+                    "Scores are built into this .directb2s (read-only preview)."
+                    if is_b2s_self_contained
+                    else "3-screen B2S speaker panel without a DMD overlay. Check 'Show DMD on ScoreView' to add one."
+                ),
+                "has_media": True,
+            }
+        elif scoreview_mode == "global-default-dmd":
+            gd_rect = (
+                list(ctx.nixie_defaults.dmd_rect)
+                if (ctx.nixie_defaults is not None and ctx.nixie_defaults.dmd_rect is not None)
+                else [dx_def, dy_def, dw_def, dh_def]
+            )
+            sv_prev = {
+                "kind": "global-dmd",
+                "canvas": [cw_def, ch_def],
+                "rect": gd_rect,
+                "editable": False,
+                "edit_global": True,
+                "label": "Global Default (With-DMD)",
+                "note": "Shared across all Global Default DMD tables via Nixie LayoutFolder.",
+                "has_media": bool(ctx.nixie_defaults is not None and ctx.nixie_defaults.has_dmd_default),
+            }
+        elif scoreview_mode == "global-default-nodmd":
+            sv_prev = {
+                "kind": "global-nodmd",
+                "canvas": [cw_def, ch_def],
+                "rect": None,
+                "editable": False,
+                "edit_global": True,
+                "label": "Global Default (Without-DMD)",
+                "note": "Shared No-DMD artwork via per-table .nix (DMD hidden).",
+                "has_media": bool(ctx.nixie_defaults is not None and ctx.nixie_defaults.has_nodmd_default),
+            }
+        elif scoreview_mode == "nix-nodmd" and has_nix:
+            pic_info = _read_nix_picture_info(nix_path)
+            p_cw, p_ch, p_rel = pic_info if pic_info is not None else (cw_def, ch_def, "")
+            tbl_obj.scoreview_preview = {"bg_rel": p_rel}
+            nix_prev = resolve_109_dmd_preview_media(tbl_obj, "nix")
+            sv_prev = {
+                "kind": "nix",
+                "canvas": [p_cw, p_ch],
+                "rect": None,
+                "bg_rel": p_rel,
+                "editable": False,
+                "edit_global": False,
+                "label": "Static PNG (.nix — No DMD)",
+                "note": "Picture-only .nix (DMD hidden). Check 'Show DMD on ScoreView' to add and position a DMD.",
+                "has_media": nix_prev is not None,
+            }
+        elif scoreview_mode == "pup-real" and "pup" not in tbl_obj.dmd_targets:
+            pup_prev = resolve_109_dmd_preview_media(tbl_obj, "pup")
+            sv_prev = {
+                "kind": "pup",
+                "canvas": [cw_def, ch_def],
+                "rect": None,
+                "editable": False,
+                "edit_global": False,
+                "label": "Native PuPDMD" if is_native_pupdmd else "Real PuP-Pack (DMD Hidden)",
+                "note": (
+                    "Native PuPDMD scores are drawn by the table script (read-only preview)."
+                    if is_native_pupdmd
+                    else "PuP-Pack ScoreView without a displays.pup DMD overlay."
+                ),
+                "has_media": pup_prev is not None,
+            }
+        elif scoreview_mode in {"plain", "plain-dmd"}:
+            sv_prev = {
+                "kind": "plain",
+                "canvas": [cw_def, ch_def],
+                "rect": [dx_def, dy_def, dw_def, dh_def] if dmd_visible else None,
+                "editable": False,
+                "edit_global": False,
+                "label": "Plain DMD (No Background)" if dmd_visible else "Plain ScoreView (No Background)",
+                "note": (
+                    "No ScoreView background image — VPX renders a plain DMD over black."
+                    if dmd_visible
+                    else "No background image and no DMD configured on ScoreView."
+                ),
+                "has_media": False,
+            }
+        elif scoreview_mode == "blank-nodmd":
+            sv_prev = {
+                "kind": "blank",
+                "canvas": [cw_def, ch_def],
+                "rect": None,
+                "editable": False,
+                "edit_global": False,
+                "label": "Blank ScoreView (Off)",
+                "note": "ScoreViewOutput = 0 disables the ScoreView window for this table.",
+                "has_media": False,
+            }
+        tbl_obj.scoreview_preview = sv_prev
         results.append(tbl_obj)
 
     return results
@@ -1239,6 +1432,7 @@ def plan_109_display_actions(
     mode_overrides: dict[str, str] | None = None,
     pup_off_fallback: bool | None = None,
     fallback_overrides: dict[str, str] | None = None,
+    dmd_overrides: dict[str, str] | None = None,
 ) -> list[TablePlan]:
     """Build exact per-file ``Transfer`` plans to apply display / FullDMD / PuP-Off setup on 10.9 tables.
 
@@ -1248,10 +1442,15 @@ def plan_109_display_actions(
     default_mode = _normalize_manage_mode(fulldmd_mode)
     ov_map = {k.casefold(): _normalize_manage_mode(v) for k, v in (mode_overrides or {}).items() if k}
     fb_map = {k.casefold(): _normalize_fallback_override(v) for k, v in (fallback_overrides or {}).items() if k}
+    dmd_ov_map = {
+        k.casefold(): v.strip().casefold()
+        for k, v in (dmd_overrides or {}).items()
+        if k and (v or "").strip().casefold() in {"show", "hide"}
+    }
     eff_pup_off = ctx.pup_off_fallback if pup_off_fallback is None else bool(pup_off_fallback)
     stem_filter = {s.casefold() for s in stems if s}
-    if not stem_filter and (ov_map or fb_map):
-        stem_filter = set(ov_map.keys()) | set(fb_map.keys())
+    if not stem_filter and (ov_map or fb_map or dmd_ov_map):
+        stem_filter = set(ov_map.keys()) | set(fb_map.keys()) | set(dmd_ov_map.keys())
     global_dmd_active = bool(
         (ctx.nixie_defaults is not None and ctx.nixie_defaults.has_dmd_default and ctx.nixie_defaults.ini_matches)
         or ctx.default_dmd_bg is not None
@@ -1273,6 +1472,7 @@ def plan_109_display_actions(
             continue
         mode = ov_map.get(tbl.stem.casefold(), default_mode)
         fb_override = fb_map.get(tbl.stem.casefold(), "auto")
+        dmd_vis = dmd_ov_map.get(tbl.stem.casefold())
         plan = TablePlan(stem=tbl.stem, vpx=tbl.vpx, dest_dir=tbl.table_dir, rom=tbl.rom or None)
         tdir = tbl.table_dir
         if tbl.uses_vpinmame and tbl.rom:
@@ -1332,20 +1532,40 @@ def plan_109_display_actions(
             except OSError:
                 sv_disabled = False
         ps_real = inspect_pup_screens(tbl.pup_dir) if (tbl.pup_dir is not None and not tbl.pup_is_generated) else None
-        b2s_claimed = tbl.b2s_overlay_state in {"active", "native", "needs_reapply", "eligible"}
+        b2s_claimed = (not tbl.b2s_duplicate_bg_dmd) and (
+            tbl.b2s_overlay_state in {"active", "native", "needs_reapply", "eligible"}
+        )
+        eff_has_dmd = False if dmd_vis == "hide" else (True if dmd_vis == "show" else tbl.has_dmd)
+        eff_dmd_disabled = (
+            False
+            if dmd_vis == "show"
+            else (
+                True
+                if dmd_vis == "hide"
+                else (
+                    tbl.b2s_has_backglass_scores
+                    or (sv_disabled if mode not in {"global-default", "nix", "pup-video"} else False)
+                )
+            )
+        )
+        b2s_is_self_contained_only = bool(
+            tbl.b2s_self_contained or (tbl.b2s_overlay_state == "native" and dmd_vis != "show")
+        )
         policy = resolve_display_policy(
             pup_screens=ps_real,
             is_native_pupdmd=tbl.is_native_pupdmd,
             has_b2s=tbl.b2s_path is not None,
             b2s_has_3rd_dmd=b2s_claimed,
-            b2s_self_contained_dmd=(tbl.b2s_overlay_state == "native"),
+            b2s_self_contained_dmd=b2s_is_self_contained_only,
             b2s_dmd_img_size=tbl.b2s_dmd_img_size,
-            b2s_scoreview_claimed=tbl.b2s_overlay_state in {"active", "native", "needs_reapply"},
-            scoreview_disabled=sv_disabled,
+            b2s_scoreview_claimed=(not tbl.b2s_duplicate_bg_dmd)
+            and (tbl.b2s_overlay_state in {"active", "native", "needs_reapply"}),
+            dmd_disabled=eff_dmd_disabled,
+            scoreview_disabled=(False if dmd_vis == "show" else sv_disabled),
             topper_on_scoreview=bool(ctx.topper_on_sv),
             ini_path=ini_path,
             pup_off_fallback=eff_pup_off,
-            has_dmd=tbl.has_dmd,
+            has_dmd=eff_has_dmd,
             has_table_media=tbl.bg_media is not None,
             has_global_dmd_default=global_dmd_active,
         )
@@ -1367,8 +1587,10 @@ def plan_109_display_actions(
             source_pup_dir=tbl.pup_dir if ps_real is not None else None,
             dest_pup_dir=tbl.pup_dir if ps_real is not None else None,
             is_native_pupdmd=tbl.is_native_pupdmd,
-            has_dmd=tbl.has_dmd,
-            dmd_disabled=sv_disabled if mode not in {"global-default", "nix", "pup-video"} else False,
+            has_dmd=eff_has_dmd,
+            dmd_disabled=eff_dmd_disabled,
+            dmd_visibility_override=dmd_vis,
+            b2s_duplicate_bg_dmd=tbl.b2s_duplicate_bg_dmd,
             has_global_dmd_default=global_dmd_active,
             has_global_nodmd_default=global_nodmd_active,
             default_nodmd_image_path=nodmd_img_path,
@@ -1380,7 +1602,9 @@ def plan_109_display_actions(
             table_static_img=tbl.bg_media if tbl.bg_media_kind == "image" else None,
             table_video_bg=tbl.bg_media if tbl.bg_media_kind == "video" else None,
             existing_nix_png=tdir / "medias" / f"(Nixie) {tbl.stem}.png",
-            preserve_video_src=preserve_vid if mode in {"nix", "none", "global-default", "plain-dmd", "blank-nodmd"} else None,
+            preserve_video_src=preserve_vid
+            if (mode in {"nix", "none", "global-default", "plain-dmd", "blank-nodmd"} or dmd_vis == "hide")
+            else None,
             ffmpeg_path=ctx.ffmpeg,
             force_update=True,
             skip_unchanged=True,
@@ -2103,6 +2327,12 @@ def resolve_109_dmd_preview_media(
     if tgt == "nix":
         tinfo = tbl.dmd_targets.get("nix") or {}
         bg_rel = str(tinfo.get("bg_rel") or "").strip()
+        if not bg_rel and isinstance(tbl.scoreview_preview, dict):
+            bg_rel = str(tbl.scoreview_preview.get("bg_rel") or "").strip()
+        if not bg_rel:
+            pic_info = _read_nix_picture_info(tdir / f"{tbl.stem}.nix")
+            if pic_info is not None:
+                bg_rel = pic_info[2]
         if bg_rel:
             cand = (tdir / bg_rel).resolve()
             if cand.is_file() and _is_within_dir(cand, tdir) and cand.suffix.lower() in NIX_IMAGE_EXT:

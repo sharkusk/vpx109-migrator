@@ -3830,5 +3830,140 @@ def run_self_test() -> int:
         assert loaded_120.options.get("default_nodmd_bg") == str(def_nodmd_img)
         assert loaded_120.options.get("default_dmd_rect") == "100,500,1720,430"
         assert loaded_120.options.get("nixie_layout_folder") == str(layout_folder)
+
+        # 17) Duplicate-Backglass <DMDImage> detection & Backglass-Score B2S (Aerosmith / IT Pinball Madness)
+        #     vs legitimate self-contained B2S with <Score Parent="DMD"> (Space Oddity / Swords of Fury),
+        #     plus Manage 10.9 Show / Hide DMD toggle (dmd_overrides)
+        from ..displays import directb2s_inspect, render_b2s_overlay_sidecar_json
+
+        dup_b64 = base64.b64encode(
+            b"\x89PNG\r\n\x1a\n"
+            + struct.pack(">I", 13)
+            + b"IHDR"
+            + struct.pack(">IIBBBBB", 1260, 945, 8, 2, 0, 0, 0)
+            + b"\x00\x00\x00\x00"
+            + (b"AEROSMITH_BG_PIXELS_" * 40)
+        ).decode("ascii")
+        aero_dir = ds_dest_mig / "AerosmithDup"
+        (aero_dir / "medias").mkdir(parents=True, exist_ok=True)
+        (aero_dir / "AerosmithDup.vpx").write_bytes(
+            build_compound_file(
+                {"GameStg": {"GameData": b'Const cGameName = "frpwr_b7"\nLoadVPM "01560000", "s6.vbs", 3.26\n'}}
+            )
+        )
+        (aero_dir / "medias" / "(ScoreView) AerosmithDup.png").write_bytes(b"\x89PNG\r\n\x1a\nfakeart")
+        old_ov_xml = (
+            b"  <Displays>\r\n"
+            b'    <DMD Target="ScoreView" X="47" Y="514" W="1165" H="388" Style="Neon Plasma" Dots="128,32"/>\r\n'
+            b"  </Displays>"
+        )
+        aero_b2s = aero_dir / "AerosmithDup.directb2s"
+        aero_b2s.write_text(
+            '<?xml version="1.0" encoding="utf-8"?>\r\n'
+            '<DirectB2SData Version="1.2">\r\n'
+            '  <DMDType Value="0" />\r\n'
+            '  <Scores>\r\n'
+            '    <Score ID="1" Parent="Backglass" Digits="7" />\r\n'
+            '  </Scores>\r\n'
+            '  <Images>\r\n'
+            f'    <BackglassImage Value="{dup_b64}" />\r\n'
+            f'    <DMDImage Value="{base64.b64encode(b"DIFFERENT_DRAFT_BG_" * 40).decode("ascii")}" />\r\n'
+            '  </Images>\r\n'
+            + old_ov_xml.decode("utf-8")
+            + "\r\n</DirectB2SData>\r\n",
+            encoding="utf-8",
+        )
+        aero_sidecar = aero_dir / f"AerosmithDup{B2S_OVERLAY_SIDECAR_SUFFIX}"
+        aero_sidecar.write_bytes(
+            render_b2s_overlay_sidecar_json((1920, 1080), (72, 588, 1776, 444), (1260, 945), "128,32", old_ov_xml)
+        )
+        (aero_dir / "AerosmithDup.ini").write_text("[ScoreView]\nPriority.B2S = 40\n", encoding="utf-8")
+
+        aero_insp = directb2s_inspect(aero_b2s)
+        assert aero_insp.is_duplicate_bg_dmd is True and aero_insp.has_backglass_only_scores is True, aero_insp
+        assert directb2s_dmd_info(aero_b2s) == (False, False)
+
+        # Legitimate self-contained B2S sharing the same image MUST still be recognized as (True, True)
+        space_b2s = ds_root / "SpaceOdditySelf.directb2s"
+        space_b2s.write_text(
+            '<?xml version="1.0" encoding="utf-8"?>\r\n'
+            '<DirectB2SData Version="1.3">\r\n'
+            '  <Scores>\r\n'
+            '    <Score ID="1" Parent="Backglass" Digits="7" />\r\n'
+            '    <Score ID="2" Parent="DMD" Digits="7" />\r\n'
+            '  </Scores>\r\n'
+            '  <Images>\r\n'
+            f'    <BackglassImage Value="{dup_b64}" />\r\n'
+            f'    <DMDImage Value="{dup_b64}" />\r\n'
+            '  </Images>\r\n'
+            '</DirectB2SData>\r\n',
+            encoding="utf-8",
+        )
+        assert directb2s_inspect(space_b2s).is_duplicate_bg_dmd is False
+        assert directb2s_dmd_info(space_b2s) == (True, True)
+
+        # Manage 10.9 flags AerosmithDup and repairs it cleanly (strips overlay, writes Picture-only .nix, Priority.Nixie=40)
+        aero_st_before = scan_109_tables(ds_dest_mig, ds_ctx, only=["AerosmithDup"])[0]
+        assert aero_st_before.b2s_duplicate_bg_dmd is True and aero_st_before.has_dmd is False
+        assert aero_st_before.needs_attention is True and "b2s" not in aero_st_before.dmd_targets, aero_st_before
+        aero_fix_plans = plan_109_display_actions(
+            [aero_st_before], ds_ctx, fulldmd_mode="nix", mode_overrides={"AerosmithDup": "nix"}
+        )
+        aero_fix_res = execute_109_plans(aero_fix_plans, dry_run=False)
+        assert aero_fix_res["counts"]["failed"] == 0, aero_fix_res
+        assert b'Target="ScoreView"' not in aero_b2s.read_bytes()
+        assert not aero_sidecar.exists()
+        aero_nix_txt = (aero_dir / "AerosmithDup.nix").read_text(encoding="utf-8")
+        assert "- Picture:" in aero_nix_txt and "- DMD:" not in aero_nix_txt, aero_nix_txt
+        aero_ini_sv = read_ini_values(aero_dir / "AerosmithDup.ini").get("scoreview", {})
+        assert aero_ini_sv.get("priority.nixie") == "40" and "priority.b2s" not in aero_ini_sv, aero_ini_sv
+        aero_st_after = scan_109_tables(ds_dest_mig, ds_ctx, only=["AerosmithDup"])[0]
+        assert aero_st_after.needs_attention is False and aero_st_after.dmd_visible is False, aero_st_after
+
+        # Manage 10.9 Show / Hide DMD toggle (dmd_overrides="show" -> restores - DMD:, then "hide" -> Picture-only)
+        show_plans = plan_109_display_actions(
+            [aero_st_after],
+            ds_ctx,
+            fulldmd_mode="nix",
+            mode_overrides={"AerosmithDup": "nix"},
+            dmd_overrides={"AerosmithDup": "show"},
+        )
+        execute_109_plans(show_plans, dry_run=False)
+        assert "- DMD:" in (aero_dir / "AerosmithDup.nix").read_text(encoding="utf-8")
+        aero_st_shown = scan_109_tables(ds_dest_mig, ds_ctx, only=["AerosmithDup"])[0]
+        assert aero_st_shown.dmd_visible is True and "nix" in aero_st_shown.dmd_targets, aero_st_shown
+
+        hide_plans = plan_109_display_actions(
+            [aero_st_shown],
+            ds_ctx,
+            fulldmd_mode="nix",
+            mode_overrides={"AerosmithDup": "nix"},
+            dmd_overrides={"AerosmithDup": "hide"},
+        )
+        execute_109_plans(hide_plans, dry_run=False)
+        assert "- DMD:" not in (aero_dir / "AerosmithDup.nix").read_text(encoding="utf-8")
+        aero_st_hidden = scan_109_tables(ds_dest_mig, ds_ctx, only=["AerosmithDup"])[0]
+        assert aero_st_hidden.dmd_visible is False and aero_st_hidden.scoreview_mode == "nix-nodmd", aero_st_hidden
+        assert aero_st_hidden.scoreview_preview is not None and aero_st_hidden.scoreview_preview["kind"] == "nix"
+        assert aero_st_hidden.scoreview_preview["has_media"] is True and aero_st_hidden.scoreview_preview["rect"] is None
+
+        # Read-only ScoreView previews for Global Default (With-DMD & Without-DMD) and 3-Screen B2S Native
+        gd_dmd_st = scan_109_tables(ds_dest_mig, ds_ctx, only=["PlainDmdCab"])[0]
+        assert gd_dmd_st.scoreview_preview is not None and gd_dmd_st.scoreview_preview["kind"] == "global-dmd"
+        assert gd_dmd_st.scoreview_preview["edit_global"] is True and gd_dmd_st.scoreview_preview["rect"] is not None
+        gd_nodmd_st = scan_109_tables(ds_dest_mig, ds_ctx, only=["HiddenDmdSS"])[0]
+        assert gd_nodmd_st.scoreview_preview is not None and gd_nodmd_st.scoreview_preview["kind"] == "global-nodmd"
+        assert gd_nodmd_st.scoreview_preview["edit_global"] is True and gd_nodmd_st.scoreview_preview["rect"] is None
+        b2s_nat_dir = ds_dest_mig / "TaxiNativePrev"
+        b2s_nat_dir.mkdir(parents=True, exist_ok=True)
+        (b2s_nat_dir / "TaxiNativePrev.vpx").write_bytes(
+            build_compound_file({"GameStg": {"GameData": b'Const cGameName = "taxi_l4"\n'}})
+        )
+        (b2s_nat_dir / "TaxiNativePrev.directb2s").write_text(space_b2s.read_text(encoding="utf-8"), encoding="utf-8")
+        (b2s_nat_dir / "TaxiNativePrev.ini").write_text("[ScoreView]\nPriority.B2S = 40\n", encoding="utf-8")
+        b2s_nat_st = scan_109_tables(ds_dest_mig, ds_ctx, only=["TaxiNativePrev"])[0]
+        assert b2s_nat_st.scoreview_mode == "b2s-native" and b2s_nat_st.b2s_self_contained is True
+        assert b2s_nat_st.scoreview_preview is not None and b2s_nat_st.scoreview_preview["kind"] == "b2s"
+        assert b2s_nat_st.scoreview_preview["has_media"] is True and b2s_nat_st.scoreview_preview["canvas"] == [1260, 945]
     print("self-test passed")
     return 0

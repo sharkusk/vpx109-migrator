@@ -223,6 +223,7 @@ from .displays import (
     detect_windows_monitors,
     directb2s_dmd_image_size,
     directb2s_dmd_info,
+    directb2s_inspect,
     directb2s_has_dmd,
     extract_directb2s_dmd_image,
     extract_video_frame,

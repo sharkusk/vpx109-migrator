@@ -470,23 +470,48 @@ class MigratorAppState:
                 "tables": self._serialize_all_tables(mode_label),
             }
 
+    def _resolve_pac_key_locked(
+        self,
+        explicit: str | None = None,
+        *,
+        dest_override: Path | None = None,
+    ) -> tuple[str, str]:
+        """Resolve PAC key consistently across Migrate and Manage 10.9 (caller holds or does not mutate lock)."""
+        vpm_raw = (self.paths.get("source_vpinmame") or "").strip()
+        vpx_raw = (self.paths.get("source_vpx") or "").strip()
+        dest_p = dest_override or (
+            Path((self.paths.get("dest_tables") or "").strip())
+            if (self.paths.get("dest_tables") or "").strip()
+            else None
+        )
+        cfg_raw = (self.config_path or "").strip()
+        dmd_ini_p = (Path(vpm_raw) / "DmdDevice.ini") if vpm_raw else None
+        extra_dirs: list[Path] = []
+        for cand in (
+            Path(vpm_raw) if vpm_raw else None,
+            dest_p.parent if dest_p is not None else None,
+            (dest_p.parent / "plugins" / "vni") if dest_p is not None else None,
+            dest_p,
+            Path(vpx_raw) if vpx_raw else None,
+            Path(cfg_raw).parent if cfg_raw else None,
+            Path(self.scan_root) if self.scan_root else None,
+        ):
+            if cand is not None:
+                extra_dirs.append(cand)
+        raw_explicit = (explicit or "").strip() or self.pac_key or None
+        return core.resolve_pac_key(
+            raw_explicit,
+            dmd_ini=dmd_ini_p if (dmd_ini_p and dmd_ini_p.is_file()) else None,
+            extra_search_dirs=tuple(extra_dirs),
+        )
+
     def get_state_payload(self, include_tables: bool = True) -> dict[str, Any]:
         with self.lock:
             if include_tables and self.last_plans and self.job["status"] != "running":
                 self._refresh_transition_meta()
             est = self.last_size_estimate
             mode_label = est.mode_label if est is not None else str(self.options.get("mode", "copy"))
-            vpm_raw = (self.paths.get("source_vpinmame") or "").strip()
-            dest_raw = (self.paths.get("dest_tables") or "").strip()
-            dmd_ini_p = (Path(vpm_raw) / "DmdDevice.ini") if vpm_raw else None
-            extra_dirs = tuple(
-                p for p in (Path(vpm_raw) if vpm_raw else None, Path(dest_raw).parent if dest_raw else None) if p is not None
-            )
-            resolved_pk, resolved_pk_src = core.resolve_pac_key(
-                self.pac_key or None,
-                dmd_ini=dmd_ini_p if (dmd_ini_p and dmd_ini_p.is_file()) else None,
-                extra_search_dirs=extra_dirs,
-            )
+            resolved_pk, resolved_pk_src = self._resolve_pac_key_locked()
             payload: dict[str, Any] = {
                 "config_path": self.config_path,
                 "scan_root": self.scan_root,
@@ -1536,6 +1561,10 @@ class MigratorAppState:
             "uses_vpinmame": bool(t.uses_vpinmame),
             "is_native_pupdmd": bool(t.is_native_pupdmd),
             "has_dmd": bool(t.has_dmd),
+            "dmd_visible": bool(t.dmd_visible),
+            "b2s_self_contained": bool(t.b2s_self_contained),
+            "b2s_duplicate_bg_dmd": bool(t.b2s_duplicate_bg_dmd),
+            "b2s_has_backglass_scores": bool(t.b2s_has_backglass_scores),
             "scoreview_mode": t.scoreview_mode,
             "nix_has_dmd": t.nix_has_dmd,
             "nix_bg_source": t.nix_bg_source,
@@ -1559,6 +1588,7 @@ class MigratorAppState:
             "fix_details": list(t.fix_details),
             "notes": list(t.notes),
             "dmd_targets": dict(t.dmd_targets),
+            "scoreview_preview": dict(t.scoreview_preview) if t.scoreview_preview else None,
         }
 
     def _manage109_summary(
@@ -1598,14 +1628,8 @@ class MigratorAppState:
                 counts["not_in_popper"] += 1
             if t.has_pac_only:
                 counts["pac_only"] += 1
-        vpm_raw = (self.paths.get("source_vpinmame") or "").strip()
-        dmd_ini_p = (Path(vpm_raw) / "DmdDevice.ini") if vpm_raw else None
-        extra_dirs = tuple(p for p in (Path(vpm_raw) if vpm_raw else None, dest.parent) if p is not None)
-        resolved_pk, resolved_pk_src = core.resolve_pac_key(
-            self.pac_key or None,
-            dmd_ini=dmd_ini_p if (dmd_ini_p and dmd_ini_p.is_file()) else None,
-            extra_search_dirs=extra_dirs,
-        )
+        with self.lock:
+            resolved_pk, resolved_pk_src = self._resolve_pac_key_locked(dest_override=dest)
         return {
             "dest_tables": str(dest),
             "cabinet_profile": ctx.cabinet_profile,
@@ -1633,10 +1657,18 @@ class MigratorAppState:
     ) -> tuple[Path, str, str, str, str, str, Path | None, str]:
         with self.lock:
             dest_raw = (dest_tables if dest_tables is not None else self.paths.get("dest_tables", "")).strip()
-            media_raw = (popper_media if popper_media is not None else self.paths.get("popper_media", "")).strip()
-            db_raw = (popper_db if popper_db is not None else self.paths.get("popper_db", "")).strip()
+            media_raw = (
+                popper_media
+                if popper_media is not None
+                else (self.paths.get("popper_media") or self.paths.get("source_popper_media") or "")
+            ).strip()
+            db_raw = (
+                popper_db
+                if popper_db is not None
+                else (self.paths.get("popper_db") or self.paths.get("source_popper_db") or "")
+            ).strip()
             vpx_raw = (self.paths.get("source_vpx") or "").strip()
-            pup_raw = (self.paths.get("pupvideos") or "").strip()
+            pup_raw = (self.paths.get("pupvideos") or self.paths.get("source_pupvideos") or "").strip()
             origin_raw = (dmd_origin if dmd_origin is not None else str(self.options.get("dmd_origin") or "")).strip()
             prof = core.normalize_cabinet_profile(
                 cabinet_profile if cabinet_profile is not None else str(self.options.get("cabinet_profile", "3-screen"))
@@ -1647,8 +1679,12 @@ class MigratorAppState:
                 self.paths["dest_tables"] = dest_raw
             if popper_media is not None:
                 self.paths["popper_media"] = media_raw
+                if media_raw and not self.paths.get("source_popper_media"):
+                    self.paths["source_popper_media"] = media_raw
             if popper_db is not None:
                 self.paths["popper_db"] = db_raw
+                if db_raw and not self.paths.get("source_popper_db"):
+                    self.paths["source_popper_db"] = db_raw
             scan_root_p = Path(self.scan_root) if self.scan_root else None
 
         if not dest_raw:
@@ -1886,6 +1922,7 @@ class MigratorAppState:
         overrides: dict[str, str] | None = None,
         pup_off_fallback: bool | None = None,
         fallback_overrides: dict[str, str] | None = None,
+        dmd_overrides: dict[str, str] | None = None,
         dry_run: bool = True,
     ) -> dict[str, Any]:
         """Preview or apply FullDMD / ScoreView / PuP-Off fallback / 3-screen B2S / PuP-Pack display actions."""
@@ -1912,6 +1949,15 @@ class MigratorAppState:
             if isinstance(fallback_overrides, dict) and fallback_overrides
             else None
         )
+        clean_dmd_ov = (
+            {
+                str(k): str(v).strip().casefold()
+                for k, v in dmd_overrides.items()
+                if str(k).strip() and str(v).strip().casefold() in {"show", "hide"}
+            }
+            if isinstance(dmd_overrides, dict) and dmd_overrides
+            else None
+        )
         plans = core.plan_109_display_actions(
             tables,
             ctx,
@@ -1920,12 +1966,14 @@ class MigratorAppState:
             mode_overrides=clean_overrides,
             pup_off_fallback=pup_off_fallback,
             fallback_overrides=clean_fb,
+            dmd_overrides=clean_dmd_ov,
         )
         res = core.execute_109_plans(plans, dry_run=dry_run)
         payload: dict[str, Any] = {
             "fulldmd_mode": mode,
             "overrides": clean_overrides or {},
             "fallback_overrides": clean_fb or {},
+            "dmd_overrides": clean_dmd_ov or {},
             "result": res,
         }
         if not dry_run:
@@ -2049,8 +2097,8 @@ class MigratorAppState:
             opts = dict(self.options)
             dest_raw = (self.paths.get("dest_tables") or "").strip()
             vpx_raw = (self.paths.get("source_vpx") or "").strip()
-            pup_raw = (self.paths.get("pupvideos") or "").strip()
-            media_raw = (self.paths.get("popper_media") or "").strip()
+            pup_raw = (self.paths.get("pupvideos") or self.paths.get("source_pupvideos") or "").strip()
+            media_raw = (self.paths.get("popper_media") or self.paths.get("source_popper_media") or "").strip()
 
         opt_key = "default_dmd_bg" if k == "dmd" else "default_nodmd_bg"
         candidate_str = (path_override or "").strip() or str(opts.get(opt_key) or "").strip()
@@ -2175,19 +2223,11 @@ class MigratorAppState:
         """Preview or apply in-place ``.pac`` -> ``.pal`` + ``.vni`` conversion in 10.9 tables."""
         with self.lock:
             ctx = self.manage109_ctx
-            vpm_raw = (self.paths.get("source_vpinmame") or "").strip()
-            mem_key = self.pac_key
         if ctx is None:
             raise ValueError("Scan your 10.9 Tables folder first.")
 
-        dmd_ini_p = (Path(vpm_raw) / "DmdDevice.ini") if vpm_raw else None
-        extra_dirs = tuple(p for p in (Path(vpm_raw) if vpm_raw else None, ctx.dest_tables.parent) if p is not None)
-        raw_explicit = (pac_key or "").strip() or mem_key or None
-        resolved_key, _src = core.resolve_pac_key(
-            raw_explicit,
-            dmd_ini=dmd_ini_p if (dmd_ini_p and dmd_ini_p.is_file()) else None,
-            extra_search_dirs=extra_dirs,
-        )
+        with self.lock:
+            resolved_key, _src = self._resolve_pac_key_locked(pac_key, dest_override=ctx.dest_tables)
         if not resolved_key:
             raise ValueError(
                 "Enter your 32-character hex PAC key (vni.key) before converting .pac files."

@@ -40,6 +40,7 @@ from .displays import (
     detect_windows_monitors,
     directb2s_dmd_image_size,
     directb2s_dmd_info,
+    directb2s_inspect,
     find_ffmpeg,
     find_vpx109_builtin_nixie_layouts,
     ini_section_matches,
@@ -718,17 +719,26 @@ def _table_file_transfers(
         cabinet.b2s_hide_dmd_roms
         and any(c and c.casefold() in cabinet.b2s_hide_dmd_roms for c in (plan.rom, plan.base_rom))
     )
-    b2s_has_3rd_dmd, b2s_self_contained_dmd = (
-        directb2s_dmd_info(b2s_tr.source)
-        if (
-            (not is_desktop)
-            and (cabinet.migrate_dmd_positions or has_fulldmd)
-            and b2s_tr is not None
-            and b2s_tr.source is not None
-            and not b2s_dmd_hidden
-        )
-        else (False, False)
+    b2s_insp = (
+        directb2s_inspect(b2s_tr.source)
+        if ((not is_desktop) and b2s_tr is not None and b2s_tr.source is not None)
+        else None
     )
+    b2s_duplicate_bg_dmd = bool(b2s_insp is not None and b2s_insp.is_duplicate_bg_dmd)
+    b2s_has_bg_only_scores = bool(b2s_insp is not None and b2s_insp.has_backglass_only_scores)
+    if (
+        (not is_desktop)
+        and (cabinet.migrate_dmd_positions or has_fulldmd)
+        and b2s_insp is not None
+        and not b2s_dmd_hidden
+        and not b2s_duplicate_bg_dmd
+    ):
+        b2s_has_3rd_dmd = bool(
+            b2s_insp.has_dmd_image or b2s_insp.has_dmd_elements or b2s_insp.has_dmd_scores or b2s_insp.has_sv_overlay
+        )
+        b2s_self_contained_dmd = bool(b2s_insp.has_dmd_scores or b2s_insp.has_sv_overlay)
+    else:
+        b2s_has_3rd_dmd, b2s_self_contained_dmd = False, False
     b2s_dmd_img_size: tuple[int, int] | None = None
     if (
         b2s_has_3rd_dmd
@@ -977,7 +987,10 @@ def _table_file_transfers(
             f"{pup_screens.custompos_issue}; review in VPX 10.9 (or report upstream to vpinball)"
         )
     is_pupdmd_table = is_native_pupdmd_script(script_text, info.uses_vpinmame)
-    dmd_is_disabled = bool(matched_dmd_ov and matched_dmd_ov.enabled is False)
+    b2s_bg_score_hides_dmd = bool(
+        b2s_has_bg_only_scores and not info.uses_flex_or_ultradmd and not is_pupdmd_table
+    )
+    dmd_is_disabled = bool((matched_dmd_ov and matched_dmd_ov.enabled is False) or b2s_bg_score_hides_dmd)
     has_dmd = table_has_dmd(
         info, script_text, rom=plan.rom, dmd_disabled=dmd_is_disabled, is_native_pupdmd=is_pupdmd_table
     )
@@ -1049,6 +1062,7 @@ def _table_file_transfers(
             is_native_pupdmd=is_pupdmd_table,
             has_dmd=has_dmd,
             dmd_disabled=dmd_is_disabled,
+            b2s_duplicate_bg_dmd=b2s_duplicate_bg_dmd,
             keep_displays_none=keep_displays_none,
             has_global_dmd_default=has_global_dmd_default,
             has_global_nodmd_default=has_global_nodmd_default,
@@ -1102,11 +1116,14 @@ def _table_file_transfers(
                 )
 
         # Never hardlink a .directb2s that we patch in the 10.9 destination (primary OR PuP-Off fallback)
-        if sv_res.used_b2s_overlay and b2s_tr is not None:
+        if (
+            sv_res.used_b2s_overlay
+            or any(tr.kind == "directb2s_strip_overlay" for tr in sv_res.transfers)
+        ) and b2s_tr is not None:
             b2s_tr.kind = "directb2s_mutable"
 
-        # Add planned transfers & warnings (skip plain-mode removals unless force_dmd_ini is set on re-runs)
-        if sv_res.used_pup_scoreview or use_b2s_scoreview or sv_res.used_nix or cabinet.force_dmd_ini:
+        # Add planned transfers & warnings (skip plain-mode removals unless force_dmd_ini or duplicate-BG B2S fix)
+        if sv_res.used_pup_scoreview or use_b2s_scoreview or sv_res.used_nix or b2s_duplicate_bg_dmd or cabinet.force_dmd_ini:
             plan.transfers.extend(sv_res.transfers)
         else:
             # Even without force_dmd_ini, keep non-cleanup transfers (if any)
@@ -1171,6 +1188,15 @@ def _table_file_transfers(
             )
             plan.warnings.append(
                 f"generated {plan.stem}.nix ({sv_res.scoreview_ini_note}; cutout {cut_x},{cut_y} {cut_w}x{cut_h})"
+            )
+        elif sv_res.scoreview_ini and b2s_duplicate_bg_dmd:
+            dmd_ini_handled = True
+            _apply_scoreview_ini(
+                sv_res.scoreview_ini,
+                sv_res.scoreview_ini_note or "hide duplicate Backglass <DMDImage> on ScoreView",
+                "Prevent duplicate Backglass <DMDImage> from rendering on ScoreView",
+                "Duplicate B2S Guard",
+                force_update=True,
             )
         elif sv_res.scoreview_ini and ini_dest.is_file():
             try:

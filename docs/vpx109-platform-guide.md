@@ -113,8 +113,13 @@ Not all `.directb2s` files with a `<DMDImage>` behave the same way:
    - Contains `<Score Parent="DMD">` segment/score reels baked into the B2S (e.g., *Taxi*, *FunHouse*, *BK2K*), **or** the table disables virtual DMD (`enabled = false` in `DmdDevice.ini`, e.g., *Centaur*).
    - **Action:** Set `[ScoreView] Priority.B2S = 40` in `<TableName>.ini` (and strip any stale `ScoreViewWnd*` keys). No DMD overlay is needed.
 2. **Type B — Full-frame 3-screen B2S speaker panel expecting a DMD on top:**
-   - Has a non-empty Base64 `<DMDImage Value="...">` whose decoded image header (PNG/JPEG/BMP) is at least **`400×200`** with aspect ratio **`≤ 3.0`** (distinguishing full speaker panels like *24*, *Big Bang Bar*, or *Congo* from thin ornamental strips), and is **not** hidden by `<HideB2SDMD>1</HideB2SDMD>` in `B2STableSettings.xml` or superseded by a real ScoreView PuP-Pack.
+   - Has a non-empty Base64 `<DMDImage Value="...">` whose decoded image header (PNG/JPEG/BMP) is at least **`400×200`** with aspect ratio **`≤ 3.0`** (distinguishing full speaker panels like *24*, *Big Bang Bar*, or *Congo* from thin ornamental strips), is **not** a bogus duplicate of `<BackglassImage>`, and is **not** hidden by `<HideB2SDMD>1</HideB2SDMD>` in `B2STableSettings.xml` or superseded by a real ScoreView PuP-Pack.
    - **Action:** Give B2S ownership (`Priority.B2S = 40`) and embed VPX 10.9's native `<Displays>` DMD overlay directly inside the 10.9 `.directb2s` copy.
+3. **Inactive / Duplicate-Backglass `<DMDImage>` & Backglass-Score Tables (e.g., *Aerosmith (Original 2019)*):**
+   - Some `.directb2s` files leave an unused backglass draft or duplicate image stored inside `<DMDImage>` while declaring **`<DMDType Value="0" />`** (`NotDefined`) or **`<DMDType Value="1" />`** (`NoB2SDMD`) — or embedding a byte-for-byte copy of `<BackglassImage>` — with **zero `Parent="DMD"`** scores or illuminations (contrast with legitimate 3-screen packs using `<DMDType Value="3" />` / `"4"` or defining `<Score Parent="DMD">` digits like *Space Oddity* and *Swords of Fury*).
+   - **Detection:** Check `<DMDType Value="0"|"1" />` **or** identical normalized Base64 prefixes (first 1024 Base64 characters, well past PNG/JPEG headers into compressed image data) between `<BackglassImage>` and `<DMDImage>` when no `Parent="DMD"` elements exist. Treat these files as **not** having a 3rd-screen B2S panel (`Priority.B2S` must **not** be set, and no `<DMD Target="ScoreView">` overlay should be embedded).
+   - **ScoreView override:** Because **VPX 10.9.0 RC4** `B2SRenderer::RenderScoreView()` ignores `<DMDType Value="0" />` and still draws `<DMDImage>` at default `Priority.B2S = 20` if nothing higher claims ScoreView, write a Picture-only `<TableName>.nix` (`Priority.Nixie = 40` using table art or `default_nodmd.png`, or `ScoreViewOutput = 0` when no artwork exists) so the Backglass is never duplicated onto ScoreView.
+   - **Backglass-only LED/alphanumeric scores:** When a `.directb2s` defines `<Score Parent="Backglass">` with no `<Score Parent="DMD">` and the table does not use FlexDMD/UltraDMD or native PuPDMD, the scores are already rendered on the Backglass — hiding the redundant PinMAME segment display on ScoreView via a Picture-only `.nix` avoids duplicating digits onto the 3rd screen.
 
 ### Native `<Displays>` XML Format
 VPX 10.9's B2S plugin reads a `<Displays>` block inside `<DirectB2SData>` (before `</DirectB2SData>`) and renders the live controller DMD directly inside the B2S ScoreView canvas:
@@ -125,16 +130,19 @@ VPX 10.9's B2S plugin reads a `<Displays>` block inside `<DirectB2SData>` (befor
     </Displays>
 ```
 
-### Coordinate System & Resolution Independence
-- **Critical insight:** `X`, `Y`, `W`, `H` inside `<DMD>` are in **`<DMDImage>`'s native pixel space** (e.g., `1929×1028`), **not** cabinet monitor pixels.
-- VPX 10.9 scales the `<DMDImage>` and `<DMD>` rectangle uniformly together to fit any ScoreView monitor resolution — making the overlay resolution-independent once authored against the image dimensions.
-- To convert a cabinet cutout `(cut_x, cut_y, cut_w, cut_h)` measured on a monitor canvas `(canvas_w, canvas_h)` into `<DMDImage>` pixel space `(img_w, img_h)`:
-  ```python
-  x = round(cut_x * img_w / canvas_w)
-  y = round(cut_y * img_h / canvas_h)
-  w = round(cut_w * img_w / canvas_w)
-  h = round(cut_h * img_h / canvas_h)
-  ```
+### Coordinate System & Non-Uniform Display Stretch
+- **Critical insight:** `X`, `Y`, `W`, `H` inside `<DMD>` are in **`<DMDImage>`'s native pixel space** (e.g., `1929×1028` or `800×300`), **not** cabinet monitor pixels.
+- **Non-uniform stretch (`B2SRenderer::RenderScoreView` & `Renderer::DrawDisplay` in VPX 10.9.0 RC4):** VPX normalizes both `<DMDImage>` and `<DMD>` by `(img_w, img_h)` and stretches `[0..1] × [0..1]` independently across the ScoreView display `(display_w, display_h)`.
+  - When `<DMDImage>` has an unusual aspect ratio (for example, *The Addams Family* `800×300`, `2.67:1`) on a `1920×1080` (`16:9`) ScoreView monitor, X scales by `2.4×` while Y scales by `3.6×` (`1.5×` vertical stretch).
+  - Converting a cabinet cutout `(cut_x, cut_y, cut_w, cut_h)` measured on `(canvas_w, canvas_h)` into `<DMDImage>` pixels scales X and Y independently, which automatically preserves true on-screen geometry:
+    ```python
+    x = round(cut_x * img_w / canvas_w)
+    y = round(cut_y * img_h / canvas_h)
+    w = round(cut_w * img_w / canvas_w)
+    h = round(cut_h * img_h / canvas_h)
+    ```
+  - Visual DMD editors and aspect-locked resize / Auto-Detect tools working in `<DMDImage>` pixel space should preview `<DMDImage>` stretched to the ScoreView monitor's aspect ratio and compensate locked aspect ratios as:
+    `canvas_ratio = target_display_ratio * (img_w / img_h) / (display_w / display_h)` (e.g., a visually `4:1` on-screen DMD on an `800×300` image stretched to `1920×1080` is `6:1` in `<DMDImage>` pixels).
 
 ### Implementation Recommendations for Tool Authors
 - **Stream-scan `.directb2s` files:** Many 3-screen `.directb2s` files contain 4–15 MB Base64 `<DMDImage>` blobs. Read in overlapping chunks (e.g., 256 KB) or parse only the first ~100 Base64 bytes of `<DMDImage Value="...">` to decode PNG/JPEG/BMP width & height without loading the entire XML DOM.

@@ -1386,6 +1386,23 @@
         ? 'Encrypted Pin2DMD <code>.pac</code> colorizations will automatically be converted to native <code>.pal</code> + <code>.vni</code>.'
         : 'When supplied, converts encrypted Pin2DMD <code>.pac</code> files to VPX 10.9-compatible <code>.pal</code> + <code>.vni</code>. Click <strong>i</strong> for supported key file locations and formats.';
     }
+    const m109PacBadge = document.getElementById('m109-pac-badge');
+    const m109PacInp = document.getElementById('m109-pac-key');
+    if (m109PacBadge) {
+      if (hasKey) {
+        m109PacBadge.textContent = `PAC key ready (${src || 'session'})`;
+        m109PacBadge.style.display = 'inline-block';
+      } else {
+        m109PacBadge.style.display = 'none';
+      }
+    }
+    if (m109PacInp) {
+      m109PacInp.style.display = hasKey ? 'none' : '';
+    }
+    if (appState) {
+      appState.has_pac_key = Boolean(hasKey);
+      appState.pac_key_source = src || '';
+    }
   }
 
   async function init() {
@@ -2130,18 +2147,19 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
   }
 
   function syncManageInputsFromState() {
-    const destEl = document.getElementById('path-dest_tables');
-    const mediaEl = document.getElementById('path-popper_media');
-    const dbEl = document.getElementById('path-popper_db');
-    const origEl = document.getElementById('opt-dmd_origin');
+    const pState = (appState && appState.paths) || {};
+    const destVal = ((document.getElementById('path-dest_tables') || {}).value || pState.dest_tables || '').trim();
+    const mediaVal = ((document.getElementById('path-source_popper_media') || {}).value || pState.source_popper_media || pState.popper_media || '').trim();
+    const dbVal = ((document.getElementById('path-source_popper_db') || {}).value || pState.source_popper_db || pState.popper_db || '').trim();
+    const origVal = ((document.getElementById('opt-dmd_origin') || {}).value || (appState && appState.options && appState.options.dmd_origin) || '').trim();
     const mDest = document.getElementById('m109-dest_tables');
     const mMedia = document.getElementById('m109-popper_media');
     const mDb = document.getElementById('m109-popper_db');
     const mOrig = document.getElementById('m109-dmd_origin');
-    if (mDest && !mDest.value && destEl && destEl.value) mDest.value = destEl.value;
-    if (mMedia && !mMedia.value && mediaEl && mediaEl.value) mMedia.value = mediaEl.value;
-    if (mDb && !mDb.value && dbEl && dbEl.value) mDb.value = dbEl.value;
-    if (mOrig && !mOrig.value && origEl && origEl.value) mOrig.value = origEl.value;
+    if (mDest && !mDest.value && destVal) mDest.value = destVal;
+    if (mMedia && !mMedia.value && mediaVal) mMedia.value = mediaVal;
+    if (mDb && !mDb.value && dbVal) mDb.value = dbVal;
+    if (mOrig && !mOrig.value && origVal) mOrig.value = origVal;
     const profRadio = document.querySelector('input[name="cabinet_profile"]:checked');
     const mProf = document.getElementById('m109-cabinet-profile');
     if (mProf && profRadio) mProf.value = normalizeProfileJS(profRadio.value);
@@ -2154,6 +2172,9 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
     const mPupOff = document.getElementById('m109-pup_off_fallback');
     const oPupOff = document.getElementById('opt-pup_off_fallback');
     if (mPupOff && oPupOff) mPupOff.checked = oPupOff.checked;
+    if (appState && 'has_pac_key' in appState) {
+      renderPacKeyBadge(appState.has_pac_key, appState.pac_key_source);
+    }
     refreshDefaultBgPreviews();
   }
 
@@ -2379,10 +2400,19 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
     const stems = [];
     const overrides = {};
     const defaultMode = 'pup-video';
+    const hasGlobalNoDmd = Boolean(m109LastData && m109LastData.nixie_defaults && m109LastData.nixie_defaults.has_nodmd_default);
     tablesList.forEach((tbl) => {
       stems.push(tbl.stem);
       const curEdit = m109CurrentEditableMode(tbl);
-      if (curEdit !== null) {
+      if (tbl.b2s_duplicate_bg_dmd && tbl.scoreview_mode === 'plain') {
+        if (tbl.bg_media_kind === 'image' || tbl.bg_media_kind === 'video') {
+          overrides[tbl.stem] = 'nix';
+        } else if (hasGlobalNoDmd) {
+          overrides[tbl.stem] = 'global-default';
+        } else {
+          overrides[tbl.stem] = 'none';
+        }
+      } else if (curEdit !== null) {
         overrides[tbl.stem] = curEdit;
       } else if (tbl.scoreview_mode === 'pup-real' && tbl.bg_media_kind === 'image') {
         overrides[tbl.stem] = 'nix';
@@ -2437,24 +2467,39 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
     document.getElementById('m109-results').style.display = '';
     setM109SetupDrawer(false);
     renderM109DefaultsStatus(data);
-
-    const m109PacBadge = document.getElementById('m109-pac-badge');
-    const m109PacInp = document.getElementById('m109-pac-key');
-    if (m109PacBadge) {
-      if (data.has_pac_key) {
-        m109PacBadge.textContent = `PAC key ready (${data.pac_key_source || 'session'})`;
-        m109PacBadge.style.display = 'inline-block';
-      } else {
-        m109PacBadge.style.display = 'none';
-      }
-    }
-    if (m109PacInp) m109PacInp.style.display = data.has_pac_key ? 'none' : '';
     renderPacKeyBadge(data.has_pac_key, data.pac_key_source);
     renderM109FilterPills();
     renderM109Rows();
     if (data.vpx109_ini_check) {
       renderVpx109IniCheck(data.vpx109_ini_check);
     }
+  }
+
+  function getScoreViewDisplaySize() {
+    const dc = (m109LastData && m109LastData.default_cutout) || [1920, 1080];
+    return [Math.max(1, Number(dc[0]) || 1920), Math.max(1, Number(dc[1]) || 1080)];
+  }
+
+  function getTargetDisplaySize(targetKey, cw, ch) {
+    // VPX 10.9 B2SRenderer::RenderScoreView stretches <DMDImage> (cw x ch) across the full ScoreView window.
+    if (targetKey === 'b2s') {
+      return getScoreViewDisplaySize();
+    }
+    return [cw, ch];
+  }
+
+  function displayAspectToCanvasAspect(displayRatio, targetKey, cw, ch) {
+    if (!displayRatio || displayRatio <= 0) return 0;
+    const [dispW, dispH] = getTargetDisplaySize(targetKey, cw, ch);
+    return displayRatio * (cw / Math.max(1, ch)) / (dispW / Math.max(1, dispH));
+  }
+
+  function formatDisplayRatioNote(targetKey, cw, ch) {
+    const [dispW, dispH] = getTargetDisplaySize(targetKey, cw, ch);
+    if (targetKey === 'b2s' && (Math.abs((cw / ch) - (dispW / dispH)) > 0.03)) {
+      return ` → stretched to ${dispW}×${dispH} ScoreView`;
+    }
+    return '';
   }
 
   function renderM109Inspector(tbl) {
@@ -2554,7 +2599,27 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
       `;
     }
 
-    const canSaveConfig = (curEdit !== null) || showFb;
+    const isSelfContainedB2s = Boolean(tbl.b2s_self_contained);
+    const canToggleDmd = !tbl.is_native_pupdmd && !isSelfContainedB2s;
+    const dmdVisChecked = Boolean(tbl.dmd_visible);
+    const dmdVisSub = tbl.is_native_pupdmd
+      ? 'Native PuPDMD is drawn by the table script.'
+      : (isSelfContainedB2s
+        ? 'Self-contained 3-screen B2S scores are built into the .directb2s.'
+        : (dmdVisChecked
+          ? 'Uncheck to hide the DMD while keeping your ScoreView artwork.'
+          : 'DMD is hidden on ScoreView — check to display the DMD.'));
+    const dmdToggleHtml = `
+      <div class="insp-field" style="margin-top:4px;">
+        <label class="toggle" style="font-size:12px; gap:7px; align-items:center; justify-content:flex-start;">
+          <input type="checkbox" id="insp-show-dmd" ${dmdVisChecked ? 'checked' : ''} ${canToggleDmd ? '' : 'disabled'}>
+          <span><strong>Show DMD on ScoreView</strong></span>
+        </label>
+        <div class="muted" id="insp-show-dmd-hint" style="font-size:11px; margin-left:22px;">${esc(dmdVisSub)}</div>
+      </div>
+    `;
+
+    const canSaveConfig = (curEdit !== null) || showFb || canToggleDmd;
     const svConfigCard = `
       <div class="insp-card">
         <div class="insp-card-title">
@@ -2563,11 +2628,12 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
         </div>
         ${pupOnHtml}
         ${pupOffHtml}
+        ${dmdToggleHtml}
         ${canSaveConfig ? `<div class="row" style="justify-content:flex-end; margin-top:2px;"><button type="button" class="btn-primary btn-sm" id="insp-btn-apply-sv">Preview &amp; Apply Changes&hellip;</button></div>` : ''}
       </div>
     `;
 
-    // Inline DMD Position Preview Card
+    // Inline ScoreView / DMD Position Preview Card (shown for EVERY table, editable or read-only)
     const tgtKeys = Object.keys(tbl.dmd_targets || {});
     let dmdCardHtml = '';
     if (tgtKeys.length > 0) {
@@ -2588,19 +2654,77 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
       const prevUrl = tInfo.preview_kind
         ? `/api/manage109/dmd-preview?stem=${encodeURIComponent(tbl.stem)}&target=${encodeURIComponent(m109InspDmdTarget)}&frame=1&_t=${Date.now()}`
         : '';
+      const [dispW, dispH] = getTargetDisplaySize(m109InspDmdTarget, cw, ch);
+      const maxBoxW = Math.max(120, Math.round(240 * dispW / dispH));
+      const padPct = ((dispH / dispW) * 100).toFixed(4);
+      const stretchNote = formatDisplayRatioNote(m109InspDmdTarget, cw, ch);
       dmdCardHtml = `
         <div class="insp-card">
           <div class="insp-card-title">
-            <span>DMD Position Preview</span>
+            <span>ScoreView &amp; DMD Preview</span>
             <button type="button" class="btn-primary btn-sm" id="insp-btn-expand-dmd">Visual Editor &amp; Auto-Detect&hellip;</button>
           </div>
           <div class="row" style="gap:5px; flex-wrap:wrap;">${tabsHtml}</div>
-          <div class="insp-dmd-box" style="aspect-ratio:${cw} / ${ch};">
-            ${prevUrl ? `<img src="${esc(prevUrl)}" class="dmd-pos-bg" alt="" onerror="this.style.display='none'">` : ''}
-            <div class="insp-dmd-rect" style="left:${pctL}%;top:${pctT}%;width:${pctW}%;height:${pctH}%;">${rw}&times;${rh}</div>
+          <div class="insp-dmd-wrap" style="max-width:${maxBoxW}px;">
+            <div class="insp-dmd-box" style="padding-top:${padPct}%;">
+              ${prevUrl ? `<img src="${esc(prevUrl)}" class="dmd-pos-bg" alt="" onerror="this.style.display='none'">` : ''}
+              <div class="insp-dmd-rect" style="left:${pctL}%;top:${pctT}%;width:${pctW}%;height:${pctH}%;">${rw}&times;${rh}</div>
+            </div>
           </div>
           <div class="muted" style="font-size:11.5px;">
-            Canvas ${cw}&times;${ch} &middot; Rect <code>[${rx}, ${ry}, ${rw}, ${rh}]</code>${tInfo.is_pup_fallback ? ' &middot; <strong>PuP-Off fallback</strong>' : ''}
+            Canvas ${cw}&times;${ch}${esc(stretchNote)} &middot; Rect <code>[${rx}, ${ry}, ${rw}, ${rh}]</code>${tInfo.is_pup_fallback ? ' &middot; <strong>PuP-Off fallback</strong>' : ''}
+          </div>
+        </div>
+      `;
+    } else if (tbl.scoreview_preview) {
+      const pv = tbl.scoreview_preview;
+      const cw = Math.max(1, Number((pv.canvas && pv.canvas[0]) || 1920));
+      const ch = Math.max(1, Number((pv.canvas && pv.canvas[1]) || 1080));
+      const [dispW, dispH] = getTargetDisplaySize(pv.kind, cw, ch);
+      const maxBoxW = Math.max(120, Math.round(240 * dispW / dispH));
+      const padPct = ((dispH / dispW) * 100).toFixed(4);
+      const stretchNote = formatDisplayRatioNote(pv.kind, cw, ch);
+      let prevUrl = '';
+      if (pv.has_media) {
+        if (pv.kind === 'global-dmd') {
+          prevUrl = `/api/manage109/preview-default?kind=dmd&_t=${Date.now()}`;
+        } else if (pv.kind === 'global-nodmd') {
+          prevUrl = `/api/manage109/preview-default?kind=nodmd&_t=${Date.now()}`;
+        } else if (pv.kind === 'b2s' || pv.kind === 'nix' || pv.kind === 'pup') {
+          prevUrl = `/api/manage109/dmd-preview?stem=${encodeURIComponent(tbl.stem)}&target=${encodeURIComponent(pv.kind)}&frame=1&_t=${Date.now()}`;
+        }
+      }
+      let overlayHtml = '';
+      let rectMeta = '';
+      if (Array.isArray(pv.rect) && pv.rect.length === 4) {
+        const [rx, ry, rw, rh] = pv.rect;
+        const pctL = Math.min(100, (rx / cw) * 100).toFixed(2);
+        const pctT = Math.min(100, (ry / ch) * 100).toFixed(2);
+        const pctW = Math.min(100, (rw / cw) * 100).toFixed(2);
+        const pctH = Math.min(100, (rh / ch) * 100).toFixed(2);
+        overlayHtml = `<div class="insp-dmd-rect" style="left:${pctL}%;top:${pctT}%;width:${pctW}%;height:${pctH}%;">${rw}&times;${rh}</div>`;
+        rectMeta = ` &middot; Rect <code>[${rx}, ${ry}, ${rw}, ${rh}]</code>`;
+      } else if (!prevUrl) {
+        const emptyLbl = pv.kind === 'blank' ? 'ScoreView Off (Blank)' : (pv.label || 'No Background Image');
+        overlayHtml = `<div style="position:absolute;inset:0;display:flex;align-items:center;justify-content:center;color:var(--muted);font-size:12px;">${esc(emptyLbl)}</div>`;
+      }
+      const headRightHtml = pv.edit_global
+        ? `<button type="button" class="btn-sm" id="insp-btn-prev-edit-global">Edit Global Default&hellip;</button>`
+        : `<span class="badge b-empty" style="text-transform:none;">Read-only</span>`;
+      dmdCardHtml = `
+        <div class="insp-card">
+          <div class="insp-card-title">
+            <span>ScoreView Preview &mdash; ${esc(pv.label || '')}</span>
+            ${headRightHtml}
+          </div>
+          <div class="insp-dmd-wrap" style="max-width:${maxBoxW}px;">
+            <div class="insp-dmd-box" style="padding-top:${padPct}%;">
+              ${prevUrl ? `<img src="${esc(prevUrl)}" class="dmd-pos-bg" alt="" onerror="this.style.display='none'">` : ''}
+              ${overlayHtml}
+            </div>
+          </div>
+          <div class="muted" style="font-size:11.5px;">
+            Canvas ${cw}&times;${ch}${esc(stretchNote)}${rectMeta}${pv.note ? `<br>${esc(pv.note)}` : ''}
           </div>
         </div>
       `;
@@ -2661,19 +2785,53 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
     };
     panel.querySelector('#insp-btn-pac')?.addEventListener('click', runPac);
     panel.querySelector('#insp-btn-pac-foot')?.addEventListener('click', runPac);
-    panel.querySelector('#insp-btn-edit-global')?.addEventListener('click', () => {
+    const openGlobalDefaultEditor = () => {
       setM109SetupDrawer(true);
       if (tbl.scoreview_mode === 'global-default-dmd') {
         openGlobalDefaultDmdModal();
       } else {
         document.getElementById('m109-defaults-box')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
       }
+    };
+    panel.querySelector('#insp-btn-edit-global')?.addEventListener('click', openGlobalDefaultEditor);
+    panel.querySelector('#insp-btn-prev-edit-global')?.addEventListener('click', openGlobalDefaultEditor);
+    panel.querySelector('#insp-show-dmd')?.addEventListener('change', (ev) => {
+      const showDmd = Boolean(ev.target.checked);
+      const hintEl = panel.querySelector('#insp-show-dmd-hint');
+      if (hintEl) {
+        hintEl.textContent = showDmd
+          ? 'DMD will be shown on ScoreView when you click Preview & Apply Changes.'
+          : 'DMD will be hidden on ScoreView (keeping artwork) when you click Preview & Apply Changes.';
+      }
+      const modeSel = panel.querySelector('#insp-mode-sel');
+      if (modeSel) {
+        if (showDmd && modeSel.value === 'blank-nodmd') {
+          modeSel.value = hasGlobalDmd ? 'global-default' : (modeSel.querySelector('option[value="plain-dmd"]') ? 'plain-dmd' : 'none');
+        } else if (!showDmd && modeSel.value === 'pup-video') {
+          modeSel.value = canNix ? 'nix' : (hasGlobalNoDmd ? 'global-default' : 'none');
+        }
+      }
     });
     panel.querySelector('#insp-btn-apply-sv')?.addEventListener('click', () => {
       const modeSel = panel.querySelector('#insp-mode-sel');
       const fbSel = panel.querySelector('#insp-fb-sel');
-      const chosenMode = modeSel ? modeSel.value : (tbl.scoreview_mode === 'pup-real' ? 'pup-video' : 'none');
+      const dmdChk = panel.querySelector('#insp-show-dmd');
+      let chosenMode = modeSel ? modeSel.value : (tbl.scoreview_mode === 'pup-real' ? 'pup-video' : 'none');
       const chosenFb = fbSel ? fbSel.value : 'auto';
+      let dmdOv = null;
+      if (dmdChk && !dmdChk.disabled) {
+        const showDmd = Boolean(dmdChk.checked);
+        if (showDmd && chosenMode === 'blank-nodmd') {
+          chosenMode = hasGlobalDmd ? 'global-default' : 'plain-dmd';
+        } else if (!showDmd && chosenMode === 'plain-dmd') {
+          chosenMode = hasGlobalNoDmd ? 'global-default' : 'blank-nodmd';
+        } else if (!showDmd && chosenMode === 'pup-video' && curEdit !== null) {
+          chosenMode = canNix ? 'nix' : (hasGlobalNoDmd ? 'global-default' : 'blank-nodmd');
+        }
+        if (showDmd !== Boolean(tbl.dmd_visible) || showDmd !== Boolean(tbl.has_dmd)) {
+          dmdOv = showDmd ? 'show' : 'hide';
+        }
+      }
       const payload = {
         fulldmd_mode: chosenMode,
         stems: [tbl.stem],
@@ -2681,9 +2839,13 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
         pup_off_fallback: chosenFb !== 'none',
         fallback_overrides: { [tbl.stem]: chosenFb },
       };
+      if (dmdOv) {
+        payload.dmd_overrides = { [tbl.stem]: dmdOv };
+      }
+      const dmdNote = dmdOv ? ` · DMD: ${dmdOv === 'show' ? 'Shown' : 'Hidden'}` : '';
       openM109Preview(
         `Update ScoreView — "${tbl.stem}"`,
-        `PuP ON: ${m109ModeLabel(chosenMode)}${fbSel ? ` · PuP OFF: ${chosenFb}` : ''}`,
+        `PuP ON: ${m109ModeLabel(chosenMode)}${fbSel ? ` · PuP OFF: ${chosenFb}` : ''}${dmdNote}`,
         '/api/manage109/display',
         payload,
         false
@@ -3067,9 +3229,11 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
 
   function detectDmdCutoutsFromRgba(rgba, sw, sh, fullW, fullH, opts) {
     const lockedRatio = (opts && Number(opts.aspectRatio) > 0) ? Number(opts.aspectRatio) : 0;
+    const dispW = (opts && opts.displaySize && Number(opts.displaySize[0]) > 0) ? Number(opts.displaySize[0]) : fullW;
+    const dispH = (opts && opts.displaySize && Number(opts.displaySize[1]) > 0) ? Number(opts.displaySize[1]) : fullH;
     const n = sw * sh;
     const candidates = [];
-    const scaleAR = (fullH / sh) / (fullW / sw);
+    const scaleAR = (dispH / sh) / (dispW / sw);
     const clamp = (v, lo, hi) => (v < lo ? lo : v > hi ? hi : v);
 
     // 1. Alpha-transparent interior cutout check (exact when PNG/B2S has transparent DMD window)
@@ -3542,21 +3706,39 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
     for (const c of candidates) {
       if (c.score < 7.5) continue;
       if (final.some((f) => iou(c, f._box) >= 0.45 || isContainedSliver(c, f._box))) continue;
-      const sx = fullW / sw;
-      const sy = fullH / sh;
-      let fx = Math.max(0, Math.round(c.x1 * sx));
-      let fy = Math.max(0, Math.round(c.y1 * sy));
-      let fw = Math.max(16, Math.min(fullW - fx, Math.round((c.x2 - c.x1) * sx)));
-      let fh = Math.max(8, Math.min(fullH - fy, Math.round((c.y2 - c.y1) * sy)));
-      if (lockedRatio > 0) {
-        [fx, fy, fw, fh] = snapRectToExactAspect(fx, fy, fw, fh, lockedRatio, fullW, fullH);
+      let fx, fy, fw, fh, dispRatioOut;
+      if (lockedRatio > 0 && (dispW !== fullW || dispH !== fullH)) {
+        // Snap in ScoreView display space (exact integer display ratio), then map back into B2S pixel space
+        const dsx = dispW / sw;
+        const dsy = dispH / sh;
+        let dx0 = Math.max(0, Math.round(c.x1 * dsx));
+        let dy0 = Math.max(0, Math.round(c.y1 * dsy));
+        let dw0 = Math.max(16, Math.min(dispW - dx0, Math.round((c.x2 - c.x1) * dsx)));
+        let dh0 = Math.max(8, Math.min(dispH - dy0, Math.round((c.y2 - c.y1) * dsy)));
+        [dx0, dy0, dw0, dh0] = snapRectToExactAspect(dx0, dy0, dw0, dh0, lockedRatio, dispW, dispH);
+        fx = Math.max(0, Math.round((dx0 / dispW) * fullW));
+        fy = Math.max(0, Math.round((dy0 / dispH) * fullH));
+        fw = Math.max(16, Math.min(fullW - fx, Math.round((dw0 / dispW) * fullW)));
+        fh = Math.max(8, Math.min(fullH - fy, Math.round((dh0 / dispH) * fullH)));
+        dispRatioOut = Number(((fw / fullW * dispW) / Math.max(1, fh / fullH * dispH)).toFixed(2));
+      } else {
+        const sx = fullW / sw;
+        const sy = fullH / sh;
+        fx = Math.max(0, Math.round(c.x1 * sx));
+        fy = Math.max(0, Math.round(c.y1 * sy));
+        fw = Math.max(16, Math.min(fullW - fx, Math.round((c.x2 - c.x1) * sx)));
+        fh = Math.max(8, Math.min(fullH - fy, Math.round((c.y2 - c.y1) * sy)));
+        if (lockedRatio > 0) {
+          [fx, fy, fw, fh] = snapRectToExactAspect(fx, fy, fw, fh, lockedRatio, fullW, fullH);
+        }
+        dispRatioOut = Number(((fw / fullW * dispW) / Math.max(1, fh / fullH * dispH)).toFixed(2));
       }
       final.push({
         rect: [fx, fy, fw, fh],
         score: Number(c.score.toFixed(2)),
         confidence: c.confidence,
         method: c.method,
-        ratio: Number((fw / Math.max(1, fh)).toFixed(2)),
+        ratio: dispRatioOut,
         _box: c,
       });
       if (final.length >= 3) break;
@@ -3646,8 +3828,9 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
 
     const cw = Math.max(1, Number(info.canvas[0]) || 1920);
     const ch = Math.max(1, Number(info.canvas[1]) || 1080);
+    const [dispW, dispH] = getTargetDisplaySize(m109DmdPosCtx.target, cw, ch);
     const sw = 320;
-    const sh = Math.max(60, Math.round(sw * ch / cw));
+    const sh = Math.max(60, Math.round(sw * dispH / dispW));
     const canvas = document.createElement('canvas');
     canvas.width = sw;
     canvas.height = sh;
@@ -3656,9 +3839,9 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
     try {
       ctx.drawImage(mediaEl, 0, 0, sw, sh);
       const rgba = ctx.getImageData(0, 0, sw, sh).data;
-      const aspectRaw = (document.getElementById('dmd-pos-aspect') || {}).value || 'free';
+      const aspectRaw = (document.getElementById('dmd-pos-aspect') || {}).value || '4';
       const aspectRatio = aspectRaw === 'free' ? 0 : Number(aspectRaw);
-      const list = detectDmdCutoutsFromRgba(rgba, sw, sh, cw, ch, { aspectRatio });
+      const list = detectDmdCutoutsFromRgba(rgba, sw, sh, cw, ch, { aspectRatio, displaySize: [dispW, dispH] });
       if (!list.length) {
         m109DmdDetectState = null;
         if (nextBtn) nextBtn.style.display = 'none';
@@ -3784,8 +3967,16 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
     const metaEl = document.getElementById('dmd-pos-preview-meta');
     const gV = document.getElementById('dmd-pos-guide-v');
     const gH = document.getElementById('dmd-pos-guide-h');
-    const boxW = Math.min(520, Math.max(320, (box.parentElement ? box.parentElement.clientWidth - 28 : 520)));
-    const boxH = Math.max(110, Math.min(310, Math.round(boxW * ch / cw)));
+    const [dispW, dispH] = getTargetDisplaySize(m109DmdPosCtx.target, cw, ch);
+    const maxW = Math.min(520, Math.max(260, (box.parentElement ? box.parentElement.clientWidth - 28 : 520)));
+    const maxH = 310;
+    let boxW = maxW;
+    let boxH = Math.round(boxW * dispH / dispW);
+    if (boxH > maxH) {
+      boxH = maxH;
+      boxW = Math.max(120, Math.round(boxH * dispW / dispH));
+    }
+    boxH = Math.max(70, boxH);
     box.style.width = boxW + 'px';
     box.style.height = boxH + 'px';
     rectEl.style.left = Math.min(100, (x / cw) * 100).toFixed(2) + '%';
@@ -3795,7 +3986,8 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
     if (lblEl) lblEl.textContent = `${w}×${h}`;
     if (gV) gV.classList.toggle('is-active', Boolean(showSnapV));
     if (gH) gH.classList.toggle('is-active', Boolean(showSnapH));
-    const spaceLbl = m109DmdPosCtx.target === 'b2s' ? '<DMDImage> pixels' : 'ScoreView canvas';
+    const stretchNote = formatDisplayRatioNote(m109DmdPosCtx.target, cw, ch);
+    const spaceLbl = m109DmdPosCtx.target === 'b2s' ? `<DMDImage> pixels${stretchNote}` : 'ScoreView canvas';
     const mediaTag = info.preview_label ? ` · Media: ${info.preview_label}` : '';
     metaEl.textContent = `Canvas: ${cw}×${ch} (${spaceLbl}) · DMD: X=${x}, Y=${y}, W=${w}, H=${h}${mediaTag}`;
   }
@@ -3999,8 +4191,11 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
       const dy = Math.round(((ev.clientY - drag.startY) / drag.boxH) * drag.ch);
       const minW = Math.max(16, Math.round(drag.cw * 0.05));
       const minH = Math.max(8, Math.round(drag.ch * 0.04));
-      const aspectRaw = (document.getElementById('dmd-pos-aspect') || {}).value || 'free';
-      const lockAspect = aspectRaw === 'free' ? 0 : Number(aspectRaw);
+      const aspectRaw = (document.getElementById('dmd-pos-aspect') || {}).value || '4';
+      const dispLockAspect = aspectRaw === 'free' ? 0 : Number(aspectRaw);
+      const lockAspect = dispLockAspect > 0
+        ? displayAspectToCanvasAspect(dispLockAspect, m109DmdPosCtx.target, drag.cw, drag.ch)
+        : 0;
       let nx = drag.x0, ny = drag.y0, nw = drag.w0, nh = drag.h0;
       let snapV = false, snapH = false;
 
@@ -4072,9 +4267,10 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
     if (!info) return;
     const aspectRaw = document.getElementById('dmd-pos-aspect').value;
     if (aspectRaw === 'free') return;
-    const ratio = Number(aspectRaw);
+    const dispRatio = Number(aspectRaw);
     const cw = Math.max(1, Number(info.canvas[0]) || 1920);
     const ch = Math.max(1, Number(info.canvas[1]) || 1080);
+    const ratio = displayAspectToCanvasAspect(dispRatio, m109DmdPosCtx.target, cw, ch);
     const x = Math.max(0, parseInt(document.getElementById('dmd-pos-x').value, 10) || 0);
     const y = Math.max(0, parseInt(document.getElementById('dmd-pos-y').value, 10) || 0);
     const w = Math.max(1, parseInt(document.getElementById('dmd-pos-w').value, 10) || 1);
@@ -4126,10 +4322,11 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
       const curH = Math.max(1, parseInt(document.getElementById('dmd-pos-h').value, 10) || 1);
       const frac = Number(btn.dataset.qsize) || 0.86;
       const aspectRaw = (document.getElementById('dmd-pos-aspect') || {}).value || '4';
-      const ratio = aspectRaw === 'free' ? 4 : Number(aspectRaw);
+      const dispRatio = aspectRaw === 'free' ? 4 : Number(aspectRaw);
+      const ratio = displayAspectToCanvasAspect(dispRatio, m109DmdPosCtx.target, cw, ch);
       const maxH = Math.max(8, Math.min(ch, Math.floor(cw / ratio)));
       const nh = Math.max(8, Math.min(maxH, Math.round((cw * frac) / ratio)));
-      const nw = Math.round(nh * ratio);
+      const nw = Math.min(cw, Math.round(nh * ratio));
       // Preserve current center point when resizing
       const cx = curX + curW / 2;
       const cy = curY + curH / 2;

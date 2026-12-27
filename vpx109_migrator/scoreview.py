@@ -16,6 +16,7 @@ from typing import Sequence
 
 from .diagnostics import read_ini_values
 from .displays import (
+    B2S_OVERLAY_SIDECAR_SUFFIX,
     INI_DELETE_KEY,
     ScoreViewMigrationPlan,
     _directb2s_tail_has_overlay,
@@ -676,6 +677,7 @@ def build_real_pup_scoreview_transfers(
     bg_mode: str | None = None,
     allow_bg_inject: bool = False,
     dmd_disabled: bool = False,
+    remove_displays_on_disable: bool = False,
     force_update: bool = False,
     skip_unchanged: bool = False,
 ) -> tuple[list[Transfer], str, str, bool]:
@@ -719,7 +721,20 @@ def build_real_pup_scoreview_transfers(
                 displays_note = f" and scheduled removal of generated pupvideos/{dest_pup_dir.name}/displays.pup (native PuPDMD)"
             elif not displays_note:
                 displays_note = " (skipped displays.pup DMD overlay: table renders native PuPDMD)"
-        elif not pup_screens.has_displays_pup and not dmd_disabled:
+        elif dmd_disabled:
+            if displays_dest.is_file() and (remove_displays_on_disable or is_migrator_generated_displays_pup(displays_dest)):
+                transfers.append(
+                    Transfer(
+                        "REMOVE",
+                        None,
+                        displays_dest,
+                        "pup_displays_cleanup",
+                        "remove displays.pup (DMD hidden on ScoreView)",
+                        already_exists=True,
+                    )
+                )
+                displays_note = f" and removed pupvideos/{dest_pup_dir.name}/displays.pup (DMD hidden)"
+        elif (not pup_screens.has_displays_pup) or (not displays_dest.is_file()):
             displays_payload = render_pup_displays_json(cutout).encode("utf-8")
             same_disp = _bytes_equal(displays_dest, displays_payload)
             if not (skip_unchanged and same_disp):
@@ -822,6 +837,20 @@ def build_real_pup_scoreview_transfers(
             )
         )
         displays_note = f"removed generated pupvideos/{dest_pup_dir.name}/displays.pup (native PuPDMD)"
+    elif dmd_disabled and not is_native_pupdmd and displays_dest.is_file() and (
+        remove_displays_on_disable or is_migrator_generated_displays_pup(displays_dest)
+    ):
+        transfers.append(
+            Transfer(
+                "REMOVE",
+                None,
+                displays_dest,
+                "pup_displays_cleanup",
+                "remove displays.pup (DMD hidden on ScoreView)",
+                already_exists=True,
+            )
+        )
+        displays_note = f"removed pupvideos/{dest_pup_dir.name}/displays.pup (DMD hidden)"
 
     if not pup_screens.has_screens_pup or pup_screens.custompos_issue or dmd_disabled:
         return transfers, displays_note, "", bool(transfers)
@@ -1152,6 +1181,8 @@ def plan_scoreview_setup(
     is_native_pupdmd: bool = False,
     has_dmd: bool = True,
     dmd_disabled: bool = False,
+    dmd_visibility_override: str | None = None,  # "show" | "hide" | None
+    b2s_duplicate_bg_dmd: bool = False,
     keep_displays_none: bool = False,
     has_global_dmd_default: bool = False,
     has_global_nodmd_default: bool = False,
@@ -1179,6 +1210,48 @@ def plan_scoreview_setup(
     """
 
     res = ScoreViewPlanResult()
+
+    dmd_vis = (dmd_visibility_override or "").strip().casefold()
+    if dmd_vis == "hide":
+        has_dmd = False
+        dmd_disabled = True
+    elif dmd_vis == "show":
+        has_dmd = True
+        dmd_disabled = False
+
+    def _emit_b2s_overlay_strip_transfers(reason: str) -> list[Transfer]:
+        out: list[Transfer] = []
+        if dest_b2s is not None and _directb2s_tail_has_overlay(dest_b2s):
+            out.append(
+                Transfer(
+                    "UPDATE",
+                    None,
+                    dest_b2s,
+                    "directb2s_strip_overlay",
+                    reason,
+                    already_exists=True,
+                )
+            )
+        sidecar_p = dest_dir / f"{stem}{B2S_OVERLAY_SIDECAR_SUFFIX}"
+        if sidecar_p.is_file():
+            out.append(
+                Transfer(
+                    "REMOVE",
+                    None,
+                    sidecar_p,
+                    "b2s_overlay_meta_cleanup",
+                    reason,
+                    already_exists=True,
+                )
+            )
+        return out
+
+    if b2s_duplicate_bg_dmd:
+        res.transfers.extend(
+            _emit_b2s_overlay_strip_transfers(
+                "remove B2S ScoreView overlay (.directb2s <DMDImage> duplicates <BackglassImage>)"
+            )
+        )
 
     # 1. Backglass priority policy
     if policy.backglass_needs_b2s_priority:
@@ -1321,6 +1394,7 @@ def plan_scoreview_setup(
             ffmpeg_path=ffmpeg_path,
             bg_mode=pup_bg_mode,
             dmd_disabled=dmd_disabled,
+            remove_displays_on_disable=(dmd_vis == "hide"),
             force_update=force_update,
             skip_unchanged=skip_unchanged,
         )
@@ -1339,7 +1413,11 @@ def plan_scoreview_setup(
 
     # 3. 3-Screen B2S owns ScoreView
     if policy.use_b2s_scoreview:
-        if policy.b2s_type_b_fullframe and dest_b2s is not None and b2s_img_size is not None:
+        if dmd_vis == "hide":
+            res.transfers.extend(
+                _emit_b2s_overlay_strip_transfers("remove B2S ScoreView DMD overlay (DMD hidden on ScoreView)")
+            )
+        elif (policy.b2s_type_b_fullframe or (dmd_vis == "show" and is_fullframe_b2s_dmd_image(b2s_img_size))) and dest_b2s is not None and b2s_img_size is not None:
             ov_trs, (bx, by, bw, bh), dots = build_b2s_overlay_transfers(
                 dest_b2s,
                 dest_dir / f"{stem}.b2s-overlay.json",
@@ -1413,7 +1491,11 @@ def plan_scoreview_setup(
             res.scoreview_ini = dict(NIXIE_SCOREVIEW_INI_SETTINGS)
             res.scoreview_ini_note = "plain DMD .nix overriding global Nixie LayoutFolder"
         else:
-            res.scoreview_ini = dict(PLAIN_SCOREVIEW_INI_CLEANUP)
+            cleanup_ini = dict(PLAIN_SCOREVIEW_INI_CLEANUP)
+            cleanup_ini["ScoreViewOutput"] = INI_DELETE_KEY
+            if b2s_duplicate_bg_dmd:
+                cleanup_ini["Priority.B2S"] = INI_DELETE_KEY
+            res.scoreview_ini = cleanup_ini
             res.scoreview_ini_note = "plain DMD (ScoreView priorities cleared)"
         return res
 
@@ -1444,8 +1526,27 @@ def plan_scoreview_setup(
                     reason_suffix=" (using shared Default Without-DMD background)",
                 )
             )
-            res.scoreview_ini = dict(GLOBAL_DEFAULT_SCOREVIEW_INI_CLEANUP)
+            res.scoreview_ini = (
+                dict(NIXIE_SCOREVIEW_INI_SETTINGS)
+                if b2s_duplicate_bg_dmd
+                else dict(GLOBAL_DEFAULT_SCOREVIEW_INI_CLEANUP)
+            )
             res.scoreview_ini_note = "use shared Default Without-DMD image via per-table .nix"
+            return res
+        if (not has_dmd) and (dmd_vis == "hide" or b2s_duplicate_bg_dmd):
+            res.transfers.extend(
+                build_fulldmd_cleanup_transfers(
+                    dest_dir,
+                    stem,
+                    remove_pup=True,
+                    remove_nix=True,
+                    only_migrator_nix=True,
+                    preserve_video_src=preserve_video_src,
+                    reason_suffix=" (DMD hidden — no Default Without-DMD image configured)",
+                )
+            )
+            res.scoreview_ini = dict(BLANK_NODMD_SCOREVIEW_INI_SETTINGS)
+            res.scoreview_ini_note = "disable ScoreView output to hide DMD (no Default Without-DMD image configured)"
             return res
         res.transfers.extend(
             build_fulldmd_cleanup_transfers(
@@ -1479,6 +1580,7 @@ def plan_scoreview_setup(
             ffmpeg_path=ffmpeg_path,
             bg_mode=pup_bg_mode,
             dmd_disabled=dmd_disabled,
+            remove_displays_on_disable=(dmd_vis == "hide"),
             force_update=force_update,
             skip_unchanged=skip_unchanged,
         )
@@ -1532,15 +1634,12 @@ def plan_scoreview_setup(
         return res
 
     # 7. Standard table FullDMD: Static PNG (.nix) from table media
-    # When dmd_disabled=True (e.g. DmdDevice.ini enabled=false), has_dmd is False so a Picture-only .nix
-    # hides the DMD while displaying the artwork instead of turning the ScoreView screen completely black.
+    # When dmd_disabled=True (e.g. DmdDevice.ini enabled=false or backglass-score B2S), has_dmd is False so a
+    # Picture-only .nix hides the DMD while displaying table artwork instead of turning ScoreView black.
     if (
         effective_mode in {"nix", "pup-video"}
         and not keep_displays_none
-        and (
-            (not dmd_disabled and (table_static_img is not None or table_video_bg is not None or existing_nix_bg_rel is not None))
-            or (dmd_disabled and (table_static_img is not None or existing_nix_bg_rel is not None))
-        )
+        and (table_static_img is not None or table_video_bg is not None or existing_nix_bg_rel is not None)
     ):
         nix_trs, nix_warns, nix_ok = build_nix_layout_transfers(
             dest_dir,
@@ -1612,7 +1711,11 @@ def plan_scoreview_setup(
             )
         )
         res.transfers.extend(deferred_unpatch_trs)
-        res.scoreview_ini = dict(GLOBAL_DEFAULT_SCOREVIEW_INI_CLEANUP)
+        res.scoreview_ini = (
+            dict(NIXIE_SCOREVIEW_INI_SETTINGS)
+            if b2s_duplicate_bg_dmd
+            else dict(GLOBAL_DEFAULT_SCOREVIEW_INI_CLEANUP)
+        )
         res.scoreview_ini_note = "use shared Default Without-DMD image via per-table .nix"
         return res
 
@@ -1628,10 +1731,22 @@ def plan_scoreview_setup(
         )
     )
     res.transfers.extend(deferred_unpatch_trs)
-    if has_dmd and has_global_dmd_default:
+    if (not has_dmd) and (dmd_vis == "hide" or b2s_duplicate_bg_dmd):
+        res.scoreview_ini = dict(BLANK_NODMD_SCOREVIEW_INI_SETTINGS)
+        res.scoreview_ini_note = (
+            "disable ScoreView output (duplicate Backglass <DMDImage> with no artwork fallback)"
+            if b2s_duplicate_bg_dmd
+            else "disable ScoreView output to hide DMD"
+        )
+    elif has_dmd and has_global_dmd_default:
         res.scoreview_ini = dict(GLOBAL_DEFAULT_SCOREVIEW_INI_CLEANUP)
         res.scoreview_ini_note = "clear competing ScoreView priorities to inherit centralized Nixie LayoutFolder"
     else:
-        res.scoreview_ini = dict(PLAIN_SCOREVIEW_INI_CLEANUP)
+        cleanup_ini = dict(PLAIN_SCOREVIEW_INI_CLEANUP)
+        if dmd_vis == "show":
+            cleanup_ini["ScoreViewOutput"] = INI_DELETE_KEY
+        if b2s_duplicate_bg_dmd:
+            cleanup_ini["Priority.B2S"] = INI_DELETE_KEY
+        res.scoreview_ini = cleanup_ini
         res.scoreview_ini_note = "clear FullDMD ScoreView priorities"
     return res

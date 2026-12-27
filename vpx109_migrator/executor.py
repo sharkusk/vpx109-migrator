@@ -11,7 +11,13 @@ from pathlib import Path
 from typing import Any, Sequence
 
 from .cfb import empty_compound_file
-from .displays import extract_video_frame, merge_ini_section, patch_directb2s_scoreview_overlay
+from .displays import (
+    B2S_OVERLAY_SIDECAR_SUFFIX,
+    extract_video_frame,
+    merge_ini_section,
+    patch_directb2s_scoreview_overlay,
+    strip_directb2s_scoreview_overlay,
+)
 from .models import (
     SizeEstimate,
     TablePlan,
@@ -48,6 +54,13 @@ def execute_transfer(transfer: Transfer, dry_run: bool, *, pac_key: str = "") ->
             transfer.kind == "pup_displays_cleanup"
             and transfer.dest.is_file()
             and transfer.dest.name.casefold() == "displays.pup"
+        ):
+            transfer.dest.unlink()
+            return "removed"
+        if (
+            transfer.kind == "b2s_overlay_meta_cleanup"
+            and transfer.dest.is_file()
+            and transfer.dest.name.casefold().endswith(B2S_OVERLAY_SIDECAR_SUFFIX)
         ):
             transfer.dest.unlink()
             return "removed"
@@ -126,6 +139,9 @@ def execute_transfer(transfer: Transfer, dry_run: bool, *, pac_key: str = "") ->
         if transfer.kind == "directb2s_overlay" and transfer.payload is not None:
             patch_directb2s_scoreview_overlay(transfer.dest, transfer.payload)
             return "updated"
+        if transfer.kind == "directb2s_strip_overlay":
+            stripped = strip_directb2s_scoreview_overlay(transfer.dest, expected_xml=transfer.payload)
+            return "updated" if stripped else "skipped"
         if transfer.payload is not None:
             _atomic_write_bytes(transfer.dest, transfer.payload)
             return "updated"

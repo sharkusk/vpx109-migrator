@@ -585,6 +585,41 @@ def run_ui_self_test() -> int:
             )
             assert fb_res["result"]["counts"]["failed"] == 0, fb_res
 
+            # 8g2. Show / Hide DMD toggle via /api/manage109/display (dmd_overrides)
+            hide_dmd_res = post_json(
+                "/api/manage109/display",
+                {
+                    "fulldmd_mode": "global-default",
+                    "stems": ["Attack from Mars (Bally 1995)"],
+                    "overrides": {"Attack from Mars (Bally 1995)": "global-default"},
+                    "dmd_overrides": {"Attack from Mars (Bally 1995)": "hide"},
+                    "dry_run": False,
+                },
+            )
+            assert hide_dmd_res["result"]["counts"]["failed"] == 0, hide_dmd_res
+            afm_after_hide = next(
+                t for t in hide_dmd_res["scan"]["tables"] if t["stem"] == "Attack from Mars (Bally 1995)"
+            )
+            assert afm_after_hide["dmd_visible"] is False, afm_after_hide
+            assert afm_after_hide.get("scoreview_preview") is not None, afm_after_hide
+            show_dmd_res = post_json(
+                "/api/manage109/display",
+                {
+                    "fulldmd_mode": "global-default",
+                    "stems": ["Attack from Mars (Bally 1995)"],
+                    "overrides": {"Attack from Mars (Bally 1995)": "global-default"},
+                    "dmd_overrides": {"Attack from Mars (Bally 1995)": "show"},
+                    "dry_run": False,
+                },
+            )
+            assert show_dmd_res["result"]["counts"]["failed"] == 0, show_dmd_res
+            afm_after_show = next(
+                t for t in show_dmd_res["scan"]["tables"] if t["stem"] == "Attack from Mars (Bally 1995)"
+            )
+            assert afm_after_show["dmd_visible"] is True, afm_after_show
+            assert (afm_after_show.get("scoreview_preview") or {}).get("kind") in {"global-dmd", "plain"}, afm_after_show
+            assert (afm_after_show.get("scoreview_preview") or {}).get("rect") is not None, afm_after_show
+
             # 8h. Issue #2 Bug 1 & Bug 4: Web UI honors [exclude] from INI even when include_tests=True
             excl_ini = root / "exclude_test.ini"
             excl_ini.write_text(
