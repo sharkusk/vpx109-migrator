@@ -26,7 +26,7 @@ powershell -ExecutionPolicy Bypass -File .\reset_rc_scoreview.ps1 -DryRun
 
 ## `vpx109_altmode_launch.bat`
 
-Optional PinUP Popper Launch Script example for VPX 10.9 supporting `[ALTMODE]` (`backglass`, `origsound`, `altsound`) via VPX 10.9 command-line plugin overrides (`-c Plugin.PUP.Enable=0`, `-c Plugin.AltSound.Enable=0`) — no registry edits or `restore_settings.bat` required. Paste into **Popper Setup → Emulators → Visual Pinball X 10.9 → Launch Script**.
+Optional PinUP Popper Launch Script for VPX 10.9 supporting `[ALTMODE]` (`backglass`, `origsound`, `altsound`). Because **VPX 10.9.0 RC4** does not accept a `-c` flag (passing unknown args aborts immediately), the script builds a temporary copy of `VPinballX.ini` in `%TEMP%\VPinballX_altmode.ini` with `[Plugin.PUP] Enable = 0` / `[Plugin.AltSound] Enable = 0|1` and passes `-Ini "%TEMP%\VPinballX_altmode.ini"` — preserving each table's `<TableName>.ini` without modifying your real `VPinballX.ini` or registry. Paste into **Popper Setup → Emulators → Visual Pinball X 10.9 → Launch Script**.
 
 ## `hiscore_vpx109.bat`
 

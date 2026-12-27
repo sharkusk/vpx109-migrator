@@ -692,7 +692,7 @@ def render_config_ini(
             "# FullDMD background mode on ScoreView: none | nix | pup-video",
             f"fulldmd_mode = {resolved_fulldmd}",
             f"generate_nix = {'true' if generate_nix else 'false'}",
-            "# Configure PuP-Off fallback (3-screen B2S or Static PNG .nix) when launching with -c Plugin.PUP.Enable=0",
+            "# Configure PuP-Off fallback (3-screen B2S or Static PNG .nix) when launching with [Plugin.PUP] Enable = 0 (-Ini)",
             f"pup_off_fallback = {'true' if resolved_pup_off else 'false'}",
             "# Centralized [Plugin.Nixie] LayoutFolder default ScoreView backgrounds (static image or .mp4 frame)",
             f"default_dmd_bg = {default_dmd_bg}",

@@ -1,20 +1,37 @@
 @ECHO OFF
-REM PinUP Popper Launch Script example for VPX 10.9 with [ALTMODE] support.
-REM Paste into Popper Setup -> Emulators -> Visual Pinball X 10.9 -> Launch Script
-REM (or call from Popper). No registry edits or restore_settings.bat required!
+REM PinUP Popper Launch Script for VPX 10.9 with [ALTMODE] support.
+REM Paste into Popper Setup -> Emulators -> Visual Pinball X 10.9 -> Launch Script.
+REM
+REM VPX 10.9.0 RC4 does not support a -c command-line flag (unknown flags cause VPX
+REM to abort immediately on startup, which makes Popper's VPXSTARTER wait/hang).
+REM Instead, AltMode launches pass -Ini "%TEMP%\VPinballX_altmode.ini" -- a temporary
+REM copy of VPinballX.ini with [Plugin.PUP] / [Plugin.AltSound] toggled -- while each
+REM table's <TableName>.ini still loads normally (so PuP-Off fallbacks, POV, and LUT
+REM overrides stay intact and your real VPinballX.ini is never modified).
 REM
 REM Supported Popper [ALTMODE] values:
 REM   backglass  - disable built-in PUP plugin so the table's .directb2s runs
 REM   origsound  - disable AltSound (use original ROM audio) + disable PUP
 REM   altsound   - explicitly enable AltSound plugin
-REM
+
 START "" "[STARTDIR]Launch\VPXSTARTER.exe" 30 10 60 "Visual Pinball Player" 2
 CD /d "[DIREMU]"
 
 SET "VPXARGS="
+SET "ALT_PATCH="
+IF /I "[ALTMODE]"=="backglass" SET "ALT_PATCH=Plugin.PUP=0"
+IF /I "[ALTMODE]"=="origsound" SET "ALT_PATCH=Plugin.AltSound=0;Plugin.PUP=0"
+IF /I "[ALTMODE]"=="altsound"  SET "ALT_PATCH=Plugin.AltSound=1"
 
-IF /I "[ALTMODE]"=="backglass" SET "VPXARGS=%VPXARGS% -c Plugin.PUP.Enable=0"
-IF /I "[ALTMODE]"=="origsound" SET "VPXARGS=%VPXARGS% -c Plugin.AltSound.Enable=0 -c Plugin.PUP.Enable=0"
-IF /I "[ALTMODE]"=="altsound"  SET "VPXARGS=%VPXARGS% -c Plugin.AltSound.Enable=1"
+IF NOT DEFINED ALT_PATCH GOTO :LAUNCH
 
+SET "SRC_INI=%APPDATA%\VPinballX\10.9\VPinballX.ini"
+IF NOT EXIST "%SRC_INI%" SET "SRC_INI=[DIREMU]\VPinballX.ini"
+SET "ALT_INI=%TEMP%\VPinballX_altmode.ini"
+
+powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "$src=$env:SRC_INI; $dst=$env:ALT_INI; $lines=if(Test-Path -LiteralPath $src){[System.IO.File]::ReadAllLines($src)}else{@()}; foreach($kv in ($env:ALT_PATCH -split ';')){ $s,$v=$kv -split '='; $hdr='['+$s+']'; $in=$false; $sec=$false; $done=$false; $out=@(); foreach($l in $lines){ $t=$l.Trim(); if($t -match '^\[.*\]$'){ if($in -and -not $done){ $out+=('Enable = '+$v); $done=$true }; $in=($t -ieq $hdr); if($in){ $sec=$true }; $out+=$l } elseif($in -and $t -match '^Enable\s*='){ $out+=('Enable = '+$v); $done=$true } else { $out+=$l } }; if($in -and -not $done){ $out+=('Enable = '+$v); $done=$true }; if(-not $sec){ $out+=''; $out+=$hdr; $out+=('Enable = '+$v) }; $lines=$out }; [System.IO.File]::WriteAllLines($dst, [string[]]$lines, [System.Text.UTF8Encoding]::new($false))"
+
+IF EXIST "%ALT_INI%" SET VPXARGS=-Ini "%ALT_INI%"
+
+:LAUNCH
 START /min "" VPinballX_BGFX64.exe %VPXARGS% -play "[GAMEFULLNAME]"

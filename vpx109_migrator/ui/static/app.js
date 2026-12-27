@@ -1962,7 +1962,7 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
     pup_off_fallback: {
       title: 'Dual-State ScoreView: PuP ON & PuP OFF Fallback',
       body: `
-        <p>Lets you launch any PuP-Pack or Animated FullDMD table either normally (<strong>PuP ON</strong>) or with PuP disabled via <code>-c Plugin.PUP.Enable=0</code> (<strong>PuP OFF</strong>, e.g. Popper <code>[ALTMODE]</code>).</p>
+        <p>Lets you launch any PuP-Pack or Animated FullDMD table either normally (<strong>PuP ON</strong>) or with PuP disabled via <code>-Ini</code> with <code>[Plugin.PUP] Enable = 0</code> (<strong>PuP OFF</strong>, e.g. Popper <code>[ALTMODE] = backglass</code> using <code>scripts/vpx109_altmode_launch.bat</code>).</p>
         <p><strong>How VPX 10.9 picks which background to show:</strong> Each ScoreView renderer (PuP, B2S, Nixie) has a numeric priority (z-order) in <code>VPinballX.ini</code> and per-table <code>&lt;Table&gt;.ini</code> files &mdash; the <strong>highest active number wins</strong>. When PuP is turned off at launch, VPX automatically drops to the next highest configured renderer:</p>
         <ul>
           <li><strong>1. PuP Primary (<code>Priority.PUP = 40</code>):</strong> Wins whenever PuP is enabled.</li>
@@ -2587,7 +2587,7 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
       const canFbNix = Boolean(canNix);
       pupOffHtml = `
         <div class="insp-field" id="insp-fb-wrap">
-          <label for="insp-fb-sel"><span><strong>PuP OFF Fallback</strong> (<code>-c Plugin.PUP.Enable=0</code>) <button type="button" class="info-btn" data-info="pup_off_fallback" title="How PuP-Off fallback priorities work in VPX 10.9" aria-label="How PuP-Off fallback priorities work in VPX 10.9">i</button></span>${m109PupOffBadge(tbl)}</label>
+          <label for="insp-fb-sel"><span><strong>PuP OFF Fallback</strong> (Backglass / PuP-Off mode) <button type="button" class="info-btn" data-info="pup_off_fallback" title="How PuP-Off fallback priorities work in VPX 10.9" aria-label="How PuP-Off fallback priorities work in VPX 10.9">i</button></span>${m109PupOffBadge(tbl)}</label>
           <select id="insp-fb-sel">
             <option value="auto" ${curFb === 'auto' ? 'selected' : ''}>Auto Cascade (B2S &rarr; Table .nix &rarr; Global Default)</option>
             <option value="b2s" ${curFb === 'b2s' ? 'selected' : ''} ${canFbB2s ? '' : 'disabled'}>3-Screen B2S Overlay${canFbB2s ? '' : ' — no 3-screen B2S'}</option>
