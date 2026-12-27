@@ -1962,7 +1962,7 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
     pup_off_fallback: {
       title: 'Dual-State ScoreView: PuP ON & PuP OFF Fallback',
       body: `
-        <p>Lets you launch any PuP-Pack or Animated FullDMD table either normally (<strong>PuP ON</strong>) or with PuP disabled via <code>-Ini</code> with <code>[Plugin.PUP] Enable = 0</code> (<strong>PuP OFF</strong>, e.g. Popper <code>[ALTMODE] = backglass</code> using <code>scripts/vpx109_altmode_launch.bat</code>).</p>
+        <p>Lets you launch any PuP-Pack or Animated FullDMD table either normally (<strong>PuP ON</strong>) or with PuP disabled via <code>-TableIni</code> with <code>[Plugin.PUP] Enable = 0</code> (<strong>PuP OFF</strong>, e.g. Popper <code>[ALTMODE] = backglass</code> using <code>scripts/vpx109_altmode_launch.bat</code>).</p>
         <p><strong>How VPX 10.9 picks which background to show:</strong> Each ScoreView renderer (PuP, B2S, Nixie) has a numeric priority (z-order) in <code>VPinballX.ini</code> and per-table <code>&lt;Table&gt;.ini</code> files &mdash; the <strong>highest active number wins</strong>. When PuP is turned off at launch, VPX automatically drops to the next highest configured renderer:</p>
         <ul>
           <li><strong>1. PuP Primary (<code>Priority.PUP = 40</code>):</strong> Wins whenever PuP is enabled.</li>

@@ -4,10 +4,12 @@ REM Paste into Popper Setup -> Emulators -> Visual Pinball X 10.9 -> Launch Scri
 REM
 REM VPX 10.9.0 RC4 does not support a -c command-line flag (unknown flags cause VPX
 REM to abort immediately on startup, which makes Popper's VPXSTARTER wait/hang).
-REM Instead, AltMode launches pass -Ini "%TEMP%\VPinballX_altmode.ini" -- a temporary
-REM copy of VPinballX.ini with [Plugin.PUP] / [Plugin.AltSound] toggled -- while each
-REM table's <TableName>.ini still loads normally (so PuP-Off fallbacks, POV, and LUT
-REM overrides stay intact and your real VPinballX.ini is never modified).
+REM Instead, AltMode launches copy the table's <TableName>.ini (if present) to
+REM %TEMP%\VPinballX_altmode_table.ini, toggle [Plugin.PUP] / [Plugin.AltSound],
+REM and pass -TableIni. Because -TableIni sits at the highest settings layer, it
+REM overrides both global VPinballX.ini AND any per-table [Plugin.PUP] Enable = 1,
+REM while keeping all other per-table settings (Priority.B2S=35, POV, LUT, PinMAME)
+REM and leaving your real .ini files untouched.
 REM
 REM Supported Popper [ALTMODE] values:
 REM   backglass  - disable built-in PUP plugin so the table's .directb2s runs
@@ -25,13 +27,12 @@ IF /I "[ALTMODE]"=="altsound"  SET "ALT_PATCH=Plugin.AltSound=1"
 
 IF NOT DEFINED ALT_PATCH GOTO :LAUNCH
 
-SET "SRC_INI=%APPDATA%\VPinballX\10.9\VPinballX.ini"
-IF NOT EXIST "%SRC_INI%" SET "SRC_INI=[DIREMU]\VPinballX.ini"
-SET "ALT_INI=%TEMP%\VPinballX_altmode.ini"
+SET "VPX_FILE=[GAMEFULLNAME]"
+SET "ALT_INI=%TEMP%\VPinballX_altmode_table.ini"
 
-powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "$src=$env:SRC_INI; $dst=$env:ALT_INI; $lines=if(Test-Path -LiteralPath $src){[System.IO.File]::ReadAllLines($src)}else{@()}; foreach($kv in ($env:ALT_PATCH -split ';')){ $s,$v=$kv -split '='; $hdr='['+$s+']'; $in=$false; $sec=$false; $done=$false; $out=@(); foreach($l in $lines){ $t=$l.Trim(); if($t -match '^\[.*\]$'){ if($in -and -not $done){ $out+=('Enable = '+$v); $done=$true }; $in=($t -ieq $hdr); if($in){ $sec=$true }; $out+=$l } elseif($in -and $t -match '^Enable\s*='){ $out+=('Enable = '+$v); $done=$true } else { $out+=$l } }; if($in -and -not $done){ $out+=('Enable = '+$v); $done=$true }; if(-not $sec){ $out+=''; $out+=$hdr; $out+=('Enable = '+$v) }; $lines=$out }; [System.IO.File]::WriteAllLines($dst, [string[]]$lines, [System.Text.UTF8Encoding]::new($false))"
+powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "$src=[System.IO.Path]::ChangeExtension($env:VPX_FILE,'.ini'); $dst=$env:ALT_INI; $lines=if(Test-Path -LiteralPath $src){[System.IO.File]::ReadAllLines($src)}else{@()}; foreach($kv in ($env:ALT_PATCH -split ';')){ $s,$v=$kv -split '='; $hdr='['+$s+']'; $in=$false; $sec=$false; $done=$false; $out=@(); foreach($l in $lines){ $t=$l.Trim(); if($t -match '^\[.*\]$'){ if($in -and -not $done){ $out+=('Enable = '+$v); $done=$true }; $in=($t -ieq $hdr); if($in){ $sec=$true }; $out+=$l } elseif($in -and $t -match '^Enable\s*='){ $out+=('Enable = '+$v); $done=$true } else { $out+=$l } }; if($in -and -not $done){ $out+=('Enable = '+$v); $done=$true }; if(-not $sec){ $out+=''; $out+=$hdr; $out+=('Enable = '+$v) }; $lines=$out }; [System.IO.File]::WriteAllLines($dst, [string[]]$lines, [System.Text.UTF8Encoding]::new($false))"
 
-IF EXIST "%ALT_INI%" SET VPXARGS=-Ini "%ALT_INI%"
+IF EXIST "%ALT_INI%" SET VPXARGS=-TableIni "%ALT_INI%"
 
 :LAUNCH
 START /min "" VPinballX_BGFX64.exe %VPXARGS% -play "[GAMEFULLNAME]"

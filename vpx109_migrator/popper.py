@@ -723,7 +723,7 @@ def plan_popper_add_109(
                     + ", ".join(custom_reasons)
                     + ". Those legacy 10.8 scripts are not copied because VPX 10.9 uses per-table "
                     "folders and built-in plugins (customize the new 10.9 emulator once in Popper "
-                    "Setup if needed, e.g. scripts/vpx109_altmode_launch.bat using -Ini with [Plugin.PUP] Enable=0; "
+                    "Setup if needed, e.g. scripts/vpx109_altmode_launch.bat using -TableIni with [Plugin.PUP] Enable=0; "
                     "future imports will not overwrite your scripts)."
                 )
 

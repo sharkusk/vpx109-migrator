@@ -179,7 +179,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="FullDMD background mode on ScoreView: 'none' (Off / 4:1 DMD only), 'nix' (Static PNG <TableName>.nix layout), or 'pup-video' (Animated Video FullDMD PuP-Pack from Popper media + automatic .nix fallback)",
     )
     parser.add_argument("--generate-nix", action="store_true", help="Generate static PNG Nixie <TableName>.nix FullDMD layouts from Popper DMD media (alias for --fulldmd-mode nix; uses ffmpeg/PinUPSystem\\Recordings\\ffmpeg.exe if present)")
-    parser.add_argument("--pup-off-fallback", dest="pup_off_fallback", action="store_true", default=False, help="Configure PuP-Off ScoreView fallback (3-screen B2S Priority.B2S=35 or Static PNG .nix Priority.Nixie=35) for tables launched with [Plugin.PUP] Enable=0 via -Ini")
+    parser.add_argument("--pup-off-fallback", dest="pup_off_fallback", action="store_true", default=False, help="Configure PuP-Off ScoreView fallback (3-screen B2S Priority.B2S=35 or Static PNG .nix Priority.Nixie=35) for tables launched with [Plugin.PUP] Enable=0 via -TableIni")
     parser.add_argument("--no-pup-off-fallback", dest="pup_off_fallback", action="store_false", help="Disable automatic PuP-Off ScoreView fallback generation")
     parser.add_argument("--default-dmd-bg", default=None, metavar="PATH", help="Optional default With-DMD ScoreView background image (or .mp4 frame) written to centralized [Plugin.Nixie] LayoutFolder")
     parser.add_argument("--default-nodmd-bg", default=None, metavar="PATH", help="Optional default Without-DMD ScoreView background image (or .mp4 frame) for EM / non-DMD tables in centralized [Plugin.Nixie] LayoutFolder")

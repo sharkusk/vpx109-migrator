@@ -951,7 +951,7 @@ def scan_109_tables(
             else:
                 scoreview_mode = "plain"
 
-        # Determine PuP-Off fallback state (used when launching with [Plugin.PUP] Enable = 0 via -Ini)
+        # Determine PuP-Off fallback state (used when launching with [Plugin.PUP] Enable = 0 via -TableIni)
         pup_off_supported = bool((not is_desktop) and scoreview_mode in {"pup-real", "pup-video"})
         pup_off_mode = "na" if is_desktop else "same"
         if pup_off_supported:
