@@ -1606,7 +1606,7 @@ class NixieDefaultsStatus:
             "has_builtin_non_dmd": self.has_builtin_non_dmd,
             "builtin_source_dir": self.builtin_source_dir,
             "active_dmd": bool(self.has_dmd_default and self.ini_matches),
-            "active_nodmd": bool(self.has_nodmd_default and self.ini_matches),
+            "active_nodmd": bool(self.has_nodmd_default),
         }
 
 
@@ -1621,6 +1621,17 @@ class NixieDefaultsSyncResult:
     warnings: list[str] = field(default_factory=list)
     dmd_active: bool = False
     nodmd_active: bool = False
+    nodmd_image_path: Path | None = None
+
+
+def nix_relative_image_path(table_dir: Path, image_path: Path) -> str:
+    """Return a forward-slash path from ``table_dir`` to a shared image (e.g. ``../../NixieLayouts/default_nodmd.png``)."""
+
+    try:
+        rel = os.path.relpath(str(image_path), str(table_dir))
+        return rel.replace("\\", "/")
+    except ValueError:
+        return str(image_path).replace("\\", "/")
 
 
 def _read_ini_layout_folder(vpx109_ini_path: Path | None) -> str:
@@ -1806,14 +1817,12 @@ def inspect_nixie_layout_folder(
             if img_p.is_file():
                 status.dmd_image_path = str(img_p)
 
-    nodmd_nix = _find_child_ci(layout_folder, DEFAULT_NODMD_NIX_NAME, want_dir=False)
-    if nodmd_nix is not None and nodmd_nix.is_file():
-        status.has_nodmd_default = True
-        _canvas, _rect, img_rel = _parse_nix_basic(nodmd_nix)
-        if img_rel:
-            img_p = layout_folder / img_rel.replace("/", os.sep)
-            if img_p.is_file():
-                status.nodmd_image_path = str(img_p)
+    for ext in NIX_IMAGE_EXT:
+        nodmd_img = _find_child_ci(layout_folder, f"{DEFAULT_NODMD_IMG_STEM}{ext}", want_dir=False)
+        if nodmd_img is not None and nodmd_img.is_file():
+            status.has_nodmd_default = True
+            status.nodmd_image_path = str(nodmd_img)
+            break
 
     try:
         status.has_builtin_non_dmd = any(
@@ -2003,31 +2012,21 @@ def sync_nixie_layout_folder(
         if not dry_run:
             res.removed_files.extend(_remove_matching_stem_images(layout_folder, DEFAULT_DMD_IMG_STEM))
 
-    # 3. Default Without-DMD layout (Picture-only - ScoreView, zero - DMD:)
-    nodmd_nix_path = layout_folder / DEFAULT_NODMD_NIX_NAME
+    # 3. Default Without-DMD shared image (staged centrally, referenced by per-table EM/No-DMD .nix files).
+    # Never keep a global Picture-only default-nodmd.nix in LayoutFolder: in VPX 10.9.0 RC2 (24fe1d6c7),
+    # Nixie runs during the Mini Frontend Table Browser at Priority.Nixie=30 (> VPX.Frontend=0) and a global
+    # Picture-only .nix matches when no table is playing, covering every table's ScoreView preview.
+    existing_nodmd_nix = _find_child_ci(layout_folder, DEFAULT_NODMD_NIX_NAME, want_dir=False)
+    if existing_nodmd_nix is not None and _is_migrator_nix_file(existing_nodmd_nix):
+        if not dry_run:
+            existing_nodmd_nix.unlink(missing_ok=True)
+        res.removed_files.append(existing_nodmd_nix)
     if want_nodmd:
         img_name = _stage_bg_image(default_nodmd_bg, DEFAULT_NODMD_IMG_STEM, keep_existing_nodmd_image)
         if img_name:
-            nix_text = render_nix_layout(
-                canvas_w,
-                canvas_h,
-                img_name,
-                (0, 0, canvas_w, canvas_h),
-                table_stem="Global Default (Without DMD)",
-                include_dmd=False,
-                include_picture=True,
-                bg_source="default-nodmd",
-            )
-            if not dry_run:
-                _atomic_write_bytes(nodmd_nix_path, nix_text.encode("utf-8"))
-            res.written_files.append(nodmd_nix_path)
             res.nodmd_active = True
+            res.nodmd_image_path = layout_folder / img_name
     else:
-        existing_nodmd_nix = _find_child_ci(layout_folder, DEFAULT_NODMD_NIX_NAME, want_dir=False)
-        if existing_nodmd_nix is not None and _is_migrator_nix_file(existing_nodmd_nix):
-            if not dry_run:
-                existing_nodmd_nix.unlink(missing_ok=True)
-            res.removed_files.append(existing_nodmd_nix)
         if not dry_run:
             res.removed_files.extend(_remove_matching_stem_images(layout_folder, DEFAULT_NODMD_IMG_STEM))
 

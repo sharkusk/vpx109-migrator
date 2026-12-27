@@ -1,6 +1,6 @@
 # VPX 10.9 Developer Guide & Technical Discoveries
 
-*Last updated for `v1.2.0-rc1` · **Tested against:** Visual Pinball X 10.9.0 Release Candidate 2 (RC2, Windows x64 BGFX, commit `24fe1d6c7`).*
+*Last updated for `v1.2.0-rc2` · **Tested against:** Visual Pinball X 10.9.0 Release Candidate 2 (RC2, Windows x64 BGFX, commit `24fe1d6c7`).*
 
 This guide documents empirical behaviors, file formats, coordinate systems, and workarounds discovered while migrating and managing full multi-screen PinUP Popper cabinets on **Visual Pinball X 10.9.0 RC2**. It focuses strictly on **how VPX 10.9 and its plugins work** and the **methods used to solve real-world display, B2S, PuP-Pack, Nixie, ROM, and DOF problems** so other tools can adopt or integrate these techniques directly.
 
@@ -240,18 +240,22 @@ LayoutFolder = C:\VisualPinball109\NixieLayouts
    2. `<TableDir>\<ParentFolderName>.nix`
    3. **`[Plugin.Nixie] LayoutFolder`** *(loads all `.nix` files in the folder; relative `Image:` paths resolve inside `LayoutFolder` via `m_bestLayout->path.parent_path()`)*
    4. Built-in `<VPX 10.9>\plugins\nixie\layouts\`
-2. **Automatic With-DMD vs. Without-DMD selection (`Nixie::Select()`):**
+2. **Automatic DMD selection (`Nixie::Select()`) & Table Browser caveat:**
    - Every loaded `- ScoreView` layout is scored against the table's active display sources:
      - Any layout with an unmatched `DMD` / `Screen` / `SegDisplay` (`unmatchedVisuals > 0`) is **discarded**.
      - Each matched `DMD` adds **`+10`** (`matchedVisuals += 10`); each matched `Screen` or `SegDisplay` adds **`+1`**.
-     - **`Picture` adds `0` unmatched and `0` matched** — making a Picture-only `- ScoreView` block valid even when a table exposes zero displays!
-   - Placing both `default-dmd.nix` (`- Picture: default_dmd.png` + `- DMD:` for `128×32`, `128×16`, `192×64`) and Picture-only `default-nodmd.nix` (`- Picture: default_nodmd.png`, no `- DMD:`) in `LayoutFolder` automatically renders the bezel + live DMD on DMD tables (`+10` beats `0`) and full-screen artwork on EM / non-DMD tables (`default-dmd.nix` is discarded, leaving `default-nodmd.nix` with `0` unmatched).
+     - **`Picture` adds `0` unmatched and `0` matched** — making a Picture-only `- ScoreView` block valid even when a table exposes zero displays.
+   - **Important VPX 10.9.0 RC2 Mini Frontend caveat (`FrontendUI.cpp` & `NixiePlugin.cpp`, also present on upstream `5b9f7a420`):**
+     - While browsing tables in VPX 10.9's built-in Mini Frontend (`PlayMode::Frontend`), `Nixie` still runs at global `Priority.Nixie = 30`, ahead of `VPX.Frontend = 0` (`VPX.Frontend` must stay at `0` because `FrontendUI` remains subscribed during in-place table transitions and does not check `PlayMode::Frontend`).
+     - **`default-dmd.nix`** in `LayoutFolder` has **zero** Table Browser side effects: when no game is running, its `- DMD:` requirement is unmatched (`unmatchedVisuals == 1`), so `Nixie` yields to `VPX.Frontend` and every table's own `medias/(DMD)` preview renders normally.
+     - **A global Picture-only `default-nodmd.nix` in `LayoutFolder` would hijack the Table Browser** (`unmatchedVisuals == 0` even when no game is running), covering every table's ScoreView preview with the EM default image.
+     - **Hybrid solution:** Keep `default-dmd.nix` centralized in `LayoutFolder`, stage a single shared `default_nodmd.png` inside `LayoutFolder` (with **no** global `default-nodmd.nix`), and write a tiny ~150-byte per-table `<TableName>.nix` **only on EM / non-DMD tables** referencing `../../NixieLayouts/default_nodmd.png` (`Nixie::LoadTexture` resolves relative paths via `(m_bestLayout->path.parent_path() / relPath).lexically_normal()`). That gives zero image duplication, one-place updates, and an unaffected VPX Table Browser.
 3. **Critical built-in layout sync caveat (`case 2` stops before `case 3`):**
    - Because `EnsureLayouts()` stops as soon as `LayoutFolder` supplies any `- ScoreView` layout, VPX 10.9 will **not** load built-in `<VPX 10.9>\plugins\nixie\layouts\` for `ScoreView`.
-   - **Solution:** Copy VPX's built-in non-DMD layouts (`lay16x9-lcd.nix`, `lay192x256-crt.nix`, `lay256x248-crt.nix`, `lay640x480-crt.nix`, `lay4x1-alpha*.nix`, and `Glass-*.webp`) into `LayoutFolder` alongside `default-dmd.nix` / `default-nodmd.nix` — omitting `lay4x1-dmd*.nix` whenever `default-dmd.nix` is active (and restoring `lay4x1-dmd*.nix` if `default-dmd.nix` is removed while `default-nodmd.nix` remains).
+   - **Solution:** Copy VPX's built-in non-DMD layouts (`lay16x9-lcd.nix`, `lay192x256-crt.nix`, `lay256x248-crt.nix`, `lay640x480-crt.nix`, `lay4x1-alpha*.nix`, and `Glass-*.webp`) into `LayoutFolder` alongside `default-dmd.nix` — omitting `lay4x1-dmd*.nix` whenever `default-dmd.nix` is active (and restoring `lay4x1-dmd*.nix` if `default-dmd.nix` is removed).
 4. **Per-table opt-out from a global default:**
    - **Plain DMD opt-out** (e.g., `GKeepDisplays = NONE` on a DMD table): place a minimal `<TableName>.nix` containing `- DMD:` blocks with **no `- Picture:`** element; step 1 overrides step 3 for just that table.
-   - **Blank ScoreView opt-out** (EM / non-DMD table skipping `default-nodmd.nix`): set `[ScoreView] ScoreViewOutput = 0` in `<TableName>.ini`.
+   - **Blank ScoreView opt-out** (EM / non-DMD table skipping `default_nodmd.png`): remove the migrator `<TableName>.nix` pointer and set `[ScoreView] ScoreViewOutput = 0` in `<TableName>.ini`.
 5. **Static images only:** Nixie's `Picture` visual loads textures (`png`/`jpg`/`webp`), not `.mp4` videos. To use a video as a centralized default, extract a still `.png` frame via `ffmpeg`.
 
 ---

@@ -29,10 +29,12 @@ from .diagnostics import apply_vpx109_ini_fixes, find_vpx109_ini, inspect_vpx109
 from .discovery import BUILTIN_VPM_ALIASES, select_prefix_rom_zip
 from .displays import (
     B2S_OVERLAY_SIDECAR_SUFFIX,
+    DEFAULT_NODMD_IMG_STEM,
     INI_DELETE_KEY,
     DisplayMonitor,
     DmdDeviceOverride,
     NixieDefaultsStatus,
+    _atomic_write_bytes,
     _directb2s_tail_has_overlay,
     build_scoreview_override,
     detect_windows_monitors,
@@ -48,6 +50,7 @@ from .displays import (
     load_vpx109_display_origins,
     manage_b2s_overlays,
     merge_ini_section,
+    nix_relative_image_path,
     render_nix_layout,
     resolve_cabinet_monitors,
     resolve_default_dmd_cutout,
@@ -81,6 +84,7 @@ from .pup import (
 from .scoreview import (
     B2S_BACKGLASS_INI_SETTINGS,
     B2S_SCOREVIEW_INI_SETTINGS,
+    GLOBAL_DEFAULT_SCOREVIEW_INI_CLEANUP,
     NIXIE_SCOREVIEW_INI_SETTINGS,
     PLAIN_SCOREVIEW_INI_CLEANUP,
     PUP_BACKGLASS_INI_CLEANUP,
@@ -705,7 +709,7 @@ def scan_109_tables(
             ctx.nixie_defaults is not None and ctx.nixie_defaults.has_dmd_default and ctx.nixie_defaults.ini_matches
         )
         global_nodmd_active = bool(
-            ctx.nixie_defaults is not None and ctx.nixie_defaults.has_nodmd_default and ctx.nixie_defaults.ini_matches
+            ctx.nixie_defaults is not None and ctx.nixie_defaults.has_nodmd_default
         )
 
         policy = resolve_display_policy(
@@ -882,14 +886,21 @@ def scan_109_tables(
         elif pup_dir is not None and pup_is_generated:
             scoreview_mode = "pup-video"
         elif has_nix:
-            scoreview_mode = "plain-dmd" if (not nix_has_pic and nix_has_dmd) else ("nix-nodmd" if (nix_has_dmd is False) else "nix")
-        else:
-            if not sv_disabled and has_dmd and global_dmd_active:
-                scoreview_mode = "global-default-dmd"
-                nix_bg_source = "global-default-dmd"
-            elif not sv_disabled and (not has_dmd) and global_nodmd_active:
+            if not nix_has_pic and nix_has_dmd:
+                scoreview_mode = "plain-dmd"
+            elif nix_has_dmd is False and nix_bg_source == "default-nodmd":
                 scoreview_mode = "global-default-nodmd"
                 nix_bg_source = "global-default-nodmd"
+            elif nix_has_dmd is False:
+                scoreview_mode = "nix-nodmd"
+            else:
+                scoreview_mode = "nix"
+        else:
+            if sv_disabled:
+                scoreview_mode = "blank-nodmd"
+            elif has_dmd and global_dmd_active:
+                scoreview_mode = "global-default-dmd"
+                nix_bg_source = "global-default-dmd"
             else:
                 scoreview_mode = "plain"
 
@@ -1246,9 +1257,15 @@ def plan_109_display_actions(
         or ctx.default_dmd_bg is not None
     )
     global_nodmd_active = bool(
-        (ctx.nixie_defaults is not None and ctx.nixie_defaults.has_nodmd_default and ctx.nixie_defaults.ini_matches)
+        (ctx.nixie_defaults is not None and ctx.nixie_defaults.has_nodmd_default)
         or ctx.default_nodmd_bg is not None
     )
+    nodmd_img_path: Path | None = None
+    if ctx.nixie_defaults is not None and ctx.nixie_defaults.nodmd_image_path:
+        nodmd_img_path = Path(ctx.nixie_defaults.nodmd_image_path)
+    elif ctx.default_nodmd_bg is not None and ctx.nixie_layout_folder is not None:
+        suf = ctx.default_nodmd_bg.suffix.casefold()
+        nodmd_img_path = ctx.nixie_layout_folder / f"{DEFAULT_NODMD_IMG_STEM}{suf if suf in NIX_IMAGE_EXT else '.png'}"
     plans: list[TablePlan] = []
 
     for tbl in tables:
@@ -1354,6 +1371,7 @@ def plan_109_display_actions(
             dmd_disabled=sv_disabled if mode not in {"global-default", "nix", "pup-video"} else False,
             has_global_dmd_default=global_dmd_active,
             has_global_nodmd_default=global_nodmd_active,
+            default_nodmd_image_path=nodmd_img_path,
             dest_b2s=tbl.b2s_path,
             b2s_img_size=tbl.b2s_dmd_img_size,
             canvas=(cw, ch),
@@ -1395,9 +1413,17 @@ def manage_109_save_global_defaults_action(
     keep_existing_dmd_image: bool = False,
     keep_existing_nodmd_image: bool = False,
     update_vpx109_ini: bool = True,
+    existing_tables: Sequence[Table109Status] | None = None,
     dry_run: bool = False,
 ) -> dict[str, Any]:
-    """Create or update centralized ``[Plugin.Nixie] LayoutFolder`` defaults & ``VPinballX.ini``."""
+    """Create or update centralized ``[Plugin.Nixie] LayoutFolder`` defaults & ``VPinballX.ini``.
+
+    ``default-dmd.nix`` lives centrally in ``LayoutFolder`` (only activates when a live DMD exists, so
+    VPX 10.9's Table Browser stays unaffected). The shared ``default_nodmd.<ext>`` image is also stored
+    once in ``LayoutFolder`` and referenced via tiny per-table ``<TableName>.nix`` pointer files only on
+    eligible EM / non-DMD tables (never via a global Picture-only ``default-nodmd.nix`` in
+    ``LayoutFolder``, which would override per-table ScoreView previews in VPX 10.9's Table Browser).
+    """
 
     target_folder = layout_folder or ctx.nixie_layout_folder or resolve_nixie_layout_folder(
         dest_tables, vpx109_ini_path=ctx.vpx109_ini_path
@@ -1428,10 +1454,66 @@ def manage_109_save_global_defaults_action(
         keep_existing_nodmd_image=keep_existing_nodmd_image,
     )
 
+    # Sync tiny per-table <TableName>.nix pointers (bg-source: default-nodmd) on eligible EM / No-DMD tables.
+    nodmd_tables_synced: list[str] = []
+    if dest_tables.is_dir():
+        table_list = list(existing_tables) if existing_tables is not None else scan_109_tables(dest_tables, ctx)
+        for tbl in table_list:
+            nix_p = tbl.table_dir / f"{tbl.stem}.nix"
+            if sync_res.nodmd_active and sync_res.nodmd_image_path is not None:
+                if (
+                    not tbl.has_dmd
+                    and tbl.scoreview_mode in {"plain", "global-default-nodmd", "blank-nodmd"}
+                    and tbl.b2s_overlay_state == "none"
+                    and tbl.pup_dir is None
+                ):
+                    ini_p = tbl.table_dir / f"{tbl.stem}.ini"
+                    ini_vals = read_ini_values(ini_p) if ini_p.is_file() else {}
+                    had_sv_off = ini_vals.get("scoreview", {}).get("scoreviewoutput") == "0"
+                    rel_img = nix_relative_image_path(tbl.table_dir, sync_res.nodmd_image_path)
+                    nix_bytes = render_nix_layout(
+                        cw,
+                        ch,
+                        rel_img,
+                        (0, 0, cw, ch),
+                        table_stem=tbl.stem,
+                        include_dmd=False,
+                        include_picture=True,
+                        bg_source="default-nodmd",
+                    ).encode("utf-8")
+                    already_same = False
+                    if nix_p.is_file():
+                        try:
+                            already_same = nix_p.read_bytes() == nix_bytes
+                        except OSError:
+                            already_same = False
+                    if not already_same or had_sv_off:
+                        if not dry_run:
+                            if not already_same:
+                                _atomic_write_bytes(nix_p, nix_bytes)
+                            if had_sv_off and ini_p.is_file():
+                                updated_ini = merge_ini_section(
+                                    read_text(ini_p), "ScoreView", GLOBAL_DEFAULT_SCOREVIEW_INI_CLEANUP
+                                )
+                                _atomic_write_bytes(ini_p, updated_ini.encode("utf-8"))
+                        if not already_same:
+                            sync_res.written_files.append(nix_p)
+                        if had_sv_off and ini_p.is_file():
+                            sync_res.written_files.append(ini_p)
+                        nodmd_tables_synced.append(tbl.stem)
+            else:
+                if nix_p.is_file() and is_migrator_generated_nix(nix_p):
+                    _nhd, _nhp, bg_src = _read_nix_meta(nix_p)
+                    if bg_src == "default-nodmd":
+                        if not dry_run:
+                            nix_p.unlink(missing_ok=True)
+                        sync_res.removed_files.append(nix_p)
+                        nodmd_tables_synced.append(tbl.stem)
+
     ini_updated = False
     ini_backup = ""
     ini_path = ctx.vpx109_ini_path
-    want_ini_link = sync_res.dmd_active or sync_res.nodmd_active
+    want_ini_link = sync_res.dmd_active
     if update_vpx109_ini and want_ini_link and ini_path is not None and ini_path.is_file():
         chk = inspect_vpx109_ini(
             ini_path,
@@ -1457,6 +1539,7 @@ def manage_109_save_global_defaults_action(
         "written": [str(p) for p in sync_res.written_files],
         "removed": [str(p) for p in sync_res.removed_files],
         "copied_builtins": list(sync_res.copied_builtins),
+        "nodmd_tables_synced": nodmd_tables_synced,
         "warnings": list(sync_res.warnings),
         "ini_updated": ini_updated,
         "ini_backup": ini_backup,

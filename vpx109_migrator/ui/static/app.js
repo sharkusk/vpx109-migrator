@@ -1958,11 +1958,12 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
     default_backgrounds: {
       title: 'Centralized Default ScoreView Backgrounds ([Plugin.Nixie] LayoutFolder)',
       body: `
-        <p>Verified in <strong>Visual Pinball X 10.9.0 RC2</strong>: instead of copying <code>.nix</code> and image files into every table folder, VPX 10.9 reads a single central <code>[Plugin.Nixie] LayoutFolder</code> (default <code>&lt;10.9 Root&gt;\\NixieLayouts</code>) whenever a table has no table-specific <code>&lt;Table&gt;.nix</code>, 3-screen B2S, or PuP ScoreView.</p>
+        <p>Verified in <strong>Visual Pinball X 10.9.0 RC2</strong>: stores your shared default ScoreView images once in <code>&lt;10.9 Root&gt;\\NixieLayouts</code> instead of copying images into every table folder.</p>
         <ul>
-          <li><strong>Automatic With-DMD vs. Without-DMD selection:</strong> VPX's Nixie selector scores matched DMDs at <code>+10</code> and Picture-only layouts at <code>0</code> — so <code>default-dmd.nix</code> automatically wins on DMD tables and Picture-only <code>default-nodmd.nix</code> wins on EM / No-DMD tables.</li>
-          <li><strong>Built-in LCD / CRT / segment layouts preserved:</strong> Our tool automatically copies VPX 10.9's non-DMD layouts from <code>plugins/nixie/layouts/</code> into <code>LayoutFolder</code> so LCD, CRT, and segment tables keep working unchanged.</li>
-          <li><strong>One-place updates:</strong> Changing a default image or adjusting the cutout via <strong>Position Default DMD&hellip;</strong> updates every default table immediately.</li>
+          <li><strong>Default With-DMD (<code>default-dmd.nix</code> in <code>LayoutFolder</code>):</strong> Applied centrally via <code>[Plugin.Nixie] LayoutFolder</code> to every DMD table without 3-screen B2S, PuP, or table-specific media. Only activates when a live DMD is running, so VPX's Table Browser keeps showing each table's own ScoreView artwork.</li>
+          <li><strong>Default Without-DMD (EM / No-DMD tables):</strong> Keeps one shared <code>default_nodmd.png</code> inside <code>NixieLayouts</code> and places a tiny ~150-byte <code>&lt;Table&gt;.nix</code> pointer only on EM / non-DMD tables (avoiding a global Picture-only <code>.nix</code> that would otherwise cover per-table artwork in VPX's Table Browser).</li>
+          <li><strong>Built-in LCD / CRT / segment layouts preserved:</strong> Automatically copies VPX 10.9's non-DMD layouts from <code>plugins/nixie/layouts/</code> into <code>LayoutFolder</code> so LCD, CRT, and segment tables keep working unchanged.</li>
+          <li><strong>One-place updates:</strong> Swapping a default image or adjusting the cutout via <strong>Position Default DMD&hellip;</strong> updates every default table immediately.</li>
         </ul>
       `,
     },
@@ -1993,8 +1994,15 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
   });
   document.addEventListener('keydown', (ev) => {
     if (ev.key === 'Escape') {
-      document.getElementById('info-modal').classList.remove('open');
-      document.getElementById('manage-preview-modal').classList.remove('open');
+      document.getElementById('info-modal')?.classList.remove('open');
+      document.getElementById('manage-preview-modal')?.classList.remove('open');
+      document.getElementById('m109-bulk-switch-modal')?.classList.remove('open');
+      document.getElementById('fs-modal')?.classList.remove('open');
+      const dmdModal = document.getElementById('m109-dmd-pos-modal');
+      if (dmdModal && dmdModal.classList.contains('open')) {
+        if (typeof clearDmdPosMedia === 'function') clearDmdPosMedia();
+        dmdModal.classList.remove('open');
+      }
     }
   });
 
@@ -2188,6 +2196,7 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
       'nix': ['Static PNG (.nix)', 'b-split'],
       'nix-nodmd': ['Picture Only (.nix)', 'b-split'],
       'plain-dmd': ['Plain DMD (Opt-Out)', 'b-empty'],
+      'blank-nodmd': ['ScoreView Off', 'b-empty'],
       'global-default-dmd': ['Global Default (DMD)', 'b-global'],
       'global-default-nodmd': ['Global Default (No-DMD)', 'b-global'],
       'b2s-overlay': ['3-Screen B2S', 'b-ok'],
@@ -2244,6 +2253,7 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
     if (t.scoreview_mode === 'nix' || t.scoreview_mode === 'nix-nodmd') return 'nix';
     if (t.scoreview_mode === 'global-default-dmd' || t.scoreview_mode === 'global-default-nodmd') return 'global-default';
     if (t.scoreview_mode === 'plain-dmd') return 'plain-dmd';
+    if (t.scoreview_mode === 'blank-nodmd') return 'blank-nodmd';
     if (t.scoreview_mode === 'plain') {
       const svOut = (t.ini_priorities && t.ini_priorities.ScoreView && t.ini_priorities.ScoreView.scoreviewoutput) || '';
       if (!t.has_dmd && svOut === '0') return 'blank-nodmd';
@@ -2585,7 +2595,7 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
             <button type="button" class="btn-primary btn-sm" id="insp-btn-expand-dmd">Visual Editor &amp; Auto-Detect&hellip;</button>
           </div>
           <div class="row" style="gap:5px; flex-wrap:wrap;">${tabsHtml}</div>
-          <div class="insp-dmd-box">
+          <div class="insp-dmd-box" style="aspect-ratio:${cw} / ${ch};">
             ${prevUrl ? `<img src="${esc(prevUrl)}" class="dmd-pos-bg" alt="" onerror="this.style.display='none'">` : ''}
             <div class="insp-dmd-rect" style="left:${pctL}%;top:${pctT}%;width:${pctW}%;height:${pctH}%;">${rw}&times;${rh}</div>
           </div>
@@ -3534,10 +3544,13 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
       if (final.some((f) => iou(c, f._box) >= 0.45 || isContainedSliver(c, f._box))) continue;
       const sx = fullW / sw;
       const sy = fullH / sh;
-      const fx = Math.max(0, Math.round(c.x1 * sx));
-      const fy = Math.max(0, Math.round(c.y1 * sy));
-      const fw = Math.max(16, Math.min(fullW - fx, Math.round((c.x2 - c.x1) * sx)));
-      const fh = Math.max(8, Math.min(fullH - fy, Math.round((c.y2 - c.y1) * sy)));
+      let fx = Math.max(0, Math.round(c.x1 * sx));
+      let fy = Math.max(0, Math.round(c.y1 * sy));
+      let fw = Math.max(16, Math.min(fullW - fx, Math.round((c.x2 - c.x1) * sx)));
+      let fh = Math.max(8, Math.min(fullH - fy, Math.round((c.y2 - c.y1) * sy)));
+      if (lockedRatio > 0) {
+        [fx, fy, fw, fh] = snapRectToExactAspect(fx, fy, fw, fh, lockedRatio, fullW, fullH);
+      }
       final.push({
         rect: [fx, fy, fw, fh],
         score: Number(c.score.toFixed(2)),
@@ -3555,6 +3568,25 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
       method: item.method,
       ratio: item.ratio,
     }));
+  }
+
+  function snapRectToExactAspect(x, y, w, h, ratio, cw, ch, minW = 16, minH = 8) {
+    if (!ratio || ratio <= 0) {
+      const rw = Math.max(minW, Math.min(cw, Math.round(w)));
+      const rh = Math.max(minH, Math.min(ch, Math.round(h)));
+      const rx = Math.max(0, Math.min(cw - rw, Math.round(x)));
+      const ry = Math.max(0, Math.min(ch - rh, Math.round(y)));
+      return [rx, ry, rw, rh];
+    }
+    const cx = x + w / 2;
+    const cy = y + h / 2;
+    const maxH = Math.max(minH, Math.min(ch, Math.floor(cw / ratio)));
+    const targetH = Math.round(((w / ratio) + h) / 2);
+    const rh = Math.max(minH, Math.min(maxH, targetH));
+    const rw = Math.round(rh * ratio);
+    const rx = Math.max(0, Math.min(cw - rw, Math.round(cx - rw / 2)));
+    const ry = Math.max(0, Math.min(ch - rh, Math.round(cy - rh / 2)));
+    return [rx, ry, rw, rh];
   }
 
   function applyDmdAutoDetectMatch(idx) {
@@ -3791,7 +3823,7 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
     document.getElementById('dmd-pos-y').value = info.rect[1];
     document.getElementById('dmd-pos-w').value = info.rect[2];
     document.getElementById('dmd-pos-h').value = info.rect[3];
-    document.getElementById('dmd-pos-aspect').value = 'free';
+    document.getElementById('dmd-pos-aspect').value = '4';
 
     const presetsWrap = document.getElementById('dmd-pos-presets-wrap');
     const p = m109DmdPresets || {};
@@ -3996,16 +4028,22 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
           nh = bottom - ny;
         }
         if (lockAspect > 0) {
+          const maxH = Math.max(minH, Math.min(drag.ch, Math.floor(drag.cw / lockAspect)));
           if (m === 'n' || m === 's') {
-            nw = Math.max(minW, Math.min(drag.cw, Math.round(nh * lockAspect)));
+            nh = Math.max(minH, Math.min(maxH, nh));
+            nw = Math.round(nh * lockAspect);
             nx = Math.max(0, Math.min(drag.cw - nw, Math.round(drag.x0 + (drag.w0 - nw) / 2)));
+            if (m === 'n') ny = Math.max(0, (drag.y0 + drag.h0) - nh);
           } else {
-            nh = Math.max(minH, Math.min(drag.ch, Math.round(nw / lockAspect)));
+            nh = Math.max(minH, Math.min(maxH, Math.round(nw / lockAspect)));
+            nw = Math.round(nh * lockAspect);
+            if (m.includes('w')) nx = Math.max(0, (drag.x0 + drag.w0) - nw);
             if (m.includes('n')) {
               ny = Math.max(0, (drag.y0 + drag.h0) - nh);
             } else if (ny + nh > drag.ch) {
-              nh = drag.ch - ny;
-              nw = Math.max(minW, Math.round(nh * lockAspect));
+              nh = Math.max(minH, drag.ch - ny);
+              nw = Math.round(nh * lockAspect);
+              if (m.includes('w')) nx = Math.max(0, (drag.x0 + drag.w0) - nw);
             }
           }
         }
@@ -4035,10 +4073,16 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
     const aspectRaw = document.getElementById('dmd-pos-aspect').value;
     if (aspectRaw === 'free') return;
     const ratio = Number(aspectRaw);
+    const cw = Math.max(1, Number(info.canvas[0]) || 1920);
     const ch = Math.max(1, Number(info.canvas[1]) || 1080);
+    const x = Math.max(0, parseInt(document.getElementById('dmd-pos-x').value, 10) || 0);
     const y = Math.max(0, parseInt(document.getElementById('dmd-pos-y').value, 10) || 0);
     const w = Math.max(1, parseInt(document.getElementById('dmd-pos-w').value, 10) || 1);
-    const nh = Math.max(8, Math.min(ch - y, Math.round(w / ratio)));
+    const h = Math.max(1, parseInt(document.getElementById('dmd-pos-h').value, 10) || 1);
+    const [nx, ny, nw, nh] = snapRectToExactAspect(x, y, w, h, ratio, cw, ch);
+    document.getElementById('dmd-pos-x').value = nx;
+    document.getElementById('dmd-pos-y').value = ny;
+    document.getElementById('dmd-pos-w').value = nw;
     document.getElementById('dmd-pos-h').value = nh;
     updateDmdPosPreview(false, false);
   });
@@ -4081,14 +4125,11 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
       const curW = Math.max(1, parseInt(document.getElementById('dmd-pos-w').value, 10) || 1);
       const curH = Math.max(1, parseInt(document.getElementById('dmd-pos-h').value, 10) || 1);
       const frac = Number(btn.dataset.qsize) || 0.86;
-      const aspectRaw = (document.getElementById('dmd-pos-aspect') || {}).value || 'free';
+      const aspectRaw = (document.getElementById('dmd-pos-aspect') || {}).value || '4';
       const ratio = aspectRaw === 'free' ? 4 : Number(aspectRaw);
-      let nw = Math.max(16, Math.min(cw, Math.round(cw * frac)));
-      let nh = Math.max(8, Math.round(nw / ratio));
-      if (nh > ch) {
-        nh = ch;
-        nw = Math.max(16, Math.min(cw, Math.round(nh * ratio)));
-      }
+      const maxH = Math.max(8, Math.min(ch, Math.floor(cw / ratio)));
+      const nh = Math.max(8, Math.min(maxH, Math.round((cw * frac) / ratio)));
+      const nw = Math.round(nh * ratio);
       // Preserve current center point when resizing
       const cx = curX + curW / 2;
       const cy = curY + curH / 2;
@@ -4176,7 +4217,9 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
   document.getElementById('btn-dmd-pos-apply').addEventListener('click', async () => {
     if (!m109DmdPosCtx) return;
     const applyBtn = document.getElementById('btn-dmd-pos-apply');
+    const origLabel = applyBtn.textContent;
     applyBtn.disabled = true;
+    applyBtn.textContent = 'Saving…';
     try {
       const rx = parseInt(document.getElementById('dmd-pos-x').value, 10) || 0;
       const ry = parseInt(document.getElementById('dmd-pos-y').value, 10) || 0;
@@ -4235,7 +4278,18 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
       showBanner(`Updated ${dmdPosTargetLabel(payload.target)} DMD position for "${payload.stem}" (${payload.x},${payload.y} ${payload.w}×${payload.h}).`, 'ok');
     } catch (err) {
       showBanner(err.message, 'err');
+      const stEl = document.getElementById('dmd-autodetect-status');
+      if (stEl) {
+        stEl.textContent = `Save failed: ${err.message}`;
+        stEl.className = 'dmd-autodetect-status is-warn';
+        stEl.style.display = 'inline-block';
+      }
       applyBtn.disabled = false;
+      applyBtn.textContent = origLabel;
+    } finally {
+      if (!document.getElementById('m109-dmd-pos-modal').classList.contains('open')) {
+        applyBtn.textContent = origLabel;
+      }
     }
   });
 

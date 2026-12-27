@@ -19,6 +19,7 @@ from .displays import (
     INI_DELETE_KEY,
     ScoreViewMigrationPlan,
     _directb2s_tail_has_overlay,
+    nix_relative_image_path,
     render_b2s_dmd_overlay_xml,
     render_b2s_overlay_sidecar_json,
     render_nix_layout,
@@ -1154,6 +1155,7 @@ def plan_scoreview_setup(
     keep_displays_none: bool = False,
     has_global_dmd_default: bool = False,
     has_global_nodmd_default: bool = False,
+    default_nodmd_image_path: Path | None = None,
     dest_b2s: Path | None = None,
     b2s_img_size: tuple[int, int] | None = None,
     canvas: tuple[int, int] = (1920, 1080),
@@ -1416,6 +1418,35 @@ def plan_scoreview_setup(
         return res
 
     if effective_mode == "global-default":
+        if (not has_dmd) and has_global_nodmd_default and default_nodmd_image_path is not None:
+            nix_trs, nix_warns, nix_ok = build_nix_layout_transfers(
+                dest_dir,
+                stem,
+                canvas,
+                (0, 0, canvas[0], canvas[1]),
+                existing_bg_rel=nix_relative_image_path(dest_dir, default_nodmd_image_path),
+                force_update=force_update,
+                skip_unchanged=skip_unchanged,
+                include_dmd=False,
+                include_picture=True,
+                bg_source="default-nodmd",
+            )
+            res.transfers.extend(nix_trs)
+            res.warnings.extend(nix_warns)
+            res.used_nix = nix_ok
+            res.transfers.extend(
+                build_fulldmd_cleanup_transfers(
+                    dest_dir,
+                    stem,
+                    remove_pup=True,
+                    remove_nix=False,
+                    preserve_video_src=preserve_video_src,
+                    reason_suffix=" (using shared Default Without-DMD background)",
+                )
+            )
+            res.scoreview_ini = dict(GLOBAL_DEFAULT_SCOREVIEW_INI_CLEANUP)
+            res.scoreview_ini_note = "use shared Default Without-DMD image via per-table .nix"
+            return res
         res.transfers.extend(
             build_fulldmd_cleanup_transfers(
                 dest_dir,
@@ -1501,11 +1532,15 @@ def plan_scoreview_setup(
         return res
 
     # 7. Standard table FullDMD: Static PNG (.nix) from table media
+    # When dmd_disabled=True (e.g. DmdDevice.ini enabled=false), has_dmd is False so a Picture-only .nix
+    # hides the DMD while displaying the artwork instead of turning the ScoreView screen completely black.
     if (
         effective_mode in {"nix", "pup-video"}
         and not keep_displays_none
-        and not dmd_disabled
-        and (table_static_img is not None or table_video_bg is not None or existing_nix_bg_rel is not None)
+        and (
+            (not dmd_disabled and (table_static_img is not None or table_video_bg is not None or existing_nix_bg_rel is not None))
+            or (dmd_disabled and (table_static_img is not None or existing_nix_bg_rel is not None))
+        )
     ):
         nix_trs, nix_warns, nix_ok = build_nix_layout_transfers(
             dest_dir,
@@ -1542,7 +1577,45 @@ def plan_scoreview_setup(
             res.scoreview_ini_note = "prefer Static PNG .nix on ScoreView"
             return res
 
-    # 8. Plain DMD or inherit centralized Nixie LayoutFolder
+    # 8. Plain DMD, shared Default Without-DMD pointer .nix, or centralized Nixie LayoutFolder
+    # Note: even when dmd_disabled=True (DmdDevice.ini enabled=false), a Picture-only .nix hides the DMD
+    # while showing the Default Without-DMD image instead of leaving ScoreView completely black.
+    if (
+        (not has_dmd)
+        and has_global_nodmd_default
+        and default_nodmd_image_path is not None
+        and not keep_displays_none
+    ):
+        nix_trs, nix_warns, nix_ok = build_nix_layout_transfers(
+            dest_dir,
+            stem,
+            canvas,
+            (0, 0, canvas[0], canvas[1]),
+            existing_bg_rel=nix_relative_image_path(dest_dir, default_nodmd_image_path),
+            force_update=force_update,
+            skip_unchanged=skip_unchanged,
+            include_dmd=False,
+            include_picture=True,
+            bg_source="default-nodmd",
+        )
+        res.transfers.extend(nix_trs)
+        res.warnings.extend(nix_warns)
+        res.used_nix = nix_ok
+        res.transfers.extend(
+            build_fulldmd_cleanup_transfers(
+                dest_dir,
+                stem,
+                remove_pup=True,
+                remove_nix=False,
+                preserve_video_src=preserve_video_src,
+                reason_suffix=" (using shared Default Without-DMD background)",
+            )
+        )
+        res.transfers.extend(deferred_unpatch_trs)
+        res.scoreview_ini = dict(GLOBAL_DEFAULT_SCOREVIEW_INI_CLEANUP)
+        res.scoreview_ini_note = "use shared Default Without-DMD image via per-table .nix"
+        return res
+
     res.transfers.extend(
         build_fulldmd_cleanup_transfers(
             dest_dir,
@@ -1555,7 +1628,7 @@ def plan_scoreview_setup(
         )
     )
     res.transfers.extend(deferred_unpatch_trs)
-    if (has_dmd and has_global_dmd_default) or ((not has_dmd) and has_global_nodmd_default):
+    if has_dmd and has_global_dmd_default:
         res.scoreview_ini = dict(GLOBAL_DEFAULT_SCOREVIEW_INI_CLEANUP)
         res.scoreview_ini_note = "clear competing ScoreView priorities to inherit centralized Nixie LayoutFolder"
     else:

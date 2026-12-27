@@ -1022,6 +1022,19 @@ def run(args: argparse.Namespace) -> int:
         )
         for w in nlf_res.warnings:
             print(f"  Note: {w}")
+        if (
+            not dry_run
+            and nlf_res.dmd_active
+            and cabinet.vpx109_ini_check is not None
+            and cabinet.vpx109_ini_check.exists
+            and not cabinet.vpx109_ini_check.off_cabinet
+            and cabinet.vpx109_ini_check.ini_path is not None
+            and cabinet.vpx109_ini_check.ini_path.is_file()
+        ):
+            nlf_fixes = [fx for fx in cabinet.vpx109_ini_check.fixes if fx.id == "nixie_layout_folder" and fx.needs_fix]
+            if nlf_fixes:
+                bak_nlf, _cnt = apply_vpx109_ini_fixes(cabinet.vpx109_ini_check.ini_path, nlf_fixes)
+                print(f"  Updated [Plugin.Nixie] LayoutFolder in {cabinet.vpx109_ini_check.ini_path} (backup: {bak_nlf.name})")
 
     if getattr(args, "fix_vpx109_ini", False):
         ini_chk = cabinet.vpx109_ini_check

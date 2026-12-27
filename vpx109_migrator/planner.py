@@ -31,6 +31,8 @@ from .discovery import load_aliases, select_prefix_rom_zip
 from .displays import (
     B2S_OVERLAY_SIDECAR_SUFFIX,
     DisplayMonitor,
+    DEFAULT_NODMD_IMG_STEM,
+    NIX_IMAGE_EXT,
     DmdDeviceOverride,
     INI_DELETE_KEY,
     ScoreViewMigrationPlan,
@@ -988,6 +990,11 @@ def _table_file_transfers(
     )
     has_global_dmd_default = bool((not is_desktop) and cabinet.default_dmd_bg is not None)
     has_global_nodmd_default = bool((not is_desktop) and cabinet.default_nodmd_bg is not None)
+    default_nodmd_img_dest: Path | None = None
+    if has_global_nodmd_default and cabinet.nixie_layout_folder is not None and cabinet.default_nodmd_bg is not None:
+        suf = cabinet.default_nodmd_bg.suffix.casefold()
+        img_ext = suf if suf in NIX_IMAGE_EXT else ".png"
+        default_nodmd_img_dest = cabinet.nixie_layout_folder / f"{DEFAULT_NODMD_IMG_STEM}{img_ext}"
     policy = resolve_display_policy(
         pup_screens=pup_screens,
         is_native_pupdmd=is_pupdmd_table,
@@ -1045,6 +1052,7 @@ def _table_file_transfers(
             keep_displays_none=keep_displays_none,
             has_global_dmd_default=has_global_dmd_default,
             has_global_nodmd_default=has_global_nodmd_default,
+            default_nodmd_image_path=default_nodmd_img_dest,
             dest_b2s=b2s_tr.dest if b2s_tr is not None else None,
             b2s_img_size=b2s_dmd_img_size,
             canvas=(cw, ch),
@@ -1150,12 +1158,16 @@ def _table_file_transfers(
         elif sv_res.used_nix:
             nix_planned = True
             dmd_ini_handled = True
+            ini_has_sv_off = (
+                ini_dest.is_file()
+                and read_ini_values(ini_dest).get("scoreview", {}).get("scoreviewoutput") == "0"
+            )
             _apply_scoreview_ini(
                 sv_res.scoreview_ini or NIXIE_SCOREVIEW_INI_SETTINGS,
                 sv_res.scoreview_ini_note or "Priority.Nixie=40 (Static PNG .nix FullDMD)",
                 "Prioritize Nixie static FullDMD layout on ScoreView",
                 "Nixie FullDMD",
-                force_update=bool(cabinet.force_dmd_ini) or ini_needs_nixie_scoreview_fix(ini_dest),
+                force_update=bool(cabinet.force_dmd_ini) or ini_needs_nixie_scoreview_fix(ini_dest) or ini_has_sv_off,
             )
             plan.warnings.append(
                 f"generated {plan.stem}.nix ({sv_res.scoreview_ini_note}; cutout {cut_x},{cut_y} {cut_w}x{cut_h})"

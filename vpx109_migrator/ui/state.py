@@ -1417,7 +1417,7 @@ class MigratorAppState:
                     cw, ch, dx, dy, dw, dh = cab.default_dmd_cutout
                     if cab.default_dmd_rect is not None:
                         dx, dy, dw, dh = cab.default_dmd_rect
-                    core.sync_nixie_layout_folder(
+                    nlf_res = core.sync_nixie_layout_folder(
                         cab.nixie_layout_folder,
                         default_dmd_bg=cab.default_dmd_bg,
                         default_nodmd_bg=cab.default_nodmd_bg,
@@ -1431,6 +1431,19 @@ class MigratorAppState:
                         ffmpeg_path=cab.ffmpeg_path,
                         dry_run=False,
                     )
+                    # Auto-link [Plugin.Nixie] LayoutFolder in local VPinballX.ini when default-dmd.nix is active
+                    ini_chk = cab.vpx109_ini_check
+                    if (
+                        nlf_res.dmd_active
+                        and ini_chk is not None
+                        and ini_chk.exists
+                        and not ini_chk.off_cabinet
+                        and ini_chk.ini_path is not None
+                        and ini_chk.ini_path.is_file()
+                    ):
+                        nlf_fixes = [fx for fx in ini_chk.fixes if fx.id == "nixie_layout_folder" and fx.needs_fix]
+                        if nlf_fixes:
+                            core.apply_vpx109_ini_fixes(ini_chk.ini_path, nlf_fixes)
                 except Exception:
                     pass
 
@@ -1832,6 +1845,39 @@ class MigratorAppState:
                 self.job["error"] = str(exc)
                 self.job["message"] = f"10.9 scan failed: {exc}"
 
+    def _refresh_manage109_tables(
+        self,
+        ctx: core.Manage109Context,
+        *,
+        stems: Sequence[str] | None = None,
+    ) -> list[core.Table109Status]:
+        """Incrementally rescan only changed 10.9 table stems (falling back to full scan when empty)."""
+        clean_stems = [s for s in (stems or ()) if s]
+        with self.lock:
+            existing = list(self.manage109_tables)
+        if clean_stems and existing:
+            updated = core.scan_109_tables(ctx.dest_tables, ctx, only=clean_stems)
+            by_key = {t.stem.casefold(): t for t in updated}
+            merged: list[core.Table109Status] = []
+            seen: set[str] = set()
+            for old in existing:
+                k = old.stem.casefold()
+                if k in by_key:
+                    merged.append(by_key[k])
+                    seen.add(k)
+                else:
+                    merged.append(old)
+            for k, t in by_key.items():
+                if k not in seen:
+                    merged.append(t)
+            with self.lock:
+                self.manage109_tables = merged
+            return merged
+        fresh = core.scan_109_tables(ctx.dest_tables, ctx)
+        with self.lock:
+            self.manage109_tables = fresh
+        return fresh
+
     def manage109_display(
         self,
         *,
@@ -1883,9 +1929,8 @@ class MigratorAppState:
             "result": res,
         }
         if not dry_run:
-            fresh = core.scan_109_tables(ctx.dest_tables, ctx)
-            with self.lock:
-                self.manage109_tables = fresh
+            touched = [p.stem for p in plans]
+            fresh = self._refresh_manage109_tables(ctx, stems=touched or stems)
             payload["scan"] = self._manage109_summary(ctx.dest_tables, fresh, ctx, self.last_vpx109_ini_check)
         return payload
 
@@ -1932,6 +1977,9 @@ class MigratorAppState:
         dmd_str = (default_dmd_bg if default_dmd_bg is not None else str(opts_snap.get("default_dmd_bg") or "")).strip()
         nodmd_str = (default_nodmd_bg if default_nodmd_bg is not None else str(opts_snap.get("default_nodmd_bg") or "")).strip()
         nlf_str = (nixie_layout_folder if nixie_layout_folder is not None else str(opts_snap.get("nixie_layout_folder") or "")).strip()
+        prev_dmd_active = bool(ctx.nixie_defaults and ctx.nixie_defaults.has_dmd_default and ctx.nixie_defaults.ini_matches)
+        with self.lock:
+            cached_tables = list(self.manage109_tables) if self.manage109_tables else None
 
         res = core.manage_109_save_global_defaults_action(
             dest,
@@ -1943,10 +1991,11 @@ class MigratorAppState:
             keep_existing_dmd_image=bool(keep_existing_dmd_image),
             keep_existing_nodmd_image=bool(keep_existing_nodmd_image),
             update_vpx109_ini=bool(update_vpx109_ini),
+            existing_tables=cached_tables,
             dry_run=bool(dry_run),
         )
         if not dry_run:
-            # Refresh context + rescan Manage 10.9 tables so Global Default badges update immediately
+            # Refresh context + incrementally update affected tables (instant when only DMD rect changed)
             ctx.pup_off_fallback = bool(opts_snap.get("pup_off_fallback", True)) and ctx.cabinet_profile != "desktop"
             ctx.default_dmd_bg = Path(dmd_str) if dmd_str else None
             ctx.default_nodmd_bg = Path(nodmd_str) if nodmd_str else None
@@ -1957,15 +2006,33 @@ class MigratorAppState:
                 vpx109_ini_path=ctx.vpx109_ini_path,
                 builtin_source_dir=core.find_vpx109_builtin_nixie_layouts(dest),
             )
+            new_dmd_active = bool(ctx.nixie_defaults.has_dmd_default and ctx.nixie_defaults.ini_matches)
+            if res.get("ini_updated") and ctx.vpx109_ini_path is not None and ctx.vpx109_ini_path.is_file():
+                try:
+                    self.last_vpx109_ini_check = core.inspect_vpx109_ini(
+                        ctx.vpx109_ini_path,
+                        dest_tables=dest,
+                        dof_check=self.last_dof_check,
+                        cabinet_profile=ctx.cabinet_profile,
+                        nixie_layout_folder=ctx.nixie_layout_folder if ctx.nixie_defaults.has_dmd_default else None,
+                    )
+                except Exception:
+                    pass
             try:
                 core.save_last_scan_options(dest, opts_snap)
             except OSError:
                 pass
             if self.manage109_ctx is not None:
-                fresh = core.scan_109_tables(dest, ctx)
+                nodmd_touched = list(res.get("nodmd_tables_synced") or [])
+                if prev_dmd_active != new_dmd_active:
+                    fresh = self._refresh_manage109_tables(ctx)
+                elif nodmd_touched:
+                    fresh = self._refresh_manage109_tables(ctx, stems=nodmd_touched)
+                else:
+                    with self.lock:
+                        fresh = list(self.manage109_tables)
                 with self.lock:
                     self.manage109_ctx = ctx
-                    self.manage109_tables = fresh
                 res["scan"] = self._manage109_summary(dest, fresh, ctx, self.last_vpx109_ini_check)
         res["options"] = opts_snap
         return res
@@ -2051,9 +2118,7 @@ class MigratorAppState:
         )
         payload: dict[str, Any] = {"action": action, "dry_run": dry_run, "result": res}
         if not dry_run:
-            fresh = core.scan_109_tables(ctx.dest_tables, ctx)
-            with self.lock:
-                self.manage109_tables = fresh
+            fresh = self._refresh_manage109_tables(ctx, stems=stems)
             payload["scan"] = self._manage109_summary(ctx.dest_tables, fresh, ctx, self.last_vpx109_ini_check)
         return payload
 
@@ -2094,9 +2159,8 @@ class MigratorAppState:
         res = core.execute_109_plans(plans, dry_run=dry_run)
         payload: dict[str, Any] = {"dry_run": dry_run, "result": res}
         if not dry_run:
-            fresh = core.scan_109_tables(ctx.dest_tables, ctx)
-            with self.lock:
-                self.manage109_tables = fresh
+            touched = [p.stem for p in plans]
+            fresh = self._refresh_manage109_tables(ctx, stems=touched or stems)
             payload["scan"] = self._manage109_summary(ctx.dest_tables, fresh, ctx, self.last_vpx109_ini_check)
         return payload
 
@@ -2141,9 +2205,7 @@ class MigratorAppState:
         )
         payload: dict[str, Any] = {"dry_run": dry_run, "result": res}
         if not dry_run:
-            fresh = core.scan_109_tables(ctx.dest_tables, ctx)
-            with self.lock:
-                self.manage109_tables = fresh
+            fresh = self._refresh_manage109_tables(ctx, stems=stems)
             payload["scan"] = self._manage109_summary(ctx.dest_tables, fresh, ctx, self.last_vpx109_ini_check)
         return payload
 
@@ -2173,9 +2235,7 @@ class MigratorAppState:
         )
         payload: dict[str, Any] = {"dry_run": dry_run, "result": res}
         if not dry_run:
-            fresh = core.scan_109_tables(ctx.dest_tables, ctx)
-            with self.lock:
-                self.manage109_tables = fresh
+            fresh = self._refresh_manage109_tables(ctx, stems=[stem])
             payload["scan"] = self._manage109_summary(ctx.dest_tables, fresh, ctx, self.last_vpx109_ini_check)
         return payload
 
