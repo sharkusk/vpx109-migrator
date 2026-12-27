@@ -37,6 +37,7 @@ from .displays import (
     INI_DELETE_KEY,
     ScoreViewMigrationPlan,
     build_scoreview_override,
+    detect_table_colorization,
     detect_windows_monitors,
     directb2s_dmd_image_size,
     directb2s_dmd_info,
@@ -69,6 +70,7 @@ from .scoreview import (
     ini_needs_b2s_scoreview_fix,
     ini_needs_nixie_scoreview_fix,
     ini_needs_pup_scoreview_fix,
+    is_fullframe_b2s_dmd_image,
     is_native_pupdmd_script,
     plan_scoreview_setup,
     resolve_cutout_with_override,
@@ -724,6 +726,11 @@ def _table_file_transfers(
         if ((not is_desktop) and b2s_tr is not None and b2s_tr.source is not None)
         else None
     )
+    has_colorization = any(
+        tr.kind in {"serum", "vni", "pac_convert"}
+        and tr.dest.suffix.casefold() in (SERUM_EXT | VNI_EXT | {".fsq"})
+        for tr in plan.transfers
+    ) or (dest.is_dir() and bool(detect_table_colorization(dest)))
     b2s_duplicate_bg_dmd = bool(b2s_insp is not None and b2s_insp.is_duplicate_bg_dmd)
     b2s_has_bg_only_scores = bool(b2s_insp is not None and b2s_insp.has_backglass_only_scores)
     if (
@@ -740,13 +747,18 @@ def _table_file_transfers(
     else:
         b2s_has_3rd_dmd, b2s_self_contained_dmd = False, False
     b2s_dmd_img_size: tuple[int, int] | None = None
-    if (
-        b2s_has_3rd_dmd
-        and not b2s_self_contained_dmd
-        and b2s_tr is not None
-        and b2s_tr.source is not None
-    ):
+    if b2s_has_3rd_dmd and b2s_tr is not None and b2s_tr.source is not None:
         b2s_dmd_img_size = directb2s_dmd_image_size(b2s_tr.source)
+    if (
+        has_colorization
+        and b2s_insp is not None
+        and b2s_insp.has_dmd_scores
+        and not b2s_insp.has_sv_overlay
+        and is_fullframe_b2s_dmd_image(b2s_dmd_img_size)
+    ):
+        # Colorized segmented ROM (Serum/VNI) on a full-frame 3-screen B2S speaker panel:
+        # default to B2S + ScoreView <DMD> overlay so the colorized DMD renders on the 3rd screen.
+        b2s_self_contained_dmd = False
 
     def _find_dmd_bg_media() -> tuple[Path | None, Path | None, str | None]:
         """Return ``(static_img_src, video_src, existing_dest_rel)`` for the in-game ScoreView background.
@@ -988,7 +1000,7 @@ def _table_file_transfers(
         )
     is_pupdmd_table = is_native_pupdmd_script(script_text, info.uses_vpinmame)
     b2s_bg_score_hides_dmd = bool(
-        b2s_has_bg_only_scores and not info.uses_flex_or_ultradmd and not is_pupdmd_table
+        b2s_has_bg_only_scores and not info.uses_flex_or_ultradmd and not is_pupdmd_table and not has_colorization
     )
     dmd_is_disabled = bool((matched_dmd_ov and matched_dmd_ov.enabled is False) or b2s_bg_score_hides_dmd)
     has_dmd = table_has_dmd(

@@ -37,6 +37,7 @@ from .displays import (
     _atomic_write_bytes,
     _directb2s_tail_has_overlay,
     build_scoreview_override,
+    detect_table_colorization,
     detect_windows_monitors,
     directb2s_dmd_image_size,
     directb2s_dmd_info,
@@ -283,6 +284,10 @@ class Table109Status:
     is_native_pupdmd: bool = False
     has_dmd: bool = True
     dmd_visible: bool = True
+    has_colorization: bool = False
+    colorization_kind: str = ""
+    b2s_has_3rd_dmd: bool = False
+    b2s_can_overlay: bool = False
     b2s_self_contained: bool = False
     b2s_duplicate_bg_dmd: bool = False
     b2s_has_backglass_scores: bool = False
@@ -725,21 +730,29 @@ def scan_109_tables(
                 and not ps_real.has_injected_bg
             )
         )
+        colorization_kind = detect_table_colorization(table_dir)
+        has_colorization = bool(colorization_kind)
+        sv_has_nixie_prio = sv_ini.get("priority.nixie") == "40"
         b2s_overlay_state = "none"
         b2s_dmd_img_size: tuple[int, int] | None = None
         b2s_dmd_rect: tuple[int, int, int, int] | None = None
         b2s_has_3rd_dmd = False
+        b2s_can_overlay = False
         is_b2s_self_contained = False
         b2s_scoreview_claimed = False
         b2s_duplicate_bg_dmd = False
         b2s_has_backglass_scores = False
+        b2s_has_dmd_scores = False
         has_tail_ov = False
         sidecar_exists = False
         if b2s_path is not None:
             b2s_insp = directb2s_inspect(b2s_path)
             b2s_duplicate_bg_dmd = b2s_insp.is_duplicate_bg_dmd
             b2s_has_backglass_scores = bool(
-                b2s_insp.has_backglass_only_scores and not info.uses_flex_or_ultradmd and not is_native_pupdmd
+                b2s_insp.has_backglass_only_scores
+                and not info.uses_flex_or_ultradmd
+                and not is_native_pupdmd
+                and not has_colorization
             )
             has_tail_ov = _directb2s_tail_has_overlay(b2s_path)
             sidecar_exists = (table_dir / f"{stem}{B2S_OVERLAY_SIDECAR_SUFFIX}").is_file()
@@ -750,11 +763,28 @@ def scan_109_tables(
                     or b2s_insp.has_dmd_scores
                     or b2s_insp.has_sv_overlay
                 )
+                b2s_has_dmd_scores = bool(b2s_insp.has_dmd_scores)
                 has_dmd_scores = bool(b2s_insp.has_dmd_scores or b2s_insp.has_sv_overlay)
                 b2s_has_3rd_dmd = bool(has_dmd_img)
-                is_b2s_self_contained = bool(has_dmd_scores and not has_tail_ov)
                 if has_dmd_img:
                     b2s_dmd_img_size = directb2s_dmd_image_size(b2s_path)
+                b2s_fullframe = is_fullframe_b2s_dmd_image(b2s_dmd_img_size)
+                b2s_can_overlay = bool(b2s_has_3rd_dmd and b2s_fullframe)
+                is_b2s_self_contained = bool(has_dmd_scores and not has_tail_ov)
+                if has_colorization and b2s_has_dmd_scores and not has_tail_ov:
+                    if b2s_fullframe:
+                        # Colorized segmented ROM (Serum/VNI) on a full-frame 3-screen B2S speaker panel:
+                        # default to B2S + ScoreView <DMD> overlay (user can also switch to Nixie or PuP).
+                        is_b2s_self_contained = False
+                        notes.append(
+                            f"Colorized ROM ({colorization_kind}) on 3-screen B2S with built-in segments — "
+                            "defaults to B2S + ScoreView <DMD> overlay (also switchable to Nixie / PuP)"
+                        )
+                    else:
+                        notes.append(
+                            f"Colorized ROM ({colorization_kind}) detected — switch ScoreView to Static PNG (.nix), "
+                            "Animated Video (PuP-Pack), or Global Default to display the colorized DMD"
+                        )
                 if has_tail_ov:
                     b2s_dmd_rect = _read_b2s_dmd_rect(b2s_path)
                 b2s_scoreview_claimed = bool(
@@ -767,12 +797,24 @@ def scan_109_tables(
                     )
                 )
 
-        has_dmd = table_has_dmd(
-            info,
-            combined_script,
-            rom=rom,
-            dmd_disabled=(sv_disabled or b2s_has_backglass_scores),
-            is_native_pupdmd=is_native_pupdmd,
+        user_overrode_b2s = bool(
+            b2s_has_3rd_dmd
+            and not sv_has_b2s_prio
+            and (
+                (pup_is_generated and sv_has_pup_prio)
+                or (not has_tail_ov and (sv_has_nixie_prio or sv_disabled))
+            )
+        )
+        has_dmd = bool(
+            has_colorization
+            and not sv_disabled
+            or table_has_dmd(
+                info,
+                combined_script,
+                rom=rom,
+                dmd_disabled=(sv_disabled or b2s_has_backglass_scores),
+                is_native_pupdmd=is_native_pupdmd,
+            )
         )
         ini_priorities: dict[str, dict[str, str]] = {}
         sv_prio_out = {
@@ -804,11 +846,11 @@ def scan_109_tables(
             pup_screens=ps_real,
             is_native_pupdmd=is_native_pupdmd,
             has_b2s=b2s_path is not None,
-            b2s_has_3rd_dmd=b2s_has_3rd_dmd,
+            b2s_has_3rd_dmd=(b2s_has_3rd_dmd and not user_overrode_b2s),
             b2s_self_contained_dmd=is_b2s_self_contained,
             b2s_dmd_img_size=b2s_dmd_img_size,
             b2s_is_parked=pup_claims_scoreview,
-            b2s_scoreview_claimed=b2s_scoreview_claimed,
+            b2s_scoreview_claimed=(b2s_scoreview_claimed and not user_overrode_b2s),
             dmd_disabled=(sv_disabled or b2s_has_backglass_scores),
             scoreview_disabled=sv_disabled,
             topper_on_scoreview=bool(
@@ -820,6 +862,13 @@ def scan_109_tables(
             has_table_media=bg_media is not None,
             has_global_dmd_default=global_dmd_active,
         )
+        b2s_fb_capable = bool(
+            b2s_path is not None
+            and b2s_has_3rd_dmd
+            and not b2s_duplicate_bg_dmd
+            and not sv_disabled
+            and (is_b2s_self_contained or b2s_can_overlay or b2s_has_backglass_scores)
+        )
         if b2s_path is not None and not b2s_duplicate_bg_dmd:
             if has_tail_ov:
                 b2s_overlay_state = "active" if sidecar_exists else "native"
@@ -827,10 +876,14 @@ def scan_109_tables(
                 b2s_overlay_state = "native"
             elif sidecar_exists:
                 b2s_overlay_state = "needs_reapply"
+            elif has_colorization and b2s_has_dmd_scores and policy.b2s_type_b_fullframe:
+                # Colorized segmented ROM (Serum/VNI) on full-frame 3-screen B2S speaker panel:
+                # default to B2S + ScoreView <DMD> overlay even when Priority.B2S = 40 was already set.
+                b2s_overlay_state = "eligible"
             elif b2s_has_3rd_dmd and (sv_has_b2s_prio or (policy.use_b2s_scoreview and not policy.b2s_type_b_fullframe)):
                 # Non-DMD or non-full-frame 3-screen B2S artwork/speaker panel (e.g. classic alphanumeric/EM tables)
                 b2s_overlay_state = "native"
-            elif policy.b2s_type_b_fullframe:
+            elif policy.b2s_type_b_fullframe or (b2s_can_overlay and not user_overrode_b2s):
                 b2s_overlay_state = "eligible"
 
         # Check for unconverted encrypted .pac colorizations inside 10.9 vni/
@@ -1026,7 +1079,7 @@ def scan_109_tables(
         pup_off_supported = bool((not is_desktop) and scoreview_mode in {"pup-real", "pup-video"})
         pup_off_mode = "na" if is_desktop else "same"
         if pup_off_supported:
-            if sv_ini.get("priority.b2s") == "35" and b2s_path is not None and policy.b2s_fallback_capable:
+            if sv_ini.get("priority.b2s") == "35" and b2s_path is not None and b2s_fb_capable:
                 if has_tail_ov:
                     pup_off_mode = "b2s-overlay"
                 elif is_b2s_self_contained:
@@ -1168,7 +1221,7 @@ def scan_109_tables(
                 "canvas": [iw, ih],
                 "rect": [cur_b2s_rect[0], cur_b2s_rect[1], cur_b2s_rect[2], cur_b2s_rect[3]],
                 "has_overlay": b2s_dmd_rect is not None,
-                "is_pup_fallback": bool(pup_dir is not None and not pup_is_generated),
+                "is_pup_fallback": bool(scoreview_mode in {"pup-real", "pup-video"}),
             }
         if pup_dir is not None and not is_native_pupdmd and scoreview_mode in {"pup-real", "pup-video"}:
             pup_rect = _read_pup_dmd_rect(pup_dir, cw_def, ch_def)
@@ -1187,6 +1240,10 @@ def scan_109_tables(
             is_native_pupdmd=is_native_pupdmd,
             has_dmd=has_dmd,
             dmd_visible=dmd_visible,
+            has_colorization=has_colorization,
+            colorization_kind=colorization_kind,
+            b2s_has_3rd_dmd=b2s_has_3rd_dmd,
+            b2s_can_overlay=b2s_can_overlay,
             b2s_self_contained=is_b2s_self_contained,
             b2s_duplicate_bg_dmd=b2s_duplicate_bg_dmd,
             b2s_has_backglass_scores=b2s_has_backglass_scores,
@@ -1195,7 +1252,7 @@ def scan_109_tables(
             nix_bg_source=nix_bg_source,
             pup_off_mode=pup_off_mode,
             pup_off_supported=pup_off_supported,
-            b2s_fallback_capable=policy.b2s_fallback_capable,
+            b2s_fallback_capable=b2s_fb_capable,
             ini_priorities=ini_priorities,
             b2s_overlay_state=b2s_overlay_state,
             b2s_path=b2s_path,
@@ -1477,7 +1534,7 @@ def _append_ini_merge(
     plan.transfers.append(ini_tr)
 
 
-_EXTENDED_MANAGE_MODES = {"global-default", "plain-dmd", "blank-nodmd"}
+_EXTENDED_MANAGE_MODES = {"global-default", "plain-dmd", "blank-nodmd", "b2s-overlay", "b2s-native"}
 
 
 def _normalize_manage_mode(raw: str | None) -> str:
@@ -1622,8 +1679,25 @@ def plan_109_display_actions(
                 and not ps_real.has_injected_bg
             )
         )
-        b2s_claimed = (not tbl.b2s_duplicate_bg_dmd) and (
-            tbl.b2s_overlay_state in {"active", "native", "needs_reapply", "eligible"}
+        explicit_b2s_overlay = mode == "b2s-overlay" and tbl.b2s_has_3rd_dmd and not tbl.b2s_duplicate_bg_dmd
+        explicit_b2s_native = mode == "b2s-native" and tbl.b2s_has_3rd_dmd and not tbl.b2s_duplicate_bg_dmd
+        explicit_non_b2s = (
+            tbl.stem.casefold() in ov_map
+            and mode in {"pup-video", "nix", "global-default", "plain-dmd", "blank-nodmd", "none"}
+            and tbl.scoreview_mode != "pup-real"
+        )
+        if explicit_b2s_overlay:
+            dmd_vis = "show"
+        elif explicit_b2s_native:
+            dmd_vis = "hide"
+        b2s_claimed = (
+            (not explicit_non_b2s)
+            and (not tbl.b2s_duplicate_bg_dmd)
+            and (
+                explicit_b2s_overlay
+                or explicit_b2s_native
+                or tbl.b2s_overlay_state in {"active", "native", "needs_reapply", "eligible"}
+            )
         )
         eff_has_dmd = False if dmd_vis == "hide" else (True if dmd_vis == "show" else tbl.has_dmd)
         eff_dmd_disabled = (
@@ -1638,8 +1712,14 @@ def plan_109_display_actions(
                 )
             )
         )
-        b2s_is_self_contained_only = bool(
-            tbl.b2s_self_contained or (tbl.b2s_overlay_state == "native" and dmd_vis != "show")
+        b2s_is_self_contained_only = (
+            False
+            if explicit_b2s_overlay
+            else (
+                True
+                if explicit_b2s_native
+                else bool(tbl.b2s_self_contained or (tbl.b2s_overlay_state == "native" and dmd_vis != "show"))
+            )
         )
         policy = resolve_display_policy(
             pup_screens=ps_real,
@@ -1649,9 +1729,14 @@ def plan_109_display_actions(
             b2s_self_contained_dmd=b2s_is_self_contained_only,
             b2s_dmd_img_size=tbl.b2s_dmd_img_size,
             b2s_is_parked=pup_claims_sv_plan,
-            b2s_scoreview_claimed=(not tbl.b2s_duplicate_bg_dmd)
+            b2s_scoreview_claimed=(not explicit_non_b2s)
+            and (not tbl.b2s_duplicate_bg_dmd)
             and (not pup_claims_sv_plan)
-            and (tbl.b2s_overlay_state in {"active", "native", "needs_reapply"}),
+            and (
+                explicit_b2s_overlay
+                or explicit_b2s_native
+                or tbl.b2s_overlay_state in {"active", "native", "needs_reapply"}
+            ),
             dmd_disabled=eff_dmd_disabled,
             scoreview_disabled=(False if dmd_vis == "show" else sv_disabled),
             topper_on_scoreview=bool(
@@ -1663,6 +1748,14 @@ def plan_109_display_actions(
             has_table_media=tbl.bg_media is not None,
             has_global_dmd_default=global_dmd_active,
         )
+        if explicit_non_b2s and tbl.b2s_fallback_capable:
+            from dataclasses import replace as _dc_replace
+
+            policy = _dc_replace(
+                policy,
+                b2s_fallback_capable=True,
+                b2s_fallback_needs_overlay=bool(tbl.b2s_can_overlay and not tbl.b2s_self_contained and not eff_dmd_disabled),
+            )
 
         preserve_vid = (
             tbl.bg_media
@@ -1685,6 +1778,8 @@ def plan_109_display_actions(
             dmd_disabled=eff_dmd_disabled,
             dmd_visibility_override=dmd_vis,
             b2s_duplicate_bg_dmd=tbl.b2s_duplicate_bg_dmd,
+            prefer_nixie_prio_over_b2s=bool(explicit_non_b2s and tbl.b2s_has_3rd_dmd),
+            strip_b2s_overlay_on_non_b2s=bool(explicit_non_b2s and tbl.b2s_has_3rd_dmd),
             has_global_dmd_default=global_dmd_active,
             has_global_nodmd_default=global_nodmd_active,
             default_nodmd_image_path=nodmd_img_path,
@@ -1697,7 +1792,7 @@ def plan_109_display_actions(
             table_video_bg=tbl.bg_media if tbl.bg_media_kind == "video" else None,
             existing_nix_png=tdir / "medias" / f"(Nixie) {tbl.stem}.png",
             preserve_video_src=preserve_vid
-            if (mode in {"nix", "none", "global-default", "plain-dmd", "blank-nodmd"} or dmd_vis == "hide")
+            if (mode in {"nix", "none", "global-default", "plain-dmd", "blank-nodmd", "b2s-overlay", "b2s-native"} or dmd_vis == "hide")
             else None,
             ffmpeg_path=ctx.ffmpeg,
             force_update=True,

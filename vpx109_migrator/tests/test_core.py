@@ -4171,5 +4171,113 @@ def run_self_test() -> int:
         assert fp_st_after.dmd_visible is False and fp_st_after.needs_attention is False, fp_st_after
         assert fp_st_after.scoreview_preview is not None and fp_st_after.scoreview_preview["kind"] == "nix"
         assert fp_st_after.scoreview_preview["has_media"] is True and fp_st_after.scoreview_preview["rect"] is None
+
+        # 20) Colorized alphanumeric/segmented ROM (Serum .cROMc) on 3-screen B2S with <Score Parent="DMD">
+        #     (e.g. Bad Cats with new full-frame speaker-panel B2S):
+        #     defaults to B2S + ScoreView <DMD> overlay with editable location, AND supports switching
+        #     cleanly to Nixie (.nix), Animated Video (pup-video + B2S fallback), Global Default, and back to B2S.
+        bc_dir = ds_dest_mig / "BadCats_Serum"
+        (bc_dir / "medias").mkdir(parents=True, exist_ok=True)
+        (bc_dir / "serum" / "bcats_l5").mkdir(parents=True, exist_ok=True)
+        (bc_dir / "BadCats_Serum.vpx").write_bytes(
+            build_compound_file(
+                {"GameStg": {"GameData": b'Const cGameName = "bcats_l5"\nLoadVPM "01560000", "S11.VBS", 3.26\n'}}
+            )
+        )
+        (bc_dir / "serum" / "bcats_l5" / "bcats_l5.cROMc").write_bytes(b"SERUM_DUMMY")
+        (bc_dir / "medias" / "(Nixie) BadCats_Serum.png").write_bytes(tiny_png)
+        (bc_dir / "medias" / "(ScoreView) BadCats_Serum.mp4").write_bytes(b"FAKE_MP4")
+        bc_b2s_png = (
+            b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR"
+            + struct.pack(">II", 1280, 720)
+            + b"\x08\x02\x00\x00\x00\x00\x00\x00\x00"
+        )
+        (bc_dir / "BadCats_Serum.directb2s").write_bytes(
+            (
+                '<?xml version="1.0" encoding="utf-8"?>\r\n'
+                '<DirectB2SData Version="1.3">\r\n'
+                '  <DMDType Value="4" />\r\n'
+                '  <Scores><Score Parent="DMD" ID="1" Digits="16" LocX="40" LocY="40" Width="1200" Height="90" /></Scores>\r\n'
+                '  <Images>\r\n'
+                f'    <BackglassImage Value="{base64.b64encode(b"BC_BG_" * 40).decode("ascii")}" />\r\n'
+                f'    <DMDImage Value="{base64.b64encode(bc_b2s_png).decode("ascii")}" />\r\n'
+                '  </Images>\r\n'
+                '</DirectB2SData>\r\n'
+            ).encode("utf-8")
+        )
+        (bc_dir / "BadCats_Serum.ini").write_text("[ScoreView]\nPriority.B2S = 40\n", encoding="utf-8")
+        bc_st0 = scan_109_tables(ds_dest_mig, ds_ctx, only=["BadCats_Serum"])[0]
+        assert bc_st0.has_colorization is True and bc_st0.colorization_kind == "serum", bc_st0
+        assert bc_st0.b2s_self_contained is False and bc_st0.b2s_can_overlay is True, bc_st0
+        assert bc_st0.scoreview_mode == "b2s-needs-overlay" and "b2s" in bc_st0.dmd_targets, bc_st0
+        # Position colorized DMD directly on the new B2S 3rd screen (preserves <Score Parent="DMD"> too)
+        manage_109_update_dmd_position_action(ds_dest_mig, ds_ctx, "BadCats_Serum", "b2s", (130, 420, 1020, 255), dry_run=False)
+        bc_b2s_txt = (bc_dir / "BadCats_Serum.directb2s").read_text(encoding="utf-8")
+        assert 'Parent="DMD"' in bc_b2s_txt and 'Target="ScoreView"' in bc_b2s_txt
+        bc_st_b2s = scan_109_tables(ds_dest_mig, ds_ctx, only=["BadCats_Serum"])[0]
+        assert bc_st_b2s.scoreview_mode == "b2s-overlay" and bc_st_b2s.needs_attention is False, bc_st_b2s
+        assert bc_st_b2s.dmd_targets["b2s"]["rect"] == [130, 420, 1020, 255], bc_st_b2s.dmd_targets
+        # Switch to Static PNG (.nix) -> overrides B2S cleanly without false Priority.B2S warning
+        bc_nix_plans = plan_109_display_actions(
+            [bc_st_b2s], ds_ctx, fulldmd_mode="nix", mode_overrides={"BadCats_Serum": "nix"}
+        )
+        execute_109_plans(bc_nix_plans, dry_run=False)
+        bc_st_nix = scan_109_tables(ds_dest_mig, ds_ctx, only=["BadCats_Serum"])[0]
+        assert bc_st_nix.scoreview_mode == "nix" and bc_st_nix.needs_attention is False, bc_st_nix
+        assert "nix" in bc_st_nix.dmd_targets and bc_st_nix.b2s_has_3rd_dmd is True, bc_st_nix
+        assert "Target=\"ScoreView\"" not in (bc_dir / "BadCats_Serum.directb2s").read_text(encoding="utf-8")
+        # Switch to Animated Video (pup-video) with B2S PuP-Off fallback
+        bc_pup_plans = plan_109_display_actions(
+            [bc_st_nix],
+            ds_ctx,
+            fulldmd_mode="pup-video",
+            mode_overrides={"BadCats_Serum": "pup-video"},
+            pup_off_fallback=True,
+            fallback_overrides={"BadCats_Serum": "b2s"},
+        )
+        execute_109_plans(bc_pup_plans, dry_run=False)
+        bc_st_pup = scan_109_tables(ds_dest_mig, ds_ctx, only=["BadCats_Serum"])[0]
+        assert bc_st_pup.scoreview_mode == "pup-video" and bc_st_pup.pup_off_mode == "b2s-overlay", bc_st_pup
+        assert bc_st_pup.needs_attention is False and "pup" in bc_st_pup.dmd_targets and "b2s" in bc_st_pup.dmd_targets, bc_st_pup
+        # Switch to Global Default -> prefers Nixie over B2S cleanly
+        bc_gd_plans = plan_109_display_actions(
+            [bc_st_pup], ds_ctx, fulldmd_mode="global-default", mode_overrides={"BadCats_Serum": "global-default"}
+        )
+        execute_109_plans(bc_gd_plans, dry_run=False)
+        bc_st_gd = scan_109_tables(ds_dest_mig, ds_ctx, only=["BadCats_Serum"])[0]
+        assert bc_st_gd.scoreview_mode == "global-default-dmd" and bc_st_gd.needs_attention is False, bc_st_gd
+        # Switch back to 3-Screen B2S + DMD Overlay
+        bc_back_plans = plan_109_display_actions(
+            [bc_st_gd], ds_ctx, fulldmd_mode="b2s-overlay", mode_overrides={"BadCats_Serum": "b2s-overlay"}
+        )
+        execute_109_plans(bc_back_plans, dry_run=False)
+        bc_st_back = scan_109_tables(ds_dest_mig, ds_ctx, only=["BadCats_Serum"])[0]
+        assert bc_st_back.scoreview_mode == "b2s-overlay" and bc_st_back.needs_attention is False, bc_st_back
+        assert "b2s" in bc_st_back.dmd_targets, bc_st_back
+
+        # 2-screen backglass-score table with Serum colorization keeps has_dmd=True (does not mask color DMD)
+        hs_dir = ds_dest_mig / "HighSpeed_Serum2S"
+        (hs_dir / "serum" / "hs_l4").mkdir(parents=True, exist_ok=True)
+        (hs_dir / "HighSpeed_Serum2S.vpx").write_bytes(
+            build_compound_file(
+                {"GameStg": {"GameData": b'Const cGameName = "hs_l4"\nLoadVPM "01560000", "S11.VBS", 3.26\n'}}
+            )
+        )
+        (hs_dir / "serum" / "hs_l4" / "hs_l4.cROMc").write_bytes(b"SERUM_HS")
+        (hs_dir / "HighSpeed_Serum2S.directb2s").write_bytes(
+            (
+                '<?xml version="1.0" encoding="utf-8"?>\r\n'
+                '<DirectB2SData Version="1.3">\r\n'
+                '  <DMDType Value="0" />\r\n'
+                '  <Scores><Score ID="1" Parent="Backglass" Digits="7" /></Scores>\r\n'
+                '  <Images>\r\n'
+                f'    <BackglassImage Value="{base64.b64encode(b"HS_BG_" * 40).decode("ascii")}" />\r\n'
+                '  </Images>\r\n'
+                '</DirectB2SData>\r\n'
+            ).encode("utf-8")
+        )
+        hs_st = scan_109_tables(ds_dest_mig, ds_ctx, only=["HighSpeed_Serum2S"])[0]
+        assert hs_st.has_colorization is True and hs_st.has_dmd is True and hs_st.dmd_visible is True, hs_st
+        assert hs_st.scoreview_mode == "global-default-dmd" and hs_st.needs_attention is False, hs_st
     print("self-test passed")
     return 0

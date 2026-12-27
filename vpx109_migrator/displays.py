@@ -19,6 +19,8 @@ from typing import Any, Sequence
 from .models import (
     NIX_IMAGE_EXT,
     NIX_VIDEO_EXT,
+    SERUM_EXT,
+    VNI_EXT,
     _atomic_write_bytes,
     _find_child_ci,
     _norm_win_path_key,
@@ -910,6 +912,35 @@ def directb2s_has_dmd(path: Path) -> bool:
     """Return True if a ``.directb2s`` file defines a 3rd-screen DMD image or DMD illuminations."""
 
     return directb2s_dmd_info(path)[0]
+
+
+def detect_table_colorization(table_dir: Path) -> str:
+    """Return ``'serum'``, ``'vni'``, or ``''`` if ``table_dir`` contains a ROM colorization."""
+
+    if not table_dir.is_dir():
+        return ""
+    serum_root = _find_child_ci(table_dir, "serum", want_dir=True)
+    if serum_root is not None:
+        try:
+            dirs = [serum_root] + [p for p in serum_root.iterdir() if p.is_dir()]
+            for d in dirs:
+                for p in d.iterdir():
+                    if p.is_file() and p.suffix.casefold() in SERUM_EXT:
+                        return "serum"
+        except OSError:
+            pass
+    vni_root = _find_child_ci(table_dir, "vni", want_dir=True)
+    if vni_root is not None:
+        vni_exts = VNI_EXT | {".fsq"}
+        try:
+            dirs = [vni_root] + [p for p in vni_root.iterdir() if p.is_dir()]
+            for d in dirs:
+                for p in d.iterdir():
+                    if p.is_file() and p.suffix.casefold() in vni_exts:
+                        return "vni"
+        except OSError:
+            pass
+    return ""
 
 
 def _parse_image_header_size(raw: bytes) -> tuple[int, int] | None:

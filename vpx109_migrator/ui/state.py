@@ -1562,6 +1562,10 @@ class MigratorAppState:
             "is_native_pupdmd": bool(t.is_native_pupdmd),
             "has_dmd": bool(t.has_dmd),
             "dmd_visible": bool(t.dmd_visible),
+            "has_colorization": bool(t.has_colorization),
+            "colorization_kind": t.colorization_kind,
+            "b2s_has_3rd_dmd": bool(t.b2s_has_3rd_dmd),
+            "b2s_can_overlay": bool(t.b2s_can_overlay),
             "b2s_self_contained": bool(t.b2s_self_contained),
             "b2s_duplicate_bg_dmd": bool(t.b2s_duplicate_bg_dmd),
             "b2s_has_backglass_scores": bool(t.b2s_has_backglass_scores),
@@ -1932,7 +1936,7 @@ class MigratorAppState:
         if ctx is None:
             raise ValueError("Scan your 10.9 Tables folder first.")
 
-        ext_modes = {"global-default", "plain-dmd", "blank-nodmd"}
+        ext_modes = {"global-default", "plain-dmd", "blank-nodmd", "b2s-overlay", "b2s-native"}
 
         def _norm_m(raw: str) -> str:
             low = (raw or "").strip().casefold()

@@ -1183,6 +1183,8 @@ def plan_scoreview_setup(
     dmd_disabled: bool = False,
     dmd_visibility_override: str | None = None,  # "show" | "hide" | None
     b2s_duplicate_bg_dmd: bool = False,
+    prefer_nixie_prio_over_b2s: bool = False,
+    strip_b2s_overlay_on_non_b2s: bool = False,
     keep_displays_none: bool = False,
     has_global_dmd_default: bool = False,
     has_global_nodmd_default: bool = False,
@@ -1446,6 +1448,10 @@ def plan_scoreview_setup(
 
     # 4. Explicit per-table opt-outs / Global Default resets
     if effective_mode == "blank-nodmd":
+        if strip_b2s_overlay_on_non_b2s:
+            res.transfers.extend(
+                _emit_b2s_overlay_strip_transfers("remove B2S ScoreView overlay (ScoreView disabled)")
+            )
         res.transfers.extend(
             build_fulldmd_cleanup_transfers(
                 dest_dir,
@@ -1462,6 +1468,10 @@ def plan_scoreview_setup(
         return res
 
     if effective_mode == "plain-dmd" or (keep_displays_none and has_global_dmd_default and has_dmd):
+        if strip_b2s_overlay_on_non_b2s:
+            res.transfers.extend(
+                _emit_b2s_overlay_strip_transfers("remove B2S ScoreView overlay (switched to Plain DMD)")
+            )
         res.transfers.extend(
             build_fulldmd_cleanup_transfers(
                 dest_dir,
@@ -1490,6 +1500,9 @@ def plan_scoreview_setup(
             res.used_nix = nix_ok
             res.scoreview_ini = dict(NIXIE_SCOREVIEW_INI_SETTINGS)
             res.scoreview_ini_note = "plain DMD .nix overriding global Nixie LayoutFolder"
+        elif prefer_nixie_prio_over_b2s:
+            res.scoreview_ini = dict(NIXIE_SCOREVIEW_INI_SETTINGS)
+            res.scoreview_ini_note = "plain DMD (prefer Nixie over 3-screen B2S)"
         else:
             cleanup_ini = dict(PLAIN_SCOREVIEW_INI_CLEANUP)
             cleanup_ini["ScoreViewOutput"] = INI_DELETE_KEY
@@ -1500,6 +1513,10 @@ def plan_scoreview_setup(
         return res
 
     if effective_mode == "global-default":
+        if strip_b2s_overlay_on_non_b2s:
+            res.transfers.extend(
+                _emit_b2s_overlay_strip_transfers("remove B2S ScoreView overlay (switched to Global Default)")
+            )
         if (not has_dmd) and has_global_nodmd_default and default_nodmd_image_path is not None:
             nix_trs, nix_warns, nix_ok = build_nix_layout_transfers(
                 dest_dir,
@@ -1528,7 +1545,7 @@ def plan_scoreview_setup(
             )
             res.scoreview_ini = (
                 dict(NIXIE_SCOREVIEW_INI_SETTINGS)
-                if b2s_duplicate_bg_dmd
+                if (b2s_duplicate_bg_dmd or prefer_nixie_prio_over_b2s)
                 else dict(GLOBAL_DEFAULT_SCOREVIEW_INI_CLEANUP)
             )
             res.scoreview_ini_note = "use shared Default Without-DMD image via per-table .nix"
@@ -1559,8 +1576,16 @@ def plan_scoreview_setup(
                 reason_suffix=" (inheriting centralized Nixie LayoutFolder)",
             )
         )
-        res.scoreview_ini = dict(GLOBAL_DEFAULT_SCOREVIEW_INI_CLEANUP)
-        res.scoreview_ini_note = "inherit centralized [Plugin.Nixie] LayoutFolder default"
+        res.scoreview_ini = (
+            dict(NIXIE_SCOREVIEW_INI_SETTINGS)
+            if prefer_nixie_prio_over_b2s
+            else dict(GLOBAL_DEFAULT_SCOREVIEW_INI_CLEANUP)
+        )
+        res.scoreview_ini_note = (
+            "prefer centralized [Plugin.Nixie] LayoutFolder default over 3-screen B2S"
+            if prefer_nixie_prio_over_b2s
+            else "inherit centralized [Plugin.Nixie] LayoutFolder default"
+        )
         return res
 
     # 5. Backglass-only or Virtual-Topper real PuP-Pack
@@ -1622,13 +1647,17 @@ def plan_scoreview_setup(
         )
         res.used_pup_scoreview = True
         fb_applied = _apply_pup_off_fallback(
-            allow_b2s=False,
+            allow_b2s=bool(policy.b2s_fallback_capable and not b2s_duplicate_bg_dmd and dest_b2s is not None),
             allow_nix_table_media=True,
             reason_ctx="Animated FullDMD",
         )
+        if strip_b2s_overlay_on_non_b2s and fb_applied != "b2s":
+            res.transfers.extend(
+                _emit_b2s_overlay_strip_transfers("remove B2S ScoreView overlay (switched to Animated FullDMD)")
+            )
         res.pup_off_mode_applied = fb_applied
         res.scoreview_ini = pup_scoreview_ini_settings(fb_applied)
-        fb_label = " + Static PNG .nix PuP-Off fallback" if fb_applied == "nix" else ""
+        fb_label = f" + PuP-Off {fb_applied} fallback" if fb_applied in {"b2s", "nix"} else ""
         res.scoreview_ini_note = f"FullDMD animated video PuP-Pack{fb_label}"
         res.transfers.extend(deferred_unpatch_trs)
         return res
@@ -1661,6 +1690,10 @@ def plan_scoreview_setup(
         res.warnings.extend(nix_warns)
         if nix_ok:
             res.used_nix = True
+            if strip_b2s_overlay_on_non_b2s:
+                res.transfers.extend(
+                    _emit_b2s_overlay_strip_transfers("remove B2S ScoreView overlay (switched to Static PNG .nix)")
+                )
             res.transfers.extend(
                 build_fulldmd_cleanup_transfers(
                     dest_dir,
@@ -1730,6 +1763,10 @@ def plan_scoreview_setup(
             reason_suffix=" (ScoreView cleanup)",
         )
     )
+    if strip_b2s_overlay_on_non_b2s:
+        res.transfers.extend(
+            _emit_b2s_overlay_strip_transfers("remove B2S ScoreView overlay (ScoreView switched away from B2S)")
+        )
     res.transfers.extend(deferred_unpatch_trs)
     if (not has_dmd) and (dmd_vis == "hide" or b2s_duplicate_bg_dmd):
         res.scoreview_ini = dict(BLANK_NODMD_SCOREVIEW_INI_SETTINGS)
@@ -1738,6 +1775,9 @@ def plan_scoreview_setup(
             if b2s_duplicate_bg_dmd
             else "disable ScoreView output to hide DMD"
         )
+    elif prefer_nixie_prio_over_b2s:
+        res.scoreview_ini = dict(NIXIE_SCOREVIEW_INI_SETTINGS)
+        res.scoreview_ini_note = "prefer Nixie ScoreView over 3-screen B2S"
     elif has_dmd and has_global_dmd_default:
         res.scoreview_ini = dict(GLOBAL_DEFAULT_SCOREVIEW_INI_CLEANUP)
         res.scoreview_ini_note = "clear competing ScoreView priorities to inherit centralized Nixie LayoutFolder"

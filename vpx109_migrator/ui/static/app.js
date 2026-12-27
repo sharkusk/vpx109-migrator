@@ -2260,6 +2260,8 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
   }
 
   function m109ModeLabel(mode) {
+    if (mode === 'b2s-overlay') return '3-Screen B2S + DMD Overlay';
+    if (mode === 'b2s-native') return '3-Screen B2S Native (No DMD Overlay)';
     if (mode === 'pup-video') return 'Animated Video';
     if (mode === 'nix') return 'Static PNG (.nix)';
     if (mode === 'global-default') return 'Global Default (LayoutFolder)';
@@ -2270,6 +2272,8 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
   }
 
   function m109CurrentEditableMode(t) {
+    if (t.scoreview_mode === 'b2s-overlay' || t.scoreview_mode === 'b2s-needs-overlay') return 'b2s-overlay';
+    if (t.scoreview_mode === 'b2s-native') return 'b2s-native';
     if (t.scoreview_mode === 'pup-video') return 'pup-video';
     if (t.scoreview_mode === 'nix' || t.scoreview_mode === 'nix-nodmd') return 'nix';
     if (t.scoreview_mode === 'global-default-dmd' || t.scoreview_mode === 'global-default-nodmd') return 'global-default';
@@ -2521,6 +2525,9 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
       : (!tbl.has_dmd
         ? '<span class="badge b-empty">EM / No-DMD</span>'
         : (tbl.uses_vpinmame ? '<span class="badge b-split">PinMAME</span>' : '<span class="badge b-empty">Original DMD</span>'));
+    const colorBadge = tbl.has_colorization
+      ? `<span class="badge b-ok">Colorized (${esc((tbl.colorization_kind || 'altcolor').toUpperCase())})</span>`
+      : '';
     const popBadge = tbl.in_popper_109 === true
       ? '<span class="badge b-popper">In Popper 10.9</span>'
       : (tbl.in_popper_109 === false ? '<span class="badge b-warn">Not in Popper 10.9</span>' : '');
@@ -2556,6 +2563,12 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
 
     let pupOnHtml = '';
     if (curEdit !== null) {
+      const hasB2s3 = Boolean(tbl.b2s_has_3rd_dmd);
+      const canB2sOv = Boolean(tbl.b2s_can_overlay);
+      const b2sOptions = hasB2s3
+        ? `<option value="b2s-overlay" ${curEdit === 'b2s-overlay' ? 'selected' : ''} ${canB2sOv ? '' : 'disabled'}>3-Screen B2S + DMD Overlay${canB2sOv ? '' : ' — panel too narrow for overlay'}</option>
+           <option value="b2s-native" ${curEdit === 'b2s-native' ? 'selected' : ''}>3-Screen B2S Native (No DMD Overlay)</option>`
+        : '';
       const globalOptLabel = tbl.has_dmd
         ? (hasGlobalDmd ? 'Use Global Default (LayoutFolder — With-DMD)' : 'Use Global Default (configure in Defaults & Paths)')
         : (hasGlobalNoDmd ? 'Use Global Default (LayoutFolder — No-DMD)' : 'Use Global Default (configure in Defaults & Paths)');
@@ -2569,6 +2582,7 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
         <div class="insp-field">
           <label for="insp-mode-sel"><span><strong>PuP ON (Primary)</strong></span>${editDefBtn}</label>
           <select id="insp-mode-sel">
+            ${b2sOptions}
             <option value="pup-video" ${curEdit === 'pup-video' ? 'selected' : ''} ${canVideo ? '' : 'disabled'}>Animated Video (PuP-Pack)${canVideo ? '' : ' — needs ROM + video'}</option>
             <option value="nix" ${curEdit === 'nix' ? 'selected' : ''} ${canNix ? '' : 'disabled'}>Static PNG (.nix) — Table Media${canNix ? '' : ' — no table media'}</option>
             <option value="global-default" ${curEdit === 'global-default' ? 'selected' : ''}>${esc(globalOptLabel)}</option>
@@ -2581,7 +2595,7 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
       pupOnHtml = `
         <div class="insp-field">
           <label><span><strong>PuP ON (Primary)</strong></span>${m109ModeBadge(tbl.scoreview_mode)}</label>
-          <div class="muted" style="font-size:11.5px;">Managed automatically by ${tbl.scoreview_mode === 'pup-real' ? 'this table\'s real PuP-Pack' : '3-screen .directb2s'}.</div>
+          <div class="muted" style="font-size:11.5px;">Managed automatically by this table's real PuP-Pack.</div>
         </div>
       `;
     }
@@ -2605,7 +2619,7 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
       `;
     }
 
-    const isSelfContainedB2s = Boolean(tbl.b2s_self_contained);
+    const isSelfContainedB2s = Boolean(tbl.b2s_self_contained && !tbl.has_colorization && !tbl.b2s_can_overlay);
     const canToggleDmd = !tbl.is_native_pupdmd && !isSelfContainedB2s;
     const dmdVisChecked = Boolean(tbl.dmd_visible);
     const dmdVisSub = tbl.is_native_pupdmd
@@ -2764,6 +2778,7 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
         <div class="insp-meta">
           <code>${esc(tbl.rom || 'no ROM')}</code>
           ${typeBadge}
+          ${colorBadge}
           ${infoBadge}
           ${popBadge}
           <span class="muted">${tbl.media_count} media</span>
@@ -2811,12 +2826,23 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
       }
       const modeSel = panel.querySelector('#insp-mode-sel');
       if (modeSel) {
-        if (showDmd && modeSel.value === 'blank-nodmd') {
+        if (showDmd && modeSel.value === 'b2s-native' && modeSel.querySelector('option[value="b2s-overlay"]:not(:disabled)')) {
+          modeSel.value = 'b2s-overlay';
+        } else if (!showDmd && modeSel.value === 'b2s-overlay' && modeSel.querySelector('option[value="b2s-native"]')) {
+          modeSel.value = 'b2s-native';
+        } else if (showDmd && modeSel.value === 'blank-nodmd') {
           modeSel.value = hasGlobalDmd ? 'global-default' : (modeSel.querySelector('option[value="plain-dmd"]') ? 'plain-dmd' : 'none');
         } else if (!showDmd && modeSel.value === 'pup-video') {
           modeSel.value = canNix ? 'nix' : (hasGlobalNoDmd ? 'global-default' : 'none');
         }
       }
+    });
+    panel.querySelector('#insp-mode-sel')?.addEventListener('change', (ev) => {
+      const dmdChk = panel.querySelector('#insp-show-dmd');
+      if (!dmdChk || dmdChk.disabled) return;
+      const val = ev.target.value;
+      if (val === 'b2s-overlay') dmdChk.checked = true;
+      else if (val === 'b2s-native' && !tbl.b2s_self_contained) dmdChk.checked = false;
     });
     panel.querySelector('#insp-btn-apply-sv')?.addEventListener('click', () => {
       const modeSel = panel.querySelector('#insp-mode-sel');
@@ -2827,15 +2853,21 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
       let dmdOv = null;
       if (dmdChk && !dmdChk.disabled) {
         const showDmd = Boolean(dmdChk.checked);
-        if (showDmd && chosenMode === 'blank-nodmd') {
-          chosenMode = hasGlobalDmd ? 'global-default' : 'plain-dmd';
-        } else if (!showDmd && chosenMode === 'plain-dmd') {
-          chosenMode = hasGlobalNoDmd ? 'global-default' : 'blank-nodmd';
-        } else if (!showDmd && chosenMode === 'pup-video' && curEdit !== null) {
-          chosenMode = canNix ? 'nix' : (hasGlobalNoDmd ? 'global-default' : 'blank-nodmd');
-        }
-        if (showDmd !== Boolean(tbl.dmd_visible) || showDmd !== Boolean(tbl.has_dmd)) {
-          dmdOv = showDmd ? 'show' : 'hide';
+        if (chosenMode === 'b2s-overlay') {
+          dmdOv = 'show';
+        } else if (chosenMode === 'b2s-native') {
+          dmdOv = 'hide';
+        } else {
+          if (showDmd && chosenMode === 'blank-nodmd') {
+            chosenMode = hasGlobalDmd ? 'global-default' : 'plain-dmd';
+          } else if (!showDmd && chosenMode === 'plain-dmd') {
+            chosenMode = hasGlobalNoDmd ? 'global-default' : 'blank-nodmd';
+          } else if (!showDmd && chosenMode === 'pup-video' && curEdit !== null) {
+            chosenMode = canNix ? 'nix' : (hasGlobalNoDmd ? 'global-default' : 'blank-nodmd');
+          }
+          if (showDmd !== Boolean(tbl.dmd_visible) || showDmd !== Boolean(tbl.has_dmd)) {
+            dmdOv = showDmd ? 'show' : 'hide';
+          }
         }
       }
       const payload = {
