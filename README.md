@@ -4,7 +4,7 @@
 
 Migrate a legacy **Visual Pinball X (≤ 10.8) + PinUP Popper** cabinet into **VPX 10.9's per-table folder layout** — via a browser UI or CLI, with no external dependencies *(tested against **Visual Pinball X 10.9.0 RC4**)*.
 
-[Quick Start](#-quick-start) · [New in v1.1.0](#-new-in-v110) · [Coming in v1.2.0](#-coming-in-v120) · [Video Demo](#-video-demo) · [Features](#-features) · [CLI Reference](#-cli-reference) · [After Migrating](#-after-migrating) · [Technical Docs](#-technical-docs)
+[Quick Start](#-quick-start) · [New in v1.2.0](#-new-in-v120) · [Coming in v1.2.1](#-coming-in-v121) · [Video Demo](#-video-demo) · [Features](#-features) · [CLI Reference](#-cli-reference) · [After Migrating](#-after-migrating) · [Technical Docs](#-technical-docs)
 
 ---
 
@@ -30,19 +30,28 @@ python3 migrate_vpx109.py         # Guided terminal wizard (or run_migrator.bat)
 
 ---
 
-## ✨ New in v1.1.0
+## ✨ New in v1.2.0
 
-- **Encrypted `.pac` Colorization Conversion (`--pac-key` / `vni.key`):** Supply your own 32-char hex `vni.key` (in the Web UI, `--pac-key`, `VNI_KEY`, `vni.key`, `pac2vni.ini`, or `DmdDevice.ini`) to convert Pin2DMD `.pac` files into native `.pal` + `.vni` during migration.
+- **Manage 10.9 Tab (Split-Pane Table Manager):** Manage `10.9\Tables\` directly with no 10.8 install required — scan existing or brand-new 10.9 tables, filter by status (`Attention`, `PuP`, `B2S`, `FullDMD`, `Global Default`, `No-DMD`, `.pac`), inspect live previews for every ScoreView mode (including read-only 3-screen B2S Native & Global Default previews), toggle **Show / Hide DMD on ScoreView**, and run 1-click or batch repairs.
+- **Visual ScoreView DMD Position Editor & Auto-Detect Cutout:** Drag, resize, or click **Auto-Detect Cutout** directly over your table's live `.nix` artwork, 3-screen `.directb2s` speaker panel (with automatic ScoreView display-stretch aspect compensation), or PuP-Pack video frame — with `4:1` / `8:1` / `3:1` / `Free` aspect locks, saved custom cabinet presets, and preserved multi-target drafts across `PuP` / `B2S` / `.nix` tabs.
+- **Dual-State ScoreView (`PuP ON` / `PuP OFF`) & AltMode Launch Script:** Configure both primary (`PuP ON`) and fallback (`PuP OFF` / Backglass mode) ScoreView renderers per table (`Priority.PUP = 40` with automatic B2S / `.nix` / Global Default fallback at `35`), paired with `scripts/vpx109_altmode_launch.bat` using VPX 10.9 RC4's `-TableIni` flag so Popper AltMode launches cleanly override both global and per-table `[Plugin.PUP]`.
+- **Centralized Global Default Backgrounds (`[Plugin.Nixie] LayoutFolder`):** Configure shared **With-DMD** (`default-dmd.nix`) and **Without-DMD** (`default_nodmd.*`) fallback backgrounds once for tables without their own ScoreView artwork — without affecting VPX 10.9's Table Browser previews.
+- **Smarter 3-Screen B2S & Classic Table Detection:** Automatically detects duplicate `<BackglassImage>`/`<DMDImage>` files (*Aerosmith*), non-full-frame 3-screen B2S panels (*El Dorado*), and PinMAME tables whose backglass already renders scores (*Firepower*) so redundant DMDs stay cleanly hidden.
+
+<details>
+<summary><strong>Previous Release Highlights (v1.1.0)</strong></summary>
+
+- **Encrypted `.pac` Colorization Conversion (`--pac-key` / `vni.key`):** Supply your own 32-char hex `vni.key` to convert Pin2DMD `.pac` files into native `.pal` + `.vni` during migration.
 - **Scan-Time Windows 260-Character Path Check:** Flags destination paths at or over Windows' 260-character limit before copying starts.
-- **Built-In PinMAME Alias & Prefix Support:** Automatically writes `pinmame/alias.txt` (and stages aliased ROM zips) for built-in VPinMAME aliases (e.g., *Kingpin* `kpv106 → kpb105`) and underscore-prefix ROMs (e.g., `poto → poto_a32`) required by VPX 10.9's `libpinmame`.
-- **Smarter PuP-Pack, Backglass & ScoreView Compatibility:** Auto-fixes hybrid `.directb2s` + empty/popup-only Backglass PuP-Packs (*Wizard of OZ*, *Megadeth*), empty-ScoreView PuP placeholders, remapped Screen 5 child screens (*Back to the Future*, *Addams Family*), hybrid FlexDMD/PuP-DMD originals (*Thundercats*, *Goonies*, *Stranger Things*), and re-runs against customized 10.9 `screens.pup` files.
-- **`PUPVideos` Retirement & Web UI Info Buttons (`i`):** Optional retirement of unshared `PUPVideos` folders already copied to 10.9 when retiring verified 10.8 tables, plus inline `(i)` help dialogs across Scan Options and Review & Migrate.
-- **Modular Package & Cleanup:** Refactored into the `vpx109_migrator/` package (keeping `migrate_vpx109.py` and `.bat` launchers compatible) and cleaned up obsolete migrator `.nix` / `_Popper.ini` files on mode switches.
+- **Built-In PinMAME Alias & Prefix Support:** Automatically writes `pinmame/alias.txt` (and stages aliased ROM zips) for built-in VPinMAME aliases (*Kingpin* `kpv106 → kpb105`) and underscore-prefix ROMs (`poto → poto_a32`).
+- **Smarter PuP-Pack, Backglass & ScoreView Compatibility:** Auto-fixes hybrid `.directb2s` + empty/popup-only Backglass PuP-Packs (*Wizard of OZ*, *Megadeth*), empty-ScoreView PuP placeholders, remapped Screen 5 child screens (*Back to the Future*, *Addams Family*), and hybrid FlexDMD/PuP-DMD originals (*Thundercats*, *Goonies*, *Stranger Things*).
+- **`PUPVideos` Retirement & Web UI Info Buttons (`i`):** Optional retirement of unshared `PUPVideos` folders when retiring verified 10.8 tables, plus inline `(i)` help dialogs.
 
-### 🚧 Coming in v1.2.0
+</details>
 
-- **Manage 10.9 Tab & Visual ScoreView DMD Position Editor:** Manage `10.9\Tables\` directly with no 10.8 install required — switch FullDMD modes per table or in batches, visually drag/resize or auto-detect DMD cutouts over your actual table artwork (`.nix`, 3-screen `.directb2s`, `displays.pup`), maintain B2S overlays and PuP-Packs, and process brand-new 10.9 tables.
-- **Single-Screen Desktop Profile:** Dedicated display configuration support for 1-screen desktop VPX 10.9 setups (2-screen support planned for a subsequent release).
+### 🚧 Coming in v1.2.1
+
+- **Single-Screen Desktop View:** Complete single-monitor desktop display configuration and Manage 10.9 desktop view (2-screen cabinet support planned for a subsequent release).
 
 ---
 
@@ -72,7 +81,7 @@ Expanding a table lists every planned or completed file transfer (`COPY`, `LINK`
 - **DMD Overrides, 3-Screen B2S Overlays & FullDMD Backgrounds (Video or Static PNG)**
 - **Global `VPinballX.ini` & DirectOutput (DOF) Pre-Flight Checks**
 - **Copy, Same-Drive NTFS Hardlink, Move & Staged Retirement**
-- **Manage 10.9 Mode & Visual DMD Position Editor *(🚧 Coming in `v1.2.0`)***
+- **Manage 10.9 Mode, Dual-State ScoreView & Visual DMD Position Editor**
 
 <details>
 <summary><strong>1. Web UI, Remote LAN & Auto-Discovery</strong></summary>
@@ -134,9 +143,12 @@ Expanding a table lists every planned or completed file transfer (`COPY`, `LINK`
 </details>
 
 <details>
-<summary><strong>7. Manage 10.9 Mode <em>(🚧 Coming in <code>v1.2.0</code>)</em></strong></summary>
+<summary><strong>7. Manage 10.9 Mode &amp; Visual DMD Position Editor</strong></summary>
 
-Planned for `v1.2.0`: manage tables directly inside `10.9\Tables\` — whether migrated earlier or added brand new to 10.9 — including per-table &amp; batch FullDMD switching, a visual **ScoreView DMD Position Editor** with live artwork preview and auto-detect cutout, 3-screen B2S / PuP-Pack / `.pac` maintenance, Popper sync, and single-screen desktop support.
+Manage tables directly inside `10.9\Tables\` — whether migrated earlier or added brand new to 10.9 — with no 10.8 install required:
+- **Split-Pane Table Inspector:** Filter by status (`Attention`, `PuP`, `B2S`, `FullDMD`, `Global Default`, `No-DMD`, `.pac`), inspect live previews for every ScoreView mode, toggle **Show / Hide DMD on ScoreView**, and configure both **PuP ON** and **PuP OFF** fallback behavior per table or in batches.
+- **Visual DMD Position Editor:** Drag, resize, or **Auto-Detect Cutout** directly over `.nix` backgrounds, 3-screen `.directb2s` speaker panels (with ScoreView aspect-stretch compensation), and PuP-Pack video frames — with `4:1` / `8:1` / `3:1` / `Free` aspect locks, saved custom cabinet presets, and preserved multi-tab drafts.
+- **Centralized Global Defaults:** Configure shared With-DMD and Without-DMD fallback backgrounds via `[Plugin.Nixie] LayoutFolder` in one place, plus run 3-screen B2S overlay, `.pac` conversion, media/`.info` sync, and Popper 10.9 import actions.
 
 </details>
 
@@ -257,7 +269,9 @@ python3 migrate_vpx109.py --execute
 | `--retire-from-108` / `--retire-staging DIR` / `--no-merge-stats` / `--no-retire-popper` / `--no-retire-pupvideos` | Stage verified 10.8 tables into `_retired_to_109/` and remove 10.8 Popper rows. |
 | `--list-retired` / `--restore-retired TABLE` | List staged retirement batches or restore a retired table back to 10.8. |
 | `--b2s-overlays {reapply,remove}` | Re-apply or remove 3-screen B2S ScoreView `<DMD>` overlays in `--dest-tables`. |
-| `--switch-fulldmd {pup-video,nix,none}` | Switch FullDMD / ScoreView setup directly in `--dest-tables` *(CLI preview; Web UI Manage tab coming in `v1.2.0`)*. |
+| `--switch-fulldmd {pup-video,nix,global-default,plain-dmd,blank-nodmd,none}` | Switch FullDMD / ScoreView setup directly in `--dest-tables` (also available visually in the Web UI **Manage 10.9** tab). |
+| `--default-dmd-bg FILE` / `--default-nodmd-bg FILE` / `--nixie-layout-folder DIR` | Configure centralized `[Plugin.Nixie] LayoutFolder` With-DMD and Without-DMD default ScoreView backgrounds. |
+| `--pup-off-fallback` / `--no-pup-off-fallback` | Enable or disable automatic PuP-Off fallback priorities (`B2S → .nix → Global Default`) for AltMode launches. |
 | `--pac-key HEX32` / `--convert-pac` / `--remove-converted-pac` | Convert encrypted `.pac` colorizations to `.pal` + `.vni` using your own 32-char hex `vni.key` (also auto-reads `vni.key`, `pac2vni.ini`, `VNI_KEY`, or `DmdDevice.ini`). |
 | `--recursive` / `--include-ignored` | Scan subfolders under Tables, or include tables from Popper's `IgnoreFileScan` list (`--include-tests` alias kept). |
 | `--empty-vpreg` / `--no-split-parents` | Write empty `user/VPReg.stg` files, or skip split-set parent ROMs. |
