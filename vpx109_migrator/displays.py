@@ -2013,7 +2013,7 @@ def sync_nixie_layout_folder(
             res.removed_files.extend(_remove_matching_stem_images(layout_folder, DEFAULT_DMD_IMG_STEM))
 
     # 3. Default Without-DMD shared image (staged centrally, referenced by per-table EM/No-DMD .nix files).
-    # Never keep a global Picture-only default-nodmd.nix in LayoutFolder: in VPX 10.9.0 RC2 (24fe1d6c7),
+    # Never keep a global Picture-only default-nodmd.nix in LayoutFolder: in VPX 10.9.0 RC4 (60138bc76),
     # Nixie runs during the Mini Frontend Table Browser at Priority.Nixie=30 (> VPX.Frontend=0) and a global
     # Picture-only .nix matches when no table is playing, covering every table's ScoreView preview.
     existing_nodmd_nix = _find_child_ci(layout_folder, DEFAULT_NODMD_NIX_NAME, want_dir=False)

@@ -1084,7 +1084,7 @@ def _table_file_transfers(
                         f"detected PuP-Pack Backglass Screen 2 with no background "
                         f"({pup_screens.backglass_popup_child_count} ForcePop overlay screen(s)) alongside {b2s_tr.dest.name}: "
                         f"set [Backglass] Priority.B2S=40 in {plan.stem}.ini so VPX 10.9 renders the .directb2s backglass "
-                        "instead of black (VPX 10.9 RC2 cannot composite PuP ForcePop clips over live B2S)"
+                        "instead of black (VPX 10.9.0 RC4 cannot composite PuP ForcePop clips over live B2S)"
                     )
                 else:
                     plan.warnings.append(

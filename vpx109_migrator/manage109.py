@@ -934,7 +934,7 @@ def scan_109_tables(
                 if ps_real.backglass_popup_child_count > 0:
                     notes.append(
                         f"Hybrid PuP + .directb2s backglass ({ps_real.backglass_popup_child_count} ForcePop screen(s); "
-                        "uses [Backglass] Priority.B2S = 40 because VPX 10.9 RC2 cannot composite PuP over live B2S)"
+                        "uses [Backglass] Priority.B2S = 40 because VPX 10.9.0 RC4 cannot composite PuP over live B2S)"
                     )
                 else:
                     notes.append("Empty PuP Screen 2 alongside .directb2s (uses [Backglass] Priority.B2S = 40)")

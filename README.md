@@ -2,7 +2,7 @@
 
 # VPX 10.9 Cabinet Migrator
 
-Migrate a legacy **Visual Pinball X (≤ 10.8) + PinUP Popper** cabinet into **VPX 10.9's per-table folder layout** — via a browser UI or CLI, with no external dependencies *(tested against **Visual Pinball X 10.9.0 RC2**)*.
+Migrate a legacy **Visual Pinball X (≤ 10.8) + PinUP Popper** cabinet into **VPX 10.9's per-table folder layout** — via a browser UI or CLI, with no external dependencies *(tested against **Visual Pinball X 10.9.0 RC4**)*.
 
 [Quick Start](#-quick-start) · [New in v1.1.0](#-new-in-v110) · [Coming in v1.2.0](#-coming-in-v120) · [Video Demo](#-video-demo) · [Features](#-features) · [CLI Reference](#-cli-reference) · [After Migrating](#-after-migrating) · [Technical Docs](#-technical-docs)
 
@@ -108,7 +108,7 @@ Expanding a table lists every planned or completed file transfer (`COPY`, `LINK`
 <summary><strong>4. `VPinballX.ini` &amp; DirectOutput (DOF) Health Checks</strong></summary>
 
 - **`VPinballX.ini` Health Check (`--fix-vpx109-ini`):** Checks global VPX 10.9 display priorities, Windowed ScoreView, `AlphaDMD`, `DOFPath`, and Frontend folder, applying selected fixes with a timestamped backup.
-- **DOF & Legacy Display Summary:** Flags missing `directoutputconfig` (required by VPX 10.9.0 RC2 `libdof`) or broken `GlobalConfig_B2SServer.xml` paths with ready-to-run fix commands, and lists legacy `ScreenRes.txt` / `DmdDevice.ini` coordinates for reference.
+- **DOF & Legacy Display Summary:** Flags missing `directoutputconfig` (required by VPX 10.9.0 RC4 `libdof`) or broken `GlobalConfig_B2SServer.xml` paths with ready-to-run fix commands, and lists legacy `ScreenRes.txt` / `DmdDevice.ini` coordinates for reference.
 
 </details>
 
@@ -285,7 +285,7 @@ Run `python migrate_vpx109.py --help` for the full list of `--source-*` path ove
 
 For deep-dive details on **how** VPX 10.9 and this tool work under the hood:
 
-- **[VPX 10.9 Developer Guide &amp; Technical Discoveries](docs/vpx109-platform-guide.md)** — How VPX 10.9.0 RC2 displays, 3-screen B2S overlays, FullDMD PuP-Packs, Nixie `.nix`, PuP ScoreView/Topper patching, `.pac`, and DOF work.
+- **[VPX 10.9 Developer Guide &amp; Technical Discoveries](docs/vpx109-platform-guide.md)** — How VPX 10.9.0 RC4 displays, 3-screen B2S overlays, FullDMD PuP-Packs, Nixie `.nix`, PuP ScoreView/Topper patching, `.pac`, and DOF work.
 - **[Tool Architecture &amp; Maintainer Guide](docs/tool-architecture.md)** — Internal package structure, safety invariants, subprocess boundaries, testing, and release packaging.
 - **[Dual-Mode Popper `KeepDisplays` Reference](docs/dual-mode-popper-keepdisplays.md)** — Archived guide for running Popper `KeepDisplays` underneath VPX 10.9 via `ProfileName = _Popper`.
 - **[Standalone Helper Scripts](scripts/README.md)** — Optional VPX 10.9 Popper Launch/HiScore scripts and `sync_hiscores.py`.

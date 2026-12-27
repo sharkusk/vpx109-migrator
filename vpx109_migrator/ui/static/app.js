@@ -1769,7 +1769,7 @@
       body: `
         <p>Chooses which display automation steps run during migration and <code>VPinballX.ini</code> health checks:</p>
         <ul>
-          <li><strong>3-Screen Cabinet (FullDMD)</strong> — Tested on Visual Pinball X 10.9.0 RC2. Migrates per-table <code>DmdDevice.ini</code> cutouts, generates FullDMD backgrounds (Animated Video PuP-Pack or Static <code>.nix</code>), embeds reversible 3-screen <code>.directb2s</code> ScoreView overlays, patches PuP-Packs for ScoreView, and checks 3-screen <code>VPinballX.ini</code> priorities &amp; DOF.</li>
+          <li><strong>3-Screen Cabinet (FullDMD)</strong> — Tested on Visual Pinball X 10.9.0 RC4. Migrates per-table <code>DmdDevice.ini</code> cutouts, generates FullDMD backgrounds (Animated Video PuP-Pack or Static <code>.nix</code>), embeds reversible 3-screen <code>.directb2s</code> ScoreView overlays, patches PuP-Packs for ScoreView, and checks 3-screen <code>VPinballX.ini</code> priorities &amp; DOF.</li>
           <li><strong>1-Screen Desktop</strong> — Single-monitor desktop play. Migrates all per-table files (<code>.vpx</code>, ROMs, AltColor/<code>.pac</code>, NVRAM, FlexDMD, Music, POV, <code>VPReg.stg</code>, and optional media/<code>.info</code>) while skipping 3-screen FullDMD generation, 3-screen B2S overlays, PuP ScoreView patching, and multi-monitor DMD positioning.</li>
         </ul>
         <div class="info-tip"><strong>Note:</strong> Dedicated 2-screen cabinet support (floating DMD / Backglass grill positioning) is planned for a subsequent release.</div>
@@ -1958,7 +1958,7 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
     default_backgrounds: {
       title: 'Centralized Default ScoreView Backgrounds ([Plugin.Nixie] LayoutFolder)',
       body: `
-        <p>Verified in <strong>Visual Pinball X 10.9.0 RC2</strong>: stores your shared default ScoreView images once in <code>&lt;10.9 Root&gt;\\NixieLayouts</code> instead of copying images into every table folder.</p>
+        <p>Verified in <strong>Visual Pinball X 10.9.0 RC4</strong>: stores your shared default ScoreView images once in <code>&lt;10.9 Root&gt;\\NixieLayouts</code> instead of copying images into every table folder.</p>
         <ul>
           <li><strong>Default With-DMD (<code>default-dmd.nix</code> in <code>LayoutFolder</code>):</strong> Applied centrally via <code>[Plugin.Nixie] LayoutFolder</code> to every DMD table without 3-screen B2S, PuP, or table-specific media. Only activates when a live DMD is running, so VPX's Table Browser keeps showing each table's own ScoreView artwork.</li>
           <li><strong>Default Without-DMD (EM / No-DMD tables):</strong> Keeps one shared <code>default_nodmd.png</code> inside <code>NixieLayouts</code> and places a tiny ~150-byte <code>&lt;Table&gt;.nix</code> pointer only on EM / non-DMD tables (avoiding a global Picture-only <code>.nix</code> that would otherwise cover per-table artwork in VPX's Table Browser).</li>

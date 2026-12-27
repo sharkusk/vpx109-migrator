@@ -342,7 +342,7 @@ def inspect_dof_config(vpx_root: Path, scan_root: Path | None = None) -> DofChec
 
             issues.append(
                 f"Config folder is named '{old_name}' instead of 'directoutputconfig' "
-                f"(VPX 10.9.0 RC2 builds look for '{display_target_dir}{sep}GlobalConfig_B2SServer.xml' "
+                f"(VPX 10.9.0 RC4 builds look for '{display_target_dir}{sep}GlobalConfig_B2SServer.xml' "
                 "under DOF Folder / DOFPath; newer libdof PR #113 adds a 'Config' fallback)."
             )
         else:
