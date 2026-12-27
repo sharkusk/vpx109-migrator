@@ -1208,7 +1208,7 @@ def strip_directb2s_scoreview_overlay(dest: Path, expected_xml: bytes | None = N
         return False
     closing_tag = tail[end_match.start() :]
     prefix_tail = tail[: end_match.start()]
-    disp_match = re.search(rb"(\r?\n)([ \t]*<Displays\b[^>]*>.*?</Displays>)(\r?\n)$", prefix_tail, re.S)
+    disp_match = re.search(rb"(\r*\n)([ \t]*<Displays\b[^>]*>.*?</Displays>)(\r*\n)[ \t]*$", prefix_tail, re.S)
     if disp_match is None:
         return False
     matched_block = disp_match.group(2)

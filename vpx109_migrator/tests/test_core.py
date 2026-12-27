@@ -3858,20 +3858,21 @@ def run_self_test() -> int:
             b"  </Displays>"
         )
         aero_b2s = aero_dir / "AerosmithDup.directb2s"
-        aero_b2s.write_text(
-            '<?xml version="1.0" encoding="utf-8"?>\r\n'
-            '<DirectB2SData Version="1.2">\r\n'
-            '  <DMDType Value="0" />\r\n'
-            '  <Scores>\r\n'
-            '    <Score ID="1" Parent="Backglass" Digits="7" />\r\n'
-            '  </Scores>\r\n'
-            '  <Images>\r\n'
-            f'    <BackglassImage Value="{dup_b64}" />\r\n'
-            f'    <DMDImage Value="{base64.b64encode(b"DIFFERENT_DRAFT_BG_" * 40).decode("ascii")}" />\r\n'
-            '  </Images>\r\n'
-            + old_ov_xml.decode("utf-8")
-            + "\r\n</DirectB2SData>\r\n",
-            encoding="utf-8",
+        aero_b2s.write_bytes(
+            (
+                '<?xml version="1.0" encoding="utf-8"?>\r\n'
+                '<DirectB2SData Version="1.2">\r\n'
+                '  <DMDType Value="0" />\r\n'
+                '  <Scores>\r\n'
+                '    <Score ID="1" Parent="Backglass" Digits="7" />\r\n'
+                '  </Scores>\r\n'
+                '  <Images>\r\n'
+                f'    <BackglassImage Value="{dup_b64}" />\r\n'
+                f'    <DMDImage Value="{base64.b64encode(b"DIFFERENT_DRAFT_BG_" * 40).decode("ascii")}" />\r\n'
+                '  </Images>\r\n'
+                + old_ov_xml.decode("utf-8")
+                + "\r\n</DirectB2SData>\r\n"
+            ).encode("utf-8")
         )
         aero_sidecar = aero_dir / f"AerosmithDup{B2S_OVERLAY_SIDECAR_SUFFIX}"
         aero_sidecar.write_bytes(
