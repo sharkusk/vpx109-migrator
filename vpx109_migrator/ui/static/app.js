@@ -2399,19 +2399,24 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
   function buildM109FixPayload(tablesList) {
     const stems = [];
     const overrides = {};
+    const dmdOverrides = {};
     const defaultMode = 'pup-video';
     const hasGlobalNoDmd = Boolean(m109LastData && m109LastData.nixie_defaults && m109LastData.nixie_defaults.has_nodmd_default);
     tablesList.forEach((tbl) => {
       stems.push(tbl.stem);
       const curEdit = m109CurrentEditableMode(tbl);
-      if (tbl.b2s_duplicate_bg_dmd && tbl.scoreview_mode === 'plain') {
+      if (
+        (tbl.b2s_duplicate_bg_dmd && tbl.scoreview_mode === 'plain') ||
+        (tbl.b2s_has_backglass_scores && (tbl.scoreview_mode === 'plain' || tbl.scoreview_mode === 'global-default-dmd'))
+      ) {
         if (tbl.bg_media_kind === 'image' || tbl.bg_media_kind === 'video') {
           overrides[tbl.stem] = 'nix';
         } else if (hasGlobalNoDmd) {
           overrides[tbl.stem] = 'global-default';
         } else {
-          overrides[tbl.stem] = 'none';
+          overrides[tbl.stem] = 'blank-nodmd';
         }
+        dmdOverrides[tbl.stem] = 'hide';
       } else if (curEdit !== null) {
         overrides[tbl.stem] = curEdit;
       } else if (tbl.scoreview_mode === 'pup-real' && tbl.bg_media_kind === 'image') {
@@ -2426,6 +2431,7 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
       pup_off_fallback: Boolean((document.getElementById('m109-pup_off_fallback') || {}).checked),
     };
     if (Object.keys(overrides).length > 0) payload.overrides = overrides;
+    if (Object.keys(dmdOverrides).length > 0) payload.dmd_overrides = dmdOverrides;
     return payload;
   }
 

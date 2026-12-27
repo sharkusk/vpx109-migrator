@@ -126,6 +126,7 @@ _XML_ATTR_INT_RE = re.compile(r"(?i)\b([XYWH])\s*=\s*[\"'](\d+)[\"']")
 
 
 _NIX_BG_SOURCE_RE = re.compile(r"(?im)^\s*#\s*bg-source\s*:\s*([A-Za-z0-9_-]+)\s*$")
+_NIX_DMD_RECT_HDR_RE = re.compile(r"(?im)^\s*#\s*dmd-rect\s*:\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*$")
 _NIX_HAS_PICTURE_RE = re.compile(r"(?im)^\s*-\s*Picture\s*:")
 _NIX_HAS_DMD_RE = re.compile(r"(?im)^\s*-\s*DMD\s*:")
 
@@ -167,16 +168,29 @@ def _read_nix_picture_info(nix_path: Path) -> tuple[int, int, str] | None:
 
 
 def _read_nix_dmd_info(nix_path: Path) -> tuple[int, int, int, int, int, int, str] | None:
-    """Parse ``(canvas_w, canvas_h, x, y, w, h, bg_rel)`` from a Nixie ``.nix`` layout."""
+    """Parse ``(canvas_w, canvas_h, x, y, w, h, bg_rel)`` from a Nixie ``.nix`` layout.
+
+    Honors an explicit ``# dmd-rect: X,Y,W,H`` header comment when present; otherwise selects
+    the largest-area ``- ScoreView`` DMD block so non-4:1 layouts (e.g. 8:1 Data East 128x16
+    or 3:1 192x64) read back their unshrunk rect instead of the 4:1 block.
+    """
     if not nix_path.is_file():
         return None
     try:
         text = read_text(nix_path)
     except OSError:
         return None
+    m_hdr = _NIX_DMD_RECT_HDR_RE.search(text)
+    hdr_rect: tuple[int, int, int, int] | None = None
+    if m_hdr:
+        hx, hy, hw, hh = (int(m_hdr.group(i)) for i in range(1, 5))
+        if hw > 0 and hh > 0:
+            hdr_rect = (hx, hy, hw, hh)
     starts = [m.start() for m in _NIX_YAML_BLOCK_RE.finditer(text)]
     if starts:
         starts.append(len(text))
+        best: tuple[int, int, int, int, int, int, str] | None = None
+        best_area = -1
         for i in range(len(starts) - 1):
             block = text[starts[i] : starts[i + 1]]
             mw = _NIX_WIDTH_RE.search(block)
@@ -189,12 +203,21 @@ def _read_nix_dmd_info(nix_path: Path) -> tuple[int, int, int, int, int, int, st
             if cw >= 400 and ch >= 200 and rw > 0 and rh > 0:
                 mi = _NIX_IMAGE_RE.search(block)
                 bg_rel = mi.group(1).strip() if mi else ""
-                return (cw, ch, rx, ry, rw, rh, bg_rel)
+                if hdr_rect is not None:
+                    return (cw, ch, hdr_rect[0], hdr_rect[1], hdr_rect[2], hdr_rect[3], bg_rel)
+                area = rw * rh
+                if area > best_area:
+                    best_area = area
+                    best = (cw, ch, rx, ry, rw, rh, bg_rel)
+        if best is not None:
+            return best
     m_old = _NIX_CANVAS_RE.search(text)
     if m_old:
         vals = tuple(int(m_old.group(i)) for i in range(1, 7))
         if vals[0] > 0 and vals[1] > 0 and vals[4] > 0 and vals[5] > 0:
             mi = _NIX_IMAGE_RE.search(text)
+            if hdr_rect is not None:
+                return (vals[0], vals[1], hdr_rect[0], hdr_rect[1], hdr_rect[2], hdr_rect[3], mi.group(1).strip() if mi else "")
             return (vals[0], vals[1], vals[2], vals[3], vals[4], vals[5], mi.group(1).strip() if mi else "")
     return None
 
@@ -804,8 +827,8 @@ def scan_109_tables(
                 b2s_overlay_state = "native"
             elif sidecar_exists:
                 b2s_overlay_state = "needs_reapply"
-            elif b2s_has_3rd_dmd and sv_has_b2s_prio:
-                # Migrated as a non-DMD 3-screen B2S artwork/speaker panel (e.g. classic alphanumeric tables)
+            elif b2s_has_3rd_dmd and (sv_has_b2s_prio or (policy.use_b2s_scoreview and not policy.b2s_type_b_fullframe)):
+                # Non-DMD or non-full-frame 3-screen B2S artwork/speaker panel (e.g. classic alphanumeric/EM tables)
                 b2s_overlay_state = "native"
             elif policy.b2s_type_b_fullframe:
                 b2s_overlay_state = "eligible"
@@ -897,7 +920,15 @@ def scan_109_tables(
                             f"Remove the obsolete migrator-generated {stem}.nix so PuP-Pack ScoreView owns the display cleanly.",
                         )
                 elif has_nix:
-                    scoreview_mode = "plain-dmd" if (not nix_has_pic and nix_has_dmd) else ("nix-nodmd" if (nix_has_dmd is False) else "nix")
+                    if not nix_has_pic and nix_has_dmd:
+                        scoreview_mode = "plain-dmd"
+                    elif nix_has_dmd is False and nix_bg_source == "default-nodmd":
+                        scoreview_mode = "global-default-nodmd"
+                        nix_bg_source = "global-default-nodmd"
+                    elif nix_has_dmd is False:
+                        scoreview_mode = "nix-nodmd"
+                    else:
+                        scoreview_mode = "nix"
                     notes.append(f"Backglass PuP-Pack ({pup_dir.name}) + Static .nix ScoreView")
                 else:
                     if not sv_disabled and has_dmd and global_dmd_active:
@@ -973,6 +1004,24 @@ def scan_109_tables(
             else:
                 scoreview_mode = "plain"
 
+        # PinMAME tables whose .directb2s already renders scores on the backglass still emit a live
+        # PinMAME display in VPX 10.9 unless masked by a Picture-only .nix, ScoreViewOutput = 0, or
+        # a 3-screen B2S. Reflect what VPX 10.9 actually renders right now and flag for repair.
+        b2s_bg_score_unmasked = bool(
+            b2s_has_backglass_scores
+            and uses_vpinmame
+            and not sv_disabled
+            and scoreview_mode == "plain"
+        )
+        if b2s_bg_score_unmasked:
+            if global_dmd_active:
+                scoreview_mode = "global-default-dmd"
+                nix_bg_source = "global-default-dmd"
+            _flag_fix(
+                "Backglass already renders scores — add Picture-only .nix to hide redundant DMD",
+                f"Write a Picture-only {stem}.nix (using table media or Default Without-DMD) so VPX 10.9 hides the redundant PinMAME score display on ScoreView.",
+            )
+
         # Determine PuP-Off fallback state (used when launching with [Plugin.PUP] Enable = 0 via -TableIni)
         pup_off_supported = bool((not is_desktop) and scoreview_mode in {"pup-real", "pup-video"})
         pup_off_mode = "na" if is_desktop else "same"
@@ -1040,7 +1089,7 @@ def scan_109_tables(
         elif scoreview_mode == "b2s-needs-overlay":
             dmd_visible = bool(has_dmd)
         else:
-            dmd_visible = bool(has_dmd and not sv_disabled)
+            dmd_visible = bool((has_dmd or b2s_bg_score_unmasked) and not sv_disabled)
 
         if is_desktop:
             # In 1-screen Desktop profile, suppress 3-screen-only ScoreView/Backglass/B2S/PuP attention flags
@@ -1090,10 +1139,10 @@ def scan_109_tables(
         if ctx.popper_109_stems is not None:
             in_popper_109 = stem.casefold() in ctx.popper_109_stems
 
-        # Populate editable DMD position targets ONLY for renderers that make sense on this table
+        # Populate editable DMD position targets ONLY for renderers that are active (or PuP-Off fallbacks)
         dmd_targets: dict[str, dict[str, Any]] = {}
         cw_def, ch_def, dx_def, dy_def, dw_def, dh_def = ctx.default_cutout
-        if has_nix:
+        if has_nix and scoreview_mode in {"nix", "plain-dmd", "pup-real", "pup-video"}:
             nix_info = _read_nix_dmd_info(nix_path)
             if nix_info is not None:
                 dmd_targets["nix"] = {
@@ -1106,7 +1155,7 @@ def scan_109_tables(
             b2s_path is not None
             and not b2s_duplicate_bg_dmd
             and not is_b2s_self_contained
-            and not (scoreview_mode == "b2s-native" and not dmd_visible)
+            and scoreview_mode in {"b2s-overlay", "b2s-needs-overlay", "pup-real", "pup-video"}
             and is_fullframe_b2s_dmd_image(b2s_dmd_img_size)
             and b2s_dmd_img_size is not None
         ):
@@ -1121,7 +1170,7 @@ def scan_109_tables(
                 "has_overlay": b2s_dmd_rect is not None,
                 "is_pup_fallback": bool(pup_dir is not None and not pup_is_generated),
             }
-        if pup_dir is not None and not is_native_pupdmd:
+        if pup_dir is not None and not is_native_pupdmd and scoreview_mode in {"pup-real", "pup-video"}:
             pup_rect = _read_pup_dmd_rect(pup_dir, cw_def, ch_def)
             if pup_rect is not None:
                 dmd_targets["pup"] = {
@@ -1732,9 +1781,9 @@ def manage_109_save_global_defaults_action(
             if sync_res.nodmd_active and sync_res.nodmd_image_path is not None:
                 if (
                     not tbl.has_dmd
-                    and tbl.scoreview_mode in {"plain", "global-default-nodmd", "blank-nodmd"}
+                    and tbl.scoreview_mode in {"plain", "global-default-dmd", "global-default-nodmd", "blank-nodmd"}
                     and tbl.b2s_overlay_state == "none"
-                    and tbl.pup_dir is None
+                    and (tbl.pup_dir is None or tbl.scoreview_mode == "global-default-nodmd")
                 ):
                     ini_p = tbl.table_dir / f"{tbl.stem}.ini"
                     ini_vals = read_ini_values(ini_p) if ini_p.is_file() else {}
@@ -2156,7 +2205,7 @@ def manage_109_update_dmd_position_action(
     if tgt == "nix":
         cw, ch = int(tinfo["canvas"][0]), int(tinfo["canvas"][1])
         bg_rel = str(tinfo.get("bg_rel") or "").strip() or f"./medias/(Nixie) {tbl.stem}.png"
-        nix_text = render_nix_layout(cw, ch, bg_rel, (x, y, w, h), table_stem=tbl.stem)
+        nix_text = render_nix_layout(cw, ch, bg_rel, (x, y, w, h), table_stem=tbl.stem, exact_rect=True)
         nix_dest = tdir / f"{tbl.stem}.nix"
         plan.transfers.append(
             Transfer(
