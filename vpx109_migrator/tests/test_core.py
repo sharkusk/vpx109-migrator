@@ -3966,5 +3966,49 @@ def run_self_test() -> int:
         assert b2s_nat_st.scoreview_mode == "b2s-native" and b2s_nat_st.b2s_self_contained is True
         assert b2s_nat_st.scoreview_preview is not None and b2s_nat_st.scoreview_preview["kind"] == "b2s"
         assert b2s_nat_st.scoreview_preview["has_media"] is True and b2s_nat_st.scoreview_preview["canvas"] == [1260, 945]
+
+        # 18) Virtual-Topper PuP-Pack + restored 3-screen B2S PuP-Off fallback (e.g., AC-DC LUCI Premium):
+        #     Priority.PUP=40 + Priority.B2S=35 with embedded B2S overlay must stay pup-real / b2s-overlay
+        #     and NOT be falsely flagged as "3-screen B2S ScoreView missing Priority.B2S = 40"
+        acdc_dir = ds_dest_mig / "ACDC_Luci_Fallback"
+        acdc_pup = acdc_dir / "pupvideos" / "acd_170hc"
+        acdc_pup.mkdir(parents=True, exist_ok=True)
+        (acdc_dir / "ACDC_Luci_Fallback.vpx").write_bytes(
+            build_compound_file({"GameStg": {"GameData": b'Const cGameName = "acd_170hc"\n'}})
+        )
+        (acdc_pup / "screens.pup").write_text(
+            "ScreenNum,ScreenDes,PlayList,PlayFile,Loopit,Active,Priority,CustomPos\r\n"
+            "0,Topper,,,0,ForceBack,,\"5,10,2,80,35\"\r\n"
+            "2,Backglass,Backglass,ACDC.mp4,1,ForceBack,,\r\n"
+            "5,FullDMD,FullDMD_VPX109,bg.mp4,1,ForceBack,,\r\n",
+            encoding="utf-8",
+        )
+        (acdc_pup / "displays.pup").write_text(
+            '{"Displays":[{"Target":"ScoreView","X":72,"Y":588,"W":1776,"H":444}]}\n', encoding="utf-8"
+        )
+        acdc_b2s = acdc_dir / "ACDC_Luci_Fallback.directb2s"
+        acdc_b2s.write_bytes(
+            (
+                '<?xml version="1.0" encoding="utf-8"?>\r\n'
+                '<DirectB2SData Version="1.3">\r\n'
+                '  <DMDType Value="3" />\r\n'
+                '  <Images>\r\n'
+                f'    <BackglassImage Value="{base64.b64encode(b"ACDC_BG_" * 40).decode("ascii")}" />\r\n'
+                f'    <DMDImage Value="{dup_b64}" />\r\n'
+                '  </Images>\r\n'
+                + old_ov_xml.decode("utf-8")
+                + "\r\n</DirectB2SData>\r\n"
+            ).encode("utf-8")
+        )
+        (acdc_dir / f"ACDC_Luci_Fallback{B2S_OVERLAY_SIDECAR_SUFFIX}").write_bytes(
+            render_b2s_overlay_sidecar_json((1920, 1080), (72, 588, 1776, 444), (1260, 945), "128,32", old_ov_xml)
+        )
+        (acdc_dir / "ACDC_Luci_Fallback.ini").write_text(
+            "[ScoreView]\nPriority.PUP = 40\nPriority.B2S = 35\n", encoding="utf-8"
+        )
+        acdc_st = scan_109_tables(ds_dest_mig, ds_ctx, only=["ACDC_Luci_Fallback"])[0]
+        assert acdc_st.scoreview_mode == "pup-real", acdc_st
+        assert acdc_st.pup_off_mode == "b2s-overlay", acdc_st
+        assert acdc_st.needs_attention is False, acdc_st
     print("self-test passed")
     return 0

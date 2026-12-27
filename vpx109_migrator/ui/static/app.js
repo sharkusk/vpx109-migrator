@@ -3951,6 +3951,37 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
     }
   }
 
+  function syncCurrentDmdDraft() {
+    if (!m109DmdPosCtx || m109DmdPosCtx.isGlobalDefault) return;
+    const tgt = m109DmdPosCtx.target;
+    const info = (m109DmdPosCtx.tbl.dmd_targets || {})[tgt];
+    if (!info) return;
+    const x = Math.max(0, parseInt(document.getElementById('dmd-pos-x').value, 10) || 0);
+    const y = Math.max(0, parseInt(document.getElementById('dmd-pos-y').value, 10) || 0);
+    const w = Math.max(1, parseInt(document.getElementById('dmd-pos-w').value, 10) || 1);
+    const h = Math.max(1, parseInt(document.getElementById('dmd-pos-h').value, 10) || 1);
+    const aspect = (document.getElementById('dmd-pos-aspect') || {}).value || '4';
+    if (!m109DmdPosCtx.drafts) m109DmdPosCtx.drafts = {};
+    if (!m109DmdPosCtx.dirty) m109DmdPosCtx.dirty = {};
+    m109DmdPosCtx.drafts[tgt] = { x, y, w, h, aspect };
+    const orig = info.rect || [0, 0, 0, 0];
+    const isDirty = (x !== orig[0] || y !== orig[1] || w !== orig[2] || h !== orig[3]);
+    m109DmdPosCtx.dirty[tgt] = isDirty;
+    const tabsWrap = document.getElementById('dmd-pos-target-tabs');
+    if (tabsWrap) {
+      tabsWrap.querySelectorAll('[data-dmd-tgt]').forEach((b) => {
+        const k = b.dataset.dmdTgt;
+        const lbl = dmdPosTargetLabel(k);
+        b.textContent = m109DmdPosCtx.dirty[k] ? `${lbl} •` : lbl;
+      });
+    }
+    const applyBtn = document.getElementById('btn-dmd-pos-apply');
+    if (applyBtn && !applyBtn.disabled) {
+      const dirtyCount = Object.values(m109DmdPosCtx.dirty).filter(Boolean).length;
+      applyBtn.textContent = dirtyCount > 1 ? `Apply All (${dirtyCount})` : 'Apply Position';
+    }
+  }
+
   function updateDmdPosPreview(showSnapV, showSnapH) {
     if (!m109DmdPosCtx) return;
     const info = (m109DmdPosCtx.tbl.dmd_targets || {})[m109DmdPosCtx.target];
@@ -3990,6 +4021,7 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
     const spaceLbl = m109DmdPosCtx.target === 'b2s' ? `<DMDImage> pixels${stretchNote}` : 'ScoreView canvas';
     const mediaTag = info.preview_label ? ` · Media: ${info.preview_label}` : '';
     metaEl.textContent = `Canvas: ${cw}×${ch} (${spaceLbl}) · DMD: X=${x}, Y=${y}, W=${w}, H=${h}${mediaTag}`;
+    syncCurrentDmdDraft();
   }
 
   function renderDmdPosTarget(targetKey, skipMediaLoad) {
@@ -4004,18 +4036,25 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
 
     const tabsWrap = document.getElementById('dmd-pos-target-tabs');
     const keys = Object.keys(targets);
-    tabsWrap.innerHTML = keys.map((k) =>
-      `<button type="button" class="pill ${k === targetKey ? 'active' : ''}" data-dmd-tgt="${esc(k)}">${esc(dmdPosTargetLabel(k))}</button>`
-    ).join('');
+    const dirtyMap = m109DmdPosCtx.dirty || {};
+    tabsWrap.innerHTML = keys.map((k) => {
+      const lbl = dirtyMap[k] ? `${dmdPosTargetLabel(k)} •` : dmdPosTargetLabel(k);
+      return `<button type="button" class="pill ${k === targetKey ? 'active' : ''}" data-dmd-tgt="${esc(k)}">${esc(lbl)}</button>`;
+    }).join('');
     tabsWrap.querySelectorAll('[data-dmd-tgt]').forEach((b) => {
-      b.addEventListener('click', () => renderDmdPosTarget(b.dataset.dmdTgt));
+      b.addEventListener('click', () => {
+        if (b.dataset.dmdTgt === m109DmdPosCtx.target) return;
+        syncCurrentDmdDraft();
+        renderDmdPosTarget(b.dataset.dmdTgt);
+      });
     });
 
-    document.getElementById('dmd-pos-x').value = info.rect[0];
-    document.getElementById('dmd-pos-y').value = info.rect[1];
-    document.getElementById('dmd-pos-w').value = info.rect[2];
-    document.getElementById('dmd-pos-h').value = info.rect[3];
-    document.getElementById('dmd-pos-aspect').value = '4';
+    const draft = (m109DmdPosCtx.drafts || {})[targetKey];
+    document.getElementById('dmd-pos-x').value = draft ? draft.x : info.rect[0];
+    document.getElementById('dmd-pos-y').value = draft ? draft.y : info.rect[1];
+    document.getElementById('dmd-pos-w').value = draft ? draft.w : info.rect[2];
+    document.getElementById('dmd-pos-h').value = draft ? draft.h : info.rect[3];
+    document.getElementById('dmd-pos-aspect').value = (draft && draft.aspect) ? draft.aspect : '4';
 
     const presetsWrap = document.getElementById('dmd-pos-presets-wrap');
     const p = m109DmdPresets || {};
@@ -4140,11 +4179,11 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
     const keys = Object.keys(tbl.dmd_targets || {});
     if (!keys.length) return;
     const initialKey = (preferredTarget && tbl.dmd_targets[preferredTarget]) ? preferredTarget : keys[0];
-    m109DmdPosCtx = { tbl, target: initialKey, isGlobalDefault: false };
+    m109DmdPosCtx = { tbl, target: initialKey, isGlobalDefault: false, drafts: {}, dirty: {} };
     document.getElementById('dmd-pos-title').textContent = `DMD Position — ${tbl.stem}`;
     document.getElementById('dmd-pos-sub').textContent =
       keys.length > 1
-        ? 'Drag or resize the DMD box over the preview media, or pick a preset below. Each renderer saves independently.'
+        ? 'Drag or resize the DMD box over the preview media, or pick a preset below. Edits across tabs are kept until you click Apply.'
         : `Drag or resize the DMD box over the preview media, or pick a preset for ${dmdPosTargetLabel(initialKey)}.`;
     const applyBtn = document.getElementById('btn-dmd-pos-apply');
     applyBtn.textContent = 'Apply Position';
@@ -4459,20 +4498,29 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
         showBanner(`Updated Global Default DMD cutout in default-dmd.nix (${rx},${ry} ${rw}×${rh}).`, 'ok');
         return;
       }
-      const payload = {
-        stem: m109DmdPosCtx.tbl.stem,
-        target: m109DmdPosCtx.target,
-        x: rx,
-        y: ry,
-        w: rw,
-        h: rh,
-        dry_run: false,
-      };
-      const res = await api('/api/manage109/dmd-position', { method: 'POST', body: JSON.stringify(payload) });
+      syncCurrentDmdDraft();
+      const dirtyKeys = Object.keys(m109DmdPosCtx.dirty || {}).filter((k) => m109DmdPosCtx.dirty[k]);
+      const targetsToSave = dirtyKeys.length ? dirtyKeys : [m109DmdPosCtx.target];
+      let lastRes = null;
+      const savedLabels = [];
+      for (const tgtKey of targetsToSave) {
+        const d = (m109DmdPosCtx.drafts || {})[tgtKey] || { x: rx, y: ry, w: rw, h: rh };
+        const payload = {
+          stem: m109DmdPosCtx.tbl.stem,
+          target: tgtKey,
+          x: d.x,
+          y: d.y,
+          w: d.w,
+          h: d.h,
+          dry_run: false,
+        };
+        lastRes = await api('/api/manage109/dmd-position', { method: 'POST', body: JSON.stringify(payload) });
+        savedLabels.push(`${dmdPosTargetLabel(tgtKey)} (${d.x},${d.y} ${d.w}×${d.h})`);
+      }
       clearDmdPosMedia();
       document.getElementById('m109-dmd-pos-modal').classList.remove('open');
-      if (res.scan) renderM109Table(res.scan);
-      showBanner(`Updated ${dmdPosTargetLabel(payload.target)} DMD position for "${payload.stem}" (${payload.x},${payload.y} ${payload.w}×${payload.h}).`, 'ok');
+      if (lastRes && lastRes.scan) renderM109Table(lastRes.scan);
+      showBanner(`Updated ${savedLabels.join(' & ')} for "${m109DmdPosCtx.tbl.stem}".`, 'ok');
     } catch (err) {
       showBanner(err.message, 'err');
       const stEl = document.getElementById('dmd-autodetect-status');

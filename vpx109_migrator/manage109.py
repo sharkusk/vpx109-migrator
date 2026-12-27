@@ -682,9 +682,25 @@ def scan_109_tables(
         bg_ini = ini_all.get("backglass", {})
         sv_disabled = sv_ini.get("scoreviewoutput") == "0"
         sv_has_b2s_prio = sv_ini.get("priority.b2s") == "40"
+        sv_has_pup_prio = sv_ini.get("priority.pup") == "40"
 
         ps_real: PupScreensInfo | None = (
             inspect_pup_screens(pup_dir) if (pup_dir is not None and not pup_is_generated) else None
+        )
+        pup_claims_scoreview = bool(
+            ps_real is not None
+            and sv_has_pup_prio
+            and (
+                ps_real.has_active_scoreview
+                or ps_real.has_active_topper
+                or ps_real.has_injected_bg
+            )
+            and not (
+                ps_real.scoreview_claims_empty
+                and not is_native_pupdmd
+                and not ps_real.has_active_topper
+                and not ps_real.has_injected_bg
+            )
         )
         b2s_overlay_state = "none"
         b2s_dmd_img_size: tuple[int, int] | None = None
@@ -719,10 +735,13 @@ def scan_109_tables(
                 if has_tail_ov:
                     b2s_dmd_rect = _read_b2s_dmd_rect(b2s_path)
                 b2s_scoreview_claimed = bool(
-                    has_tail_ov
-                    or has_dmd_scores
-                    or sidecar_exists
-                    or (has_dmd_img and sv_has_b2s_prio)
+                    (not pup_claims_scoreview)
+                    and (
+                        has_tail_ov
+                        or has_dmd_scores
+                        or sidecar_exists
+                        or (has_dmd_img and sv_has_b2s_prio)
+                    )
                 )
 
         has_dmd = table_has_dmd(
@@ -765,10 +784,13 @@ def scan_109_tables(
             b2s_has_3rd_dmd=b2s_has_3rd_dmd,
             b2s_self_contained_dmd=is_b2s_self_contained,
             b2s_dmd_img_size=b2s_dmd_img_size,
+            b2s_is_parked=pup_claims_scoreview,
             b2s_scoreview_claimed=b2s_scoreview_claimed,
             dmd_disabled=(sv_disabled or b2s_has_backglass_scores),
             scoreview_disabled=sv_disabled,
-            topper_on_scoreview=bool(ctx.topper_on_sv),
+            topper_on_scoreview=bool(
+                ctx.topper_on_sv or (pup_claims_scoreview and ps_real is not None and ps_real.has_active_topper)
+            ),
             ini_path=ini_path,
             pup_off_fallback=bool(ctx.pup_off_fallback),
             has_dmd=has_dmd,
@@ -1526,12 +1548,31 @@ def plan_109_display_actions(
         # Shared Backglass + ScoreView ownership decision (identical to planner.py & scan_109_tables)
         ini_path = tdir / f"{tbl.stem}.ini"
         sv_disabled = False
+        sv_has_pup_prio_plan = False
         if ini_path.is_file():
             try:
-                sv_disabled = read_ini_values(ini_path).get("scoreview", {}).get("scoreviewoutput") == "0"
+                sv_vals_plan = read_ini_values(ini_path).get("scoreview", {})
+                sv_disabled = sv_vals_plan.get("scoreviewoutput") == "0"
+                sv_has_pup_prio_plan = sv_vals_plan.get("priority.pup") == "40"
             except OSError:
                 sv_disabled = False
+                sv_has_pup_prio_plan = False
         ps_real = inspect_pup_screens(tbl.pup_dir) if (tbl.pup_dir is not None and not tbl.pup_is_generated) else None
+        pup_claims_sv_plan = bool(
+            ps_real is not None
+            and sv_has_pup_prio_plan
+            and (
+                ps_real.has_active_scoreview
+                or ps_real.has_active_topper
+                or ps_real.has_injected_bg
+            )
+            and not (
+                ps_real.scoreview_claims_empty
+                and not tbl.is_native_pupdmd
+                and not ps_real.has_active_topper
+                and not ps_real.has_injected_bg
+            )
+        )
         b2s_claimed = (not tbl.b2s_duplicate_bg_dmd) and (
             tbl.b2s_overlay_state in {"active", "native", "needs_reapply", "eligible"}
         )
@@ -1558,11 +1599,15 @@ def plan_109_display_actions(
             b2s_has_3rd_dmd=b2s_claimed,
             b2s_self_contained_dmd=b2s_is_self_contained_only,
             b2s_dmd_img_size=tbl.b2s_dmd_img_size,
+            b2s_is_parked=pup_claims_sv_plan,
             b2s_scoreview_claimed=(not tbl.b2s_duplicate_bg_dmd)
+            and (not pup_claims_sv_plan)
             and (tbl.b2s_overlay_state in {"active", "native", "needs_reapply"}),
             dmd_disabled=eff_dmd_disabled,
             scoreview_disabled=(False if dmd_vis == "show" else sv_disabled),
-            topper_on_scoreview=bool(ctx.topper_on_sv),
+            topper_on_scoreview=bool(
+                ctx.topper_on_sv or (pup_claims_sv_plan and ps_real is not None and ps_real.has_active_topper)
+            ),
             ini_path=ini_path,
             pup_off_fallback=eff_pup_off,
             has_dmd=eff_has_dmd,
