@@ -349,6 +349,8 @@ class MigratorAppState:
                 downloads_dir=self.paths.get("downloads_dir", ""),
                 central_rom_dir=self.paths.get("central_rom_dir", ""),
                 title_sort_style=str(self.options.get("title_sort_style", "preserve") or "preserve"),
+                vps_sync_fields=self.options.get("vps_sync_fields"),
+                vps_fill_blank_only=bool(self.options.get("vps_fill_blank_only", False)),
                 save_vni_key=bool(self.options.get("save_vni_key", False)),
                 remove_pac=bool(self.options.get("remove_pac", True)),
                 exclude=self.exclude_entries or sorted(self.exclude),
@@ -3137,6 +3139,13 @@ class MigratorAppState:
         ipdb_id: str = "",
         update_popper: bool = False,
         title_sort_style: str | None = None,
+        sync_fields: Sequence[str] | None = None,
+        fill_blank_only: bool = False,
+        game_type: str = "",
+        theme: str = "",
+        designer: str = "",
+        players: int | None = None,
+        features: Sequence[str] = (),
     ) -> dict[str, Any]:
         """Link/unlink a 10.9 table to a VPS game/release and refresh its status."""
         with self.lock:
@@ -3169,6 +3178,13 @@ class MigratorAppState:
             ipdb_id=ipdb_id,
             update_popper=update_popper,
             title_sort_style=eff_title_style,
+            sync_fields=sync_fields,
+            fill_blank_only=fill_blank_only,
+            game_type=game_type,
+            theme=theme,
+            designer=designer,
+            players=players,
+            features=features,
         )
         fresh = self._refresh_manage109_tables(ctx, stems=[res["stem"]])
         return {
@@ -3251,6 +3267,12 @@ class MigratorAppState:
             meta["manufacturer"] = _vps._str(game_obj.get("manufacturer"))
             meta["year"] = _vps._int_or_none(game_obj.get("year"))
             meta["ipdb_id"] = _vps._extract_ipdb_id(game_obj)
+            meta["type"] = _vps._str(game_obj.get("type"))
+            themes = [_vps._str(t) for t in _vps._as_list(game_obj.get("theme")) if _vps._str(t)]
+            meta["theme"] = ", ".join(themes)
+            designers = _vps._normalize_authors(game_obj.get("designers"))
+            meta["designer"] = ", ".join(designers)
+            meta["players"] = _vps._int_or_none(game_obj.get("players"))
             if roms:
                 meta["rom"] = roms[0]
         if tf_obj is not None:
@@ -3260,6 +3282,7 @@ class MigratorAppState:
             meta["release_date"] = rel_ms
             meta["updated_at"] = rel_ms
             meta["authors"] = _vps._normalize_authors(tf_obj.get("authors"))
+            meta["features"] = [_vps._str(f) for f in _vps._as_list(tf_obj.get("features")) if _vps._str(f)]
             parent_pair = cat.resolve_vpu_patch_parent(tf_obj)
             if parent_pair is not None:
                 p_game, p_tf = parent_pair
@@ -3772,6 +3795,8 @@ class MigratorAppState:
         preserve_existing_rom: bool = True,
         rom_alias_target: str | None = None,
         title_sort_style: str | None = None,
+        sync_fields: Sequence[str] | None = None,
+        fill_blank_only: bool | None = None,
     ) -> dict[str, Any]:
         """Compute a dry-run install/upgrade/VPU-patch plan for the active install session."""
         with self.lock:
@@ -3791,6 +3816,14 @@ class MigratorAppState:
             eff_title_style = (
                 title_sort_style
                 or str(self.options.get("title_sort_style", "preserve") or "preserve")
+            )
+            eff_sync_fields = core.normalize_vps_sync_fields(
+                sync_fields if sync_fields is not None else self.options.get("vps_sync_fields")
+            )
+            eff_fill_blank = (
+                bool(fill_blank_only)
+                if fill_blank_only is not None
+                else bool(self.options.get("vps_fill_blank_only", False))
             )
             eff_vps_id = str(sess.get("vps_id") or "")
             eff_file_id = str(sess.get("vps_file_id") or "")
@@ -3843,6 +3876,8 @@ class MigratorAppState:
             preserve_existing_rom=bool(preserve_existing_rom),
             rom_alias_target=eff_rom_alias_target,
             title_sort_style=eff_title_style,
+            sync_fields=eff_sync_fields,
+            fill_blank_only=eff_fill_blank,
         )
         with self.lock:
             if self.install_session is not None:
@@ -3868,6 +3903,8 @@ class MigratorAppState:
         preserve_existing_rom: bool = True,
         rom_alias_target: str | None = None,
         title_sort_style: str | None = None,
+        sync_fields: Sequence[str] | None = None,
+        fill_blank_only: bool | None = None,
     ) -> dict[str, Any]:
         """Execute the staged table install/upgrade/VPU-patch plan."""
         with self.lock:
@@ -3882,6 +3919,14 @@ class MigratorAppState:
             eff_title_style = (
                 title_sort_style
                 or str(self.options.get("title_sort_style", "preserve") or "preserve")
+            )
+            eff_sync_fields = core.normalize_vps_sync_fields(
+                sync_fields if sync_fields is not None else self.options.get("vps_sync_fields")
+            )
+            eff_fill_blank = (
+                bool(fill_blank_only)
+                if fill_blank_only is not None
+                else bool(self.options.get("vps_fill_blank_only", False))
             )
         plan_title_style = str(
             (plan or {}).get("title_sort_style")
@@ -3902,6 +3947,8 @@ class MigratorAppState:
             or (rom_alias_target is not None and rom_alias_target.strip() != prev_alias_target)
             or (plan is not None and prev_alias_target != plan_alias_target)
             or (plan is not None and eff_title_style.strip().lower() != plan_title_style.strip().lower())
+            or (plan is not None and plan.get("sync_fields") != eff_sync_fields)
+            or (plan is not None and bool(plan.get("fill_blank_only", False)) != eff_fill_blank)
         )
         if plan is None or need_replan:
             prev = self.install_session_preview(
@@ -3919,6 +3966,8 @@ class MigratorAppState:
                 preserve_existing_rom=bool(preserve_existing_rom),
                 rom_alias_target=rom_alias_target,
                 title_sort_style=eff_title_style,
+                sync_fields=eff_sync_fields,
+                fill_blank_only=eff_fill_blank,
             )
             plan = prev["plan"]
 

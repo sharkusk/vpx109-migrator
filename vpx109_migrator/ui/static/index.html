@@ -755,6 +755,64 @@
         When supplied, converts encrypted Pin2DMD <code>.pac</code> files to VPX 10.9-compatible <code>.pal</code> + <code>.vni</code>. Stays in session memory only unless <strong>Save <code>vni.key</code> to VPX 10.9 root</strong> is checked.
       </div>
     </div>
+
+    <details id="settings-vps-meta-details" class="sv-subbox" style="margin-top:12px;">
+      <summary class="vps-meta-summary">
+        <span><strong style="font-size:13px;">Default Metadata Imported from VPS</strong> <span class="muted" style="font-weight:400; font-size:12px;">(used when linking or matching a VPS entry)</span></span>
+        <span id="settings-vps-meta-summary" class="badge b-empty">8 of 10 fields</span>
+      </summary>
+      <div class="vps-meta-body">
+        <div class="vps-meta-grid">
+          <label class="vps-meta-item">
+            <input type="checkbox" class="set-vps-meta-chk" data-vps-field="title">
+            <span class="vps-meta-lbl">Title</span>
+          </label>
+          <label class="vps-meta-item">
+            <input type="checkbox" class="set-vps-meta-chk" data-vps-field="authors" checked>
+            <span class="vps-meta-lbl">Authors</span>
+          </label>
+          <label class="vps-meta-item">
+            <input type="checkbox" class="set-vps-meta-chk" data-vps-field="manufacturer" checked>
+            <span class="vps-meta-lbl">Manufacturer</span>
+          </label>
+          <label class="vps-meta-item">
+            <input type="checkbox" class="set-vps-meta-chk" data-vps-field="year" checked>
+            <span class="vps-meta-lbl">Year</span>
+          </label>
+          <label class="vps-meta-item">
+            <input type="checkbox" class="set-vps-meta-chk" data-vps-field="ipdb" checked>
+            <span class="vps-meta-lbl">IPDB ID</span>
+          </label>
+          <label class="vps-meta-item">
+            <input type="checkbox" class="set-vps-meta-chk" data-vps-field="type" checked>
+            <span class="vps-meta-lbl">Type</span>
+          </label>
+          <label class="vps-meta-item">
+            <input type="checkbox" class="set-vps-meta-chk" data-vps-field="theme" checked>
+            <span class="vps-meta-lbl">Theme</span>
+          </label>
+          <label class="vps-meta-item">
+            <input type="checkbox" class="set-vps-meta-chk" data-vps-field="designer" checked>
+            <span class="vps-meta-lbl">Designer(s)</span>
+          </label>
+          <label class="vps-meta-item">
+            <input type="checkbox" class="set-vps-meta-chk" data-vps-field="players" checked>
+            <span class="vps-meta-lbl">Players</span>
+          </label>
+          <label class="vps-meta-item" title="Merges into .info User.Tags and PinUP Popper TAGS">
+            <input type="checkbox" class="set-vps-meta-chk" data-vps-field="features">
+            <span class="vps-meta-lbl">Features / Tags</span>
+          </label>
+        </div>
+        <div class="vps-meta-footer">
+          <label class="toggle vps-meta-blank-toggle">
+            <input id="opt-vps_fill_blank_only" type="checkbox">
+            <span>Only fill blank fields (don&rsquo;t overwrite existing)</span>
+          </label>
+          <span class="muted" style="font-size:11.5px;">Features merge into <code>.info</code> <code>User.Tags</code> / Popper <code>TAGS</code>.</span>
+        </div>
+      </div>
+    </details>
   </section>
 
   <details class="panel" id="settings-108-details">
@@ -1023,6 +1081,79 @@
           <input id="vps-match-install-date" type="text" placeholder="YYYY-MM-DD">
         </div>
       </div>
+      <details id="vps-match-meta-details" class="vps-meta-details">
+        <summary class="vps-meta-summary">
+          <span>Metadata to update from VPS</span>
+          <span id="vps-match-meta-summary" class="badge b-empty">8 of 10 fields</span>
+        </summary>
+        <div class="vps-meta-body">
+          <div class="vps-meta-grid">
+            <label class="vps-meta-item">
+              <input type="checkbox" class="vps-meta-chk" data-vps-field="title">
+              <span class="vps-meta-lbl">Title</span>
+              <span class="vps-meta-preview" data-vps-field-preview="title">&mdash;</span>
+            </label>
+            <label class="vps-meta-item">
+              <input type="checkbox" class="vps-meta-chk" data-vps-field="authors" checked>
+              <span class="vps-meta-lbl">Authors</span>
+              <span class="vps-meta-preview" data-vps-field-preview="authors">&mdash;</span>
+            </label>
+            <label class="vps-meta-item">
+              <input type="checkbox" class="vps-meta-chk" data-vps-field="manufacturer" checked>
+              <span class="vps-meta-lbl">Manufacturer</span>
+              <span class="vps-meta-preview" data-vps-field-preview="manufacturer">&mdash;</span>
+            </label>
+            <label class="vps-meta-item">
+              <input type="checkbox" class="vps-meta-chk" data-vps-field="year" checked>
+              <span class="vps-meta-lbl">Year</span>
+              <span class="vps-meta-preview" data-vps-field-preview="year">&mdash;</span>
+            </label>
+            <label class="vps-meta-item">
+              <input type="checkbox" class="vps-meta-chk" data-vps-field="ipdb" checked>
+              <span class="vps-meta-lbl">IPDB ID</span>
+              <span class="vps-meta-preview" data-vps-field-preview="ipdb">&mdash;</span>
+            </label>
+            <label class="vps-meta-item">
+              <input type="checkbox" class="vps-meta-chk" data-vps-field="type" checked>
+              <span class="vps-meta-lbl">Type</span>
+              <span class="vps-meta-preview" data-vps-field-preview="type">&mdash;</span>
+            </label>
+            <label class="vps-meta-item">
+              <input type="checkbox" class="vps-meta-chk" data-vps-field="theme" checked>
+              <span class="vps-meta-lbl">Theme</span>
+              <span class="vps-meta-preview" data-vps-field-preview="theme">&mdash;</span>
+            </label>
+            <label class="vps-meta-item">
+              <input type="checkbox" class="vps-meta-chk" data-vps-field="designer" checked>
+              <span class="vps-meta-lbl">Designer(s)</span>
+              <span class="vps-meta-preview" data-vps-field-preview="designer">&mdash;</span>
+            </label>
+            <label class="vps-meta-item">
+              <input type="checkbox" class="vps-meta-chk" data-vps-field="players" checked>
+              <span class="vps-meta-lbl">Players</span>
+              <span class="vps-meta-preview" data-vps-field-preview="players">&mdash;</span>
+            </label>
+            <label class="vps-meta-item" title="Merges into .info User.Tags and PinUP Popper TAGS">
+              <input type="checkbox" class="vps-meta-chk" data-vps-field="features">
+              <span class="vps-meta-lbl">Features / Tags</span>
+              <span class="vps-meta-preview" data-vps-field-preview="features">&mdash;</span>
+            </label>
+          </div>
+          <div class="vps-meta-footer">
+            <label class="toggle vps-meta-blank-toggle">
+              <input id="vps-match-fill-blank-only" type="checkbox">
+              <span>Only fill blank fields (don&rsquo;t overwrite existing)</span>
+            </label>
+            <div class="row" style="gap:6px; align-items:center;">
+              <span id="vps-meta-save-status" class="muted" style="font-size:11.5px;"></span>
+              <button id="btn-vps-meta-all" type="button" class="btn-sm">All</button>
+              <button id="btn-vps-meta-none" type="button" class="btn-sm">None</button>
+              <button id="btn-vps-meta-save-default" type="button" class="btn-sm">Save as default</button>
+            </div>
+          </div>
+        </div>
+      </details>
+
       <label class="toggle" style="font-size:12px; margin-top:8px;">
         <input id="vps-match-popper-chk" type="checkbox">
         <span>Also update PinUP Popper <code>WEBGameID</code> / <code>GAMEVER</code></span>

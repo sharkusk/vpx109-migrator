@@ -86,6 +86,8 @@ from .vps import (
     VpsCatalog,
     default_vps_cache_dir,
     evaluate_table_vps_status,
+    format_info_title,
+    normalize_vps_sync_fields,
     read_info_vps_fields,
     write_info_vps_link,
 )
@@ -3600,6 +3602,13 @@ def manage_109_save_vps_link_action(
     year: int | None = None,
     ipdb_id: str = "",
     update_popper: bool = False,
+    sync_fields: Sequence[str] | None = None,
+    fill_blank_only: bool = False,
+    game_type: str = "",
+    theme: str = "",
+    designer: str = "",
+    players: int | None = None,
+    features: Sequence[str] = (),
 ) -> dict[str, Any]:
     """Persist a table's VPS-DB game/release association and optional manual version override."""
     scanned = scan_109_tables(dest_tables, ctx, only=[stem])
@@ -3616,7 +3625,8 @@ def manage_109_save_vps_link_action(
 
     cstem = tbl.companion_stem or tbl.stem
     info_path = _resolve_companion_file(tbl.table_dir, tbl.stem, ".info")
-    if not info_path.is_file():
+    info_exists = info_path.is_file()
+    if not info_exists:
         info_path = tbl.table_dir / f"{cstem}.info"
 
     # Enrich missing fields from cached VPS catalog when linked
@@ -3627,6 +3637,11 @@ def manage_109_save_vps_link_action(
     eff_authors = list(authors)
     eff_ver = version.strip()
     eff_rel = release_date if release_date is not None else updated_at
+    eff_type = game_type.strip()
+    eff_theme = theme.strip()
+    eff_designer = designer.strip()
+    eff_players = players
+    eff_features = [str(f).strip() for f in features if str(f).strip()]
     if vps_id and ctx.vps_catalog is not None:
         g = ctx.vps_catalog.get_game(vps_id)
         if g is not None:
@@ -3644,12 +3659,35 @@ def manage_109_save_vps_link_action(
                 m_ipdb = re.search(r"id=(\d+)", ipdb_url, re.IGNORECASE)
                 if m_ipdb:
                     eff_ipdb = m_ipdb.group(1)
+            if not eff_type:
+                eff_type = str(g.get("type") or "").strip()
+            if not eff_theme:
+                raw_theme = g.get("theme")
+                if isinstance(raw_theme, list):
+                    eff_theme = ", ".join(str(t).strip() for t in raw_theme if str(t).strip())
+                elif isinstance(raw_theme, str):
+                    eff_theme = raw_theme.strip()
+            if not eff_designer:
+                raw_des = g.get("designers")
+                if isinstance(raw_des, list):
+                    eff_designer = ", ".join(str(d).strip() for d in raw_des if str(d).strip())
+                elif isinstance(raw_des, str):
+                    eff_designer = raw_des.strip()
+            if eff_players is None and g.get("players") is not None:
+                try:
+                    p_val = int(g["players"])
+                    if p_val > 0:
+                        eff_players = p_val
+                except (TypeError, ValueError):
+                    pass
             if vps_file_id:
                 pair = ctx.vps_catalog.get_table_file(vps_file_id)
                 if pair is not None:
                     tf = pair[1]
                     if not eff_authors and isinstance(tf.get("authors"), list):
                         eff_authors = [str(a).strip() for a in tf["authors"] if str(a).strip()]
+                    if not eff_features and isinstance(tf.get("features"), list):
+                        eff_features = [str(f).strip() for f in tf["features"] if str(f).strip()]
                     if not eff_ver and not manual_version:
                         eff_ver = str(tf.get("version") or "").strip()
                     if eff_rel is None and not manual_version:
@@ -3662,9 +3700,43 @@ def manage_109_save_vps_link_action(
                             except (TypeError, ValueError):
                                 pass
 
+    if sync_fields is not None:
+        enabled = set(normalize_vps_sync_fields(sync_fields))
+        if "title" in enabled:
+            info_title = eff_title or ("" if info_exists else (tbl.folder_name or tbl.stem))
+            popper_title = format_info_title(eff_title, title_sort_style) if eff_title else ""
+            popper_update_display = bool(popper_title)
+        else:
+            info_title = "" if info_exists else (tbl.folder_name or tbl.stem)
+            popper_title = ""
+            popper_update_display = False
+        info_authors: Sequence[str] = eff_authors if "authors" in enabled else ()
+        info_mfr = eff_mfr if "manufacturer" in enabled else ""
+        info_year = eff_year if "year" in enabled else None
+        info_ipdb = eff_ipdb if "ipdb" in enabled else ""
+        info_type = eff_type if "type" in enabled else ""
+        info_theme = eff_theme if "theme" in enabled else ""
+        info_designer = eff_designer if "designer" in enabled else ""
+        info_players = eff_players if "players" in enabled else None
+        info_tags: Sequence[str] = eff_features if "features" in enabled else ()
+    else:
+        # Legacy default: preserve exact prior behavior for callers omitting sync_fields.
+        info_title = eff_title or tbl.folder_name or tbl.stem
+        popper_title = eff_title
+        popper_update_display = False
+        info_authors = eff_authors
+        info_mfr = eff_mfr
+        info_year = eff_year
+        info_ipdb = eff_ipdb
+        info_type = game_type.strip()
+        info_theme = theme.strip()
+        info_designer = designer.strip()
+        info_players = players
+        info_tags = [str(f).strip() for f in features if str(f).strip()]
+
     write_info_vps_link(
         info_path,
-        title=eff_title or tbl.folder_name or tbl.stem,
+        title=info_title,
         rom=tbl.rom,
         vps_id=vps_id.strip(),
         vps_file_id=vps_file_id.strip(),
@@ -3674,10 +3746,16 @@ def manage_109_save_vps_link_action(
         installed_at=installed_at,
         title_sort_style=title_sort_style,
         manual_version=manual_version,
-        authors=eff_authors,
-        manufacturer=eff_mfr,
-        year=eff_year,
-        ipdb_id=eff_ipdb,
+        authors=info_authors,
+        manufacturer=info_mfr,
+        year=info_year,
+        ipdb_id=info_ipdb,
+        game_type=info_type,
+        theme=info_theme,
+        designer=info_designer,
+        players=info_players,
+        tags=info_tags,
+        fill_blank_only=bool(fill_blank_only),
     )
 
     # Mirror into migration_state.json as well
@@ -3706,14 +3784,21 @@ def manage_109_save_vps_link_action(
                 dest_tables,
                 folder_name=tbl.folder_name or tbl.stem,
                 vpx_filename=tbl.vpx.name,
-                title=eff_title,
+                title=popper_title,
                 rom=tbl.rom,
-                authors=eff_authors,
-                manufacturer=eff_mfr,
-                year=eff_year,
+                authors=info_authors,
+                manufacturer=info_mfr,
+                year=info_year,
                 version=eff_ver,
                 vps_id=vps_id.strip(),
-                ipdb_id=eff_ipdb,
+                ipdb_id=info_ipdb,
+                game_type=info_type,
+                theme=info_theme,
+                players=info_players,
+                designer=info_designer,
+                tags=info_tags,
+                update_display=popper_update_display,
+                fill_blank_only=bool(fill_blank_only),
                 dry_run=False,
             )
         except Exception as exc:

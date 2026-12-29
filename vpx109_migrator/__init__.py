@@ -430,10 +430,13 @@ from .scoreview import (
     pup_scoreview_ini_settings,
 )
 from .vps import (
+    DEFAULT_VPS_SYNC_FIELDS,
+    VPS_METADATA_FIELDS,
     VpsCatalog,
     default_vps_cache_dir,
     evaluate_table_vps_status,
     format_info_title,
+    normalize_vps_sync_fields,
     refresh_vps_db,
     suggest_vps_matches,
 )

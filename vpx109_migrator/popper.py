@@ -1969,6 +1969,30 @@ def list_popper_playlists(database: Path | None) -> list[dict[str, Any]]:
         conn.close()
 
 
+_POPPER_FILL_BLANK_METADATA_COLS = frozenset(
+    {
+        "gamedisplay",
+        "author",
+        "manufact",
+        "gameyear",
+        "ipdbnum",
+        "gametype",
+        "gametheme",
+        "numplayers",
+        "designedby",
+    }
+)
+
+
+def _is_db_blank(val: Any) -> bool:
+    if val is None:
+        return True
+    if isinstance(val, (int, float)) and not isinstance(val, bool):
+        return val == 0
+    s = str(val).strip()
+    return not s or s == "0"
+
+
 def upsert_popper_109_game(
     database: Path,
     dest_tables: Path,
@@ -1986,6 +2010,10 @@ def upsert_popper_109_game(
     game_type: str = "",
     theme: str = "",
     players: int | None = None,
+    designer: str = "",
+    tags: Sequence[str] = (),
+    update_display: bool = False,
+    fill_blank_only: bool = False,
     playlist_ids: Sequence[int] = (),
     emu_name: str = DEFAULT_POPPER_109_EMU_NAME,
     clear_keep_displays: bool = True,
@@ -2002,7 +2030,10 @@ def upsert_popper_109_game(
 
     rel_filename = f"{folder_name}\\{vpx_filename}"
     authors_str = ", ".join(a.strip() for a in authors if a and a.strip())
-    display_name = title.strip() or folder_name
+    clean_title = title.strip()
+    display_name = clean_title or folder_name
+    clean_designer = designer.strip()
+    clean_tags = [str(t).strip() for t in tags if t is not None and str(t).strip()]
     folder_cf = folder_name.strip().casefold()
     vpx_cf = vpx_filename.strip().casefold()
     now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S.000")
@@ -2025,6 +2056,60 @@ def upsert_popper_109_game(
                 return d
         return None
 
+    def _build_desired_updates(
+        col_map: dict[str, str], existing_row: dict[str, Any] | None
+    ) -> dict[str, Any]:
+        updates: dict[str, Any] = {}
+        if "gamefilename" in col_map:
+            updates[col_map["gamefilename"]] = rel_filename
+        if update_display and clean_title and "gamedisplay" in col_map:
+            updates[col_map["gamedisplay"]] = clean_title
+        clean_ver = clean_version_prefix(version)
+        if clean_ver and "gamever" in col_map:
+            updates[col_map["gamever"]] = clean_ver
+        if authors_str and "author" in col_map:
+            updates[col_map["author"]] = authors_str
+        if vps_id and "webgameid" in col_map:
+            updates[col_map["webgameid"]] = vps_id
+        if rom and "rom" in col_map:
+            updates[col_map["rom"]] = rom
+        if manufacturer and "manufact" in col_map:
+            updates[col_map["manufact"]] = manufacturer
+        if year is not None and year > 0 and "gameyear" in col_map:
+            updates[col_map["gameyear"]] = int(year)
+        if ipdb_id and "ipdbnum" in col_map:
+            updates[col_map["ipdbnum"]] = str(ipdb_id)
+        if game_type and "gametype" in col_map:
+            updates[col_map["gametype"]] = game_type
+        if theme and "gametheme" in col_map:
+            updates[col_map["gametheme"]] = theme
+        if players is not None and players > 0 and "numplayers" in col_map:
+            updates[col_map["numplayers"]] = int(players)
+        if clean_designer and "designedby" in col_map:
+            updates[col_map["designedby"]] = clean_designer
+        if clean_tags and "tags" in col_map:
+            tags_col = col_map["tags"]
+            existing_tags = _csv_list(existing_row.get(tags_col)) if existing_row is not None else []
+            combined_tags = list(existing_tags)
+            seen_cf = {t.casefold() for t in existing_tags}
+            added_any = False
+            for t in clean_tags:
+                if t.casefold() not in seen_cf:
+                    combined_tags.append(t)
+                    seen_cf.add(t.casefold())
+                    added_any = True
+            if added_any:
+                updates[tags_col] = ",".join(combined_tags)
+
+        if existing_row is not None and fill_blank_only:
+            updates = {
+                col: val
+                for col, val in updates.items()
+                if col.casefold() not in _POPPER_FILL_BLANK_METADATA_COLS
+                or _is_db_blank(existing_row.get(col))
+            }
+        return updates
+
     # Read-only inspection pass (used for both dry_run and pre-flight diff)
     ro_conn = sqlite3.connect(str(database))
     try:
@@ -2040,31 +2125,7 @@ def upsert_popper_109_game(
 
     running = is_popper_running()
     col_map = {c.casefold(): c for c in game_cols}
-
-    desired_updates: dict[str, Any] = {}
-    if "gamefilename" in col_map:
-        desired_updates[col_map["gamefilename"]] = rel_filename
-    clean_ver = clean_version_prefix(version)
-    if clean_ver and "gamever" in col_map:
-        desired_updates[col_map["gamever"]] = clean_ver
-    if authors_str and "author" in col_map:
-        desired_updates[col_map["author"]] = authors_str
-    if vps_id and "webgameid" in col_map:
-        desired_updates[col_map["webgameid"]] = vps_id
-    if rom and "rom" in col_map:
-        desired_updates[col_map["rom"]] = rom
-    if manufacturer and "manufact" in col_map:
-        desired_updates[col_map["manufact"]] = manufacturer
-    if year is not None and year > 0 and "gameyear" in col_map:
-        desired_updates[col_map["gameyear"]] = int(year)
-    if ipdb_id and "ipdbnum" in col_map:
-        desired_updates[col_map["ipdbnum"]] = str(ipdb_id)
-    if game_type and "gametype" in col_map:
-        desired_updates[col_map["gametype"]] = game_type
-    if theme and "gametheme" in col_map:
-        desired_updates[col_map["gametheme"]] = theme
-    if players is not None and players > 0 and "numplayers" in col_map:
-        desired_updates[col_map["numplayers"]] = int(players)
+    desired_updates = _build_desired_updates(col_map, existing)
 
     if existing is not None:
         changes: dict[str, tuple[Any, Any]] = {}
@@ -2177,8 +2238,9 @@ def upsert_popper_109_game(
             existing_now = _find_existing_row(conn, emu109_id, game_cols)
             if existing_now is not None and "gameid" in col_map:
                 gid = int(existing_now[col_map["gameid"]])
+                row_updates = _build_desired_updates(col_map, existing_now)
                 upd_cols: dict[str, Any] = {}
-                for col, new_val in desired_updates.items():
+                for col, new_val in row_updates.items():
                     if str(existing_now.get(col) or "").strip() != str(new_val or "").strip():
                         upd_cols[col] = new_val
                 if upd_cols:
@@ -2191,6 +2253,7 @@ def upsert_popper_109_game(
                     )
                 result["game_id"] = gid
             else:
+                row_updates = _build_desired_updates(col_map, None)
                 ins_vals: dict[str, Any] = {}
                 if "emuid" in col_map:
                     ins_vals[col_map["emuid"]] = emu109_id
@@ -2204,7 +2267,7 @@ def upsert_popper_109_game(
                     ins_vals[col_map["dateadded"]] = now_str
                 if "dateupdated" in col_map:
                     ins_vals[col_map["dateupdated"]] = now_str
-                ins_vals.update(desired_updates)
+                ins_vals.update(row_updates)
                 cur = conn.execute(
                     f"INSERT INTO Games ({_quote_cols(list(ins_vals.keys()))}) VALUES ({','.join('?' for _ in ins_vals)})",
                     list(ins_vals.values()),

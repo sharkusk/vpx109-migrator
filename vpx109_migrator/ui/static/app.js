@@ -360,6 +360,8 @@
       parked_b2s: parked,
       title_sort_style: getTitleSortStyle(),
       html_report: Boolean((document.getElementById('opt-html_report') || {}).checked ?? true),
+      vps_sync_fields: getSettingsVpsSyncFields(),
+      vps_fill_blank_only: Boolean((document.getElementById('opt-vps_fill_blank_only') || {}).checked),
     };
   }
 
@@ -408,6 +410,9 @@
       advEl.open = true;
     }
     syncTitleSortStyle(o.title_sort_style || 'preserve');
+    const syncFields = ('vps_sync_fields' in o) ? normalizeVpsSyncFields(o.vps_sync_fields) : [...VPS_META_DEFAULT_KEYS];
+    const fillBlank = ('vps_fill_blank_only' in o) ? Boolean(o.vps_fill_blank_only) : false;
+    setSettingsVpsSyncFields(syncFields, fillBlank);
     syncDependentScanOptions();
     refreshTabSummaries();
   }
@@ -5532,6 +5537,104 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
   document.getElementById('btn-inst-vps-refresh')?.addEventListener('click', () => refreshVpsCatalog());
 
   // ---- Rich VPS Match / Link Modal ----
+  const VPS_META_ALL_KEYS = ['title', 'authors', 'manufacturer', 'year', 'ipdb', 'type', 'theme', 'designer', 'players', 'features'];
+  const VPS_META_DEFAULT_KEYS = ['authors', 'manufacturer', 'year', 'ipdb', 'type', 'theme', 'designer', 'players'];
+
+  function normalizeVpsSyncFields(raw) {
+    if (Array.isArray(raw)) {
+      const allowed = new Set(raw.map((x) => String(x || '').trim()).filter(Boolean));
+      return VPS_META_ALL_KEYS.filter((k) => allowed.has(k));
+    }
+    if (typeof raw === 'string') {
+      const allowed = new Set(raw.split(',').map((x) => x.trim()).filter(Boolean));
+      return VPS_META_ALL_KEYS.filter((k) => allowed.has(k));
+    }
+    return [...VPS_META_DEFAULT_KEYS];
+  }
+
+  function formatVpsMetaSummaryText(count, blankOnly) {
+    const total = VPS_META_ALL_KEYS.length;
+    return blankOnly ? `${count} of ${total} \u00b7 blank only` : `${count} of ${total} fields`;
+  }
+
+  function readVpsSyncFieldsFromSelector(sel) {
+    const nodes = Array.from(document.querySelectorAll(sel));
+    if (!nodes.length) return [...VPS_META_DEFAULT_KEYS];
+    const checked = new Set();
+    nodes.forEach((el) => {
+      if (el.checked && el.dataset.vpsField) checked.add(el.dataset.vpsField);
+    });
+    return VPS_META_ALL_KEYS.filter((k) => checked.has(k));
+  }
+
+  function applyVpsSyncFieldsToDom(chkSelector, blankId, summaryId, fields, fillBlankOnly) {
+    const fieldSet = new Set(normalizeVpsSyncFields(fields));
+    document.querySelectorAll(chkSelector).forEach((el) => {
+      el.checked = fieldSet.has(el.dataset.vpsField || '');
+    });
+    const blankEl = document.getElementById(blankId);
+    if (blankEl) blankEl.checked = Boolean(fillBlankOnly);
+    const sumEl = document.getElementById(summaryId);
+    if (sumEl) {
+      const count = VPS_META_ALL_KEYS.filter((k) => fieldSet.has(k)).length;
+      sumEl.textContent = formatVpsMetaSummaryText(count, Boolean(fillBlankOnly));
+    }
+  }
+
+  function getSettingsVpsSyncFields() {
+    return readVpsSyncFieldsFromSelector('.set-vps-meta-chk');
+  }
+
+  function setSettingsVpsSyncFields(fields, fillBlankOnly) {
+    applyVpsSyncFieldsToDom('.set-vps-meta-chk', 'opt-vps_fill_blank_only', 'settings-vps-meta-summary', fields, fillBlankOnly);
+  }
+
+  function getVpsModalSyncFields() {
+    return readVpsSyncFieldsFromSelector('.vps-meta-chk');
+  }
+
+  function updateVpsMatchMetaSummary() {
+    const count = getVpsModalSyncFields().length;
+    const blankOnly = Boolean(document.getElementById('vps-match-fill-blank-only')?.checked);
+    const sumEl = document.getElementById('vps-match-meta-summary');
+    if (sumEl) sumEl.textContent = formatVpsMetaSummaryText(count, blankOnly);
+  }
+
+  function setVpsModalSyncFields(fields, fillBlankOnly) {
+    applyVpsSyncFieldsToDom('.vps-meta-chk', 'vps-match-fill-blank-only', 'vps-match-meta-summary', fields, fillBlankOnly);
+  }
+
+  function updateVpsMatchMetaPreviews() {
+    const game = vpsMatchCtx.selectedGame || null;
+    const files = (game && Array.isArray(game.table_files)) ? game.table_files : [];
+    const fid = vpsMatchCtx.selectedFileId || '';
+    const chosen = fid ? (files.find((f) => (f.file_id || f.id) === fid) || null) : null;
+    const joinList = (v) => (
+      Array.isArray(v)
+        ? v.filter((x) => x != null && String(x).trim() !== '').map((x) => String(x).trim()).join(', ')
+        : (v != null ? String(v).trim() : '')
+    );
+    const vals = game ? {
+      title: game.name != null ? String(game.name).trim() : '',
+      authors: chosen ? joinList(chosen.authors) : '',
+      manufacturer: game.manufacturer != null ? String(game.manufacturer).trim() : '',
+      year: (game.year != null && String(game.year).trim() !== '') ? String(game.year).trim() : '',
+      ipdb: (game.ipdb_id != null && String(game.ipdb_id).trim() !== '') ? String(game.ipdb_id).trim() : '',
+      type: game.type != null ? String(game.type).trim() : '',
+      theme: joinList(game.theme),
+      designer: joinList(game.designers),
+      players: (game.players != null && String(game.players).trim() !== '') ? String(game.players).trim() : '',
+      features: chosen ? joinList(chosen.features) : '',
+    } : {};
+    document.querySelectorAll('#vps-match-meta-details [data-vps-field-preview]').forEach((el) => {
+      const k = el.dataset.vpsFieldPreview || '';
+      const txt = vals[k] || '';
+      el.textContent = txt || '\u2014';
+      el.title = txt;
+      el.classList.toggle('has-val', Boolean(txt));
+    });
+  }
+
   let vpsMatchCtx = {
     stem: '',
     tbl: null,
@@ -5716,6 +5819,8 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
     if (!vpsId || !wrap || !listEl) return;
 
     vpsMatchCtx.selectedGameId = vpsId;
+    vpsMatchCtx.selectedGame = null;
+    updateVpsMatchMetaPreviews();
     wrap.style.display = 'block';
     listEl.innerHTML = '<div class="muted" style="padding:8px;">Loading releases&hellip;</div>';
     if (saveBtn) saveBtn.disabled = false;
@@ -5785,9 +5890,11 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
         r.addEventListener('change', () => {
           vpsMatchCtx.selectedFileId = r.value;
           applySelectedReleaseToVpsMatchInputs(true);
+          updateVpsMatchMetaPreviews();
         });
       });
       applySelectedReleaseToVpsMatchInputs(!preserveExistingInputs);
+      updateVpsMatchMetaPreviews();
     } catch (err) {
       listEl.innerHTML = `<div style="color:var(--err); padding:8px;">${esc(err.message)}</div>`;
     }
@@ -5841,6 +5948,19 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
     const qSeed = (tbl.info_meta && tbl.info_meta.Title) || (tbl.vpx_info && tbl.vpx_info.TableName) || tbl.stem.replace(/\s*\([^)]*\)\s*$/, '');
     const qEl = document.getElementById('vps-match-q');
     if (qEl) qEl.value = qSeed;
+    const metaDet = document.getElementById('vps-match-meta-details');
+    if (metaDet) metaDet.open = false;
+    const metaStatus = document.getElementById('vps-meta-save-status');
+    if (metaStatus) metaStatus.textContent = '';
+    const savedOpts = (appState && appState.options) || {};
+    const initFields = ('vps_sync_fields' in savedOpts)
+      ? normalizeVpsSyncFields(savedOpts.vps_sync_fields)
+      : [...VPS_META_DEFAULT_KEYS];
+    const initBlank = ('vps_fill_blank_only' in savedOpts)
+      ? Boolean(savedOpts.vps_fill_blank_only)
+      : false;
+    setVpsModalSyncFields(initFields, initBlank);
+    updateVpsMatchMetaPreviews();
     document.getElementById('vps-match-releases-wrap').style.display = 'none';
     document.getElementById('btn-vps-match-save').disabled = !vs.vps_id;
     document.getElementById('vps-match-candidates').innerHTML = '<div class="muted" style="padding:8px;">Finding suggested VPS matches&hellip;</div>';
@@ -5902,6 +6022,86 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
     if (verInp) verInp.value = cleanVerPrefixJS(vi.TableVersion || im.Version || pi.version || pi.game_ver || '');
     if (instDateInp) instDateInp.value = formatEpochDate(det.vpx_mtime) || '';
     verInp?.focus();
+  });
+  document.getElementById('settings-vps-meta-details')?.addEventListener('change', () => {
+    const syncFields = getSettingsVpsSyncFields();
+    const blankOnly = Boolean(document.getElementById('opt-vps_fill_blank_only')?.checked);
+    const sumEl = document.getElementById('settings-vps-meta-summary');
+    if (sumEl) sumEl.textContent = formatVpsMetaSummaryText(syncFields.length, blankOnly);
+    appState = appState || {};
+    appState.options = Object.assign(appState.options || {}, {
+      vps_sync_fields: syncFields,
+      vps_fill_blank_only: blankOnly,
+    });
+  });
+  document.getElementById('vps-match-meta-details')?.addEventListener('change', () => {
+    updateVpsMatchMetaSummary();
+    const metaStatus = document.getElementById('vps-meta-save-status');
+    if (metaStatus) metaStatus.textContent = '';
+  });
+  document.getElementById('btn-vps-meta-all')?.addEventListener('click', () => {
+    const blankOnly = Boolean(document.getElementById('vps-match-fill-blank-only')?.checked);
+    setVpsModalSyncFields(VPS_META_ALL_KEYS, blankOnly);
+    const metaStatus = document.getElementById('vps-meta-save-status');
+    if (metaStatus) metaStatus.textContent = '';
+  });
+  document.getElementById('btn-vps-meta-none')?.addEventListener('click', () => {
+    const blankOnly = Boolean(document.getElementById('vps-match-fill-blank-only')?.checked);
+    setVpsModalSyncFields([], blankOnly);
+    const metaStatus = document.getElementById('vps-meta-save-status');
+    if (metaStatus) metaStatus.textContent = '';
+  });
+  document.getElementById('btn-vps-meta-save-default')?.addEventListener('click', async () => {
+    const btn = document.getElementById('btn-vps-meta-save-default');
+    const statusEl = document.getElementById('vps-meta-save-status');
+    const syncFields = getVpsModalSyncFields();
+    const fillBlankOnly = Boolean(document.getElementById('vps-match-fill-blank-only')?.checked);
+    if (btn) btn.disabled = true;
+    try {
+      setSettingsVpsSyncFields(syncFields, fillBlankOnly);
+      appState = appState || {};
+      appState.options = Object.assign(appState.options || {}, {
+        vps_sync_fields: syncFields,
+        vps_fill_blank_only: fillBlankOnly,
+      });
+      const pathsPayload = collectPaths();
+      const optsPayload = collectOptions();
+      const updRes = await api('/api/settings/update', {
+        method: 'POST',
+        body: JSON.stringify({ paths: pathsPayload, options: optsPayload }),
+      });
+      if (updRes && typeof updRes === 'object') {
+        appState = Object.assign(appState, updRes);
+      }
+      appState.options = Object.assign(appState.options || {}, {
+        vps_sync_fields: syncFields,
+        vps_fill_blank_only: fillBlankOnly,
+      });
+      if (appState.config_exists) {
+        const cfgPath = (document.getElementById('cfg-path')?.value || '').trim() || appState.config_path || 'migrate_vpx109.ini';
+        const cfgRes = await api('/api/config/save', {
+          method: 'POST',
+          body: JSON.stringify({ config_path: cfgPath, paths: pathsPayload, options: optsPayload }),
+        });
+        if (cfgRes && cfgRes.state) {
+          appState = Object.assign(appState, cfgRes.state);
+        }
+        markSettingsDirty(false);
+      }
+      if (statusEl) {
+        statusEl.style.color = 'var(--ok)';
+        statusEl.textContent = 'Saved as default';
+      }
+      showBanner('Saved VPS metadata import defaults.', 'ok');
+    } catch (err) {
+      if (statusEl) {
+        statusEl.style.color = 'var(--err)';
+        statusEl.textContent = err.message;
+      }
+      showBanner(err.message, 'err');
+    } finally {
+      if (btn) btn.disabled = false;
+    }
   });
   document.getElementById('btn-vps-match-cancel')?.addEventListener('click', () => {
     document.getElementById('vps-match-modal').classList.remove('open');
@@ -5975,6 +6175,8 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
         manual_version: isManual,
         title_sort_style: getTitleSortStyle(),
         update_popper: updatePopper,
+        sync_fields: getVpsModalSyncFields(),
+        fill_blank_only: Boolean(document.getElementById('vps-match-fill-blank-only')?.checked),
       };
       const res = await api('/api/manage109/vps-link', {
         method: 'POST',

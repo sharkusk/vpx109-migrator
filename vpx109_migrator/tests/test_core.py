@@ -99,11 +99,14 @@ from ..media_sync import (
     plan_two_way_media_sync,
 )
 from ..vps import (
+    DEFAULT_VPS_SYNC_FIELDS,
+    VPS_METADATA_FIELDS,
     VpsCatalog,
     _is_vpu_patch,
     _release_date_ms,
     evaluate_table_vps_status,
     format_info_title,
+    normalize_vps_sync_fields,
     read_info_vps_fields,
     suggest_vps_matches,
     write_info_vps_link,
@@ -5416,5 +5419,289 @@ def run_self_test() -> int:
         assert clean_version_prefix("ver. 2.0 VPW Mod") == "2.0 VPW Mod"
         assert clean_version_prefix("1.3 RC4") == "1.3 RC4"
         assert clean_version_prefix("Final") == "Final"
+
+        # 25l. Selectable VPS metadata import categories (vps_sync_fields + vps_fill_blank_only) & INI round-trip
+        assert normalize_vps_sync_fields(None) == list(DEFAULT_VPS_SYNC_FIELDS)
+        assert normalize_vps_sync_fields([]) == []
+        assert normalize_vps_sync_fields("") == []
+        assert normalize_vps_sync_fields("features, title, bogustoken, year") == [
+            "title", "year", "features"
+        ]
+        assert VPS_METADATA_FIELDS[0] == "title" and "features" in VPS_METADATA_FIELDS
+
+        sync_root = v13_root / "vps_sync_fields_test"
+        sync_dest = sync_root / "Tables"
+        sync_tbl_dir = sync_dest / "Medieval Madness (Williams 1997)"
+        sync_tbl_dir.mkdir(parents=True, exist_ok=True)
+        sync_vpx_bytes = build_compound_file(
+            {"GameStg": {"GameData": b'Const cGameName = "mm_109c"\n'}}
+        )
+        (sync_tbl_dir / "Medieval Madness (Williams 1997).vpx").write_bytes(sync_vpx_bytes)
+        sync_info_path = sync_tbl_dir / "Medieval Madness (Williams 1997).info"
+        sync_info_path.write_text(
+            json.dumps(
+                {
+                    "Info": {
+                        "Title": "My Custom MM Title",
+                        "Authors": ["Custom Author"],
+                    },
+                    "User": {
+                        "Tags": ["Favorite", "mod"],
+                        "StartCount": 3,
+                    },
+                    "VPX": {"TableHash": "keep-sync-hash"},
+                },
+                indent=2,
+            ),
+            encoding="utf-8",
+        )
+        sync_pop_db = sync_root / "PUPDatabase.db"
+        sconn = sqlite3.connect(str(sync_pop_db))
+        try:
+            sconn.execute(
+                "CREATE TABLE Emulators (EMUID INTEGER PRIMARY KEY AUTOINCREMENT, EmuName TEXT, DirGames TEXT, EmuLaunchDir TEXT, DirRoms TEXT, DirMedia TEXT, GamesExt TEXT, ImageExt TEXT, VideoExt TEXT, VISIBLE INTEGER, LaunchScript TEXT, PostScript TEXT, KeepDisplays TEXT)"
+            )
+            sconn.execute(
+                "CREATE TABLE Games (GameID INTEGER PRIMARY KEY AUTOINCREMENT, EMUID INTEGER, GameName TEXT, GameFileName TEXT, GameDisplay TEXT, GameYear INTEGER, Manufact TEXT, Author TEXT, IPDBNum TEXT, GameType TEXT, GameTheme TEXT, NumPlayers INTEGER, DesignedBy TEXT, TAGS TEXT, ROM TEXT, GAMEVER TEXT, WEBGameID TEXT, VISIBLE INTEGER, DateAdded TEXT, DateUpdated TEXT)"
+            )
+            sconn.execute(
+                "INSERT INTO Emulators (EMUID, EmuName, DirGames) VALUES (1, 'Visual Pinball X 10.9', ?)",
+                (str(sync_dest),),
+            )
+            sconn.execute(
+                "INSERT INTO Games (GameID, EMUID, GameName, GameFileName, GameDisplay, Author, TAGS, VISIBLE) "
+                "VALUES (10, 1, 'Medieval Madness (Williams 1997)', 'Medieval Madness (Williams 1997)\\Medieval Madness (Williams 1997).vpx', 'My Custom Popper Display', 'Custom Author', 'Favorite,Classic', 1)"
+            )
+            sconn.commit()
+        finally:
+            sconn.close()
+
+        sync_cat = VpsCatalog(
+            [
+                {
+                    "id": "mm1997",
+                    "name": "Medieval Madness",
+                    "manufacturer": "Williams",
+                    "year": 1997,
+                    "ipdbUrl": "https://www.ipdb.org/machine.cgi?id=4032",
+                    "type": "SS",
+                    "theme": ["Fantasy", "Medieval"],
+                    "designers": ["Brian Eddy"],
+                    "players": 4,
+                    "tableFiles": [
+                        {
+                            "id": "tf_vpw_sync",
+                            "authors": ["VPW"],
+                            "version": "1.2",
+                            "createdAt": 3000,
+                            "tableFormat": "VPX",
+                            "features": ["Hybrid", "Mod"],
+                        }
+                    ],
+                }
+            ]
+        )
+        sync_ctx = build_manage109_context(sync_dest, popper_db=sync_pop_db)
+        sync_ctx.vps_catalog = sync_cat
+        sync_res = manage_109_save_vps_link_action(
+            sync_dest,
+            sync_ctx,
+            "Medieval Madness (Williams 1997)",
+            vps_id="mm1997",
+            vps_file_id="tf_vpw_sync",
+            update_popper=True,
+            sync_fields=["manufacturer", "year", "type", "theme", "designer", "players", "features"],
+        )
+        assert sync_res["popper"]["action"] == "update", sync_res["popper"]
+        sync_doc = json.loads(sync_info_path.read_text(encoding="utf-8"))
+        assert sync_doc["Info"]["Title"] == "My Custom MM Title", sync_doc
+        assert sync_doc["Info"]["Authors"] == ["Custom Author"], sync_doc
+        assert "IPDBId" not in sync_doc["Info"], sync_doc
+        assert sync_doc["Info"]["Manufacturer"] == "Williams", sync_doc
+        assert sync_doc["Info"]["Year"] == 1997, sync_doc
+        assert sync_doc["Info"]["Type"] == "SS", sync_doc
+        assert sync_doc["Info"]["Theme"] == "Fantasy, Medieval", sync_doc
+        assert sync_doc["Info"]["Designer"] == "Brian Eddy", sync_doc
+        assert sync_doc["Info"]["Players"] == 4, sync_doc
+        assert sync_doc["User"]["Tags"] == ["Favorite", "mod", "Hybrid"], sync_doc
+        assert sync_doc["User"]["StartCount"] == 3, sync_doc
+        assert sync_doc["VPX"] == {"TableHash": "keep-sync-hash"}, sync_doc
+
+        sconn = sqlite3.connect(str(sync_pop_db))
+        try:
+            prow = sconn.execute(
+                "SELECT GameDisplay, Author, Manufact, GameYear, IPDBNum, GameType, GameTheme, NumPlayers, DesignedBy, TAGS, GAMEVER, WEBGameID FROM Games WHERE GameID = 10"
+            ).fetchone()
+            assert prow[0] == "My Custom Popper Display", prow
+            assert prow[1] == "Custom Author", prow
+            assert prow[2] == "Williams", prow
+            assert prow[3] == 1997, prow
+            assert prow[4] is None, prow
+            assert prow[5] == "SS", prow
+            assert prow[6] == "Fantasy, Medieval", prow
+            assert prow[7] == 4, prow
+            assert prow[8] == "Brian Eddy", prow
+            assert prow[9] == "Favorite,Classic,Hybrid,Mod", prow
+            assert prow[10] == "1.2", prow
+            assert prow[11] == "mm1997", prow
+        finally:
+            sconn.close()
+
+        # fill_blank_only=True preserves existing Manufacturer/Manufact while filling blank Year/Type/Players/IPDB
+        sync_info_path.write_text(
+            json.dumps(
+                {
+                    "Info": {
+                        "Title": "Keep Title",
+                        "Manufacturer": "Existing Mfg",
+                        "Year": 0,
+                        "Type": "",
+                        "Players": 0,
+                    }
+                },
+                indent=2,
+            ),
+            encoding="utf-8",
+        )
+        sconn = sqlite3.connect(str(sync_pop_db))
+        try:
+            sconn.execute(
+                "UPDATE Games SET Manufact = 'Existing Mfg', GameYear = 0, GameType = '', NumPlayers = NULL, IPDBNum = '' WHERE GameID = 10"
+            )
+            sconn.commit()
+        finally:
+            sconn.close()
+        manage_109_save_vps_link_action(
+            sync_dest,
+            sync_ctx,
+            "Medieval Madness (Williams 1997)",
+            vps_id="mm1997",
+            vps_file_id="tf_vpw_sync",
+            update_popper=True,
+            sync_fields=["title", "manufacturer", "year", "ipdb", "type", "players"],
+            fill_blank_only=True,
+        )
+        blank_doc = json.loads(sync_info_path.read_text(encoding="utf-8"))
+        assert blank_doc["Info"]["Title"] == "Keep Title", blank_doc
+        assert blank_doc["Info"]["Manufacturer"] == "Existing Mfg", blank_doc
+        assert blank_doc["Info"]["Year"] == 1997, blank_doc
+        assert blank_doc["Info"]["IPDBId"] == "4032", blank_doc
+        assert blank_doc["Info"]["Type"] == "SS", blank_doc
+        assert blank_doc["Info"]["Players"] == 4, blank_doc
+        sconn = sqlite3.connect(str(sync_pop_db))
+        try:
+            prow2 = sconn.execute(
+                "SELECT GameDisplay, Manufact, GameYear, IPDBNum, GameType, NumPlayers FROM Games WHERE GameID = 10"
+            ).fetchone()
+            assert prow2[0] == "My Custom Popper Display", prow2
+            assert prow2[1] == "Existing Mfg", prow2
+            assert prow2[2] == 1997, prow2
+            assert prow2[3] == "4032", prow2
+            assert prow2[4] == "SS", prow2
+            assert prow2[5] == 4, prow2
+        finally:
+            sconn.close()
+
+        # render_config_ini + load_config_ini round-trip for vps_sync_fields (including empty []) and vps_fill_blank_only
+        ini_sync_custom = sync_root / "sync_custom.ini"
+        ini_sync_custom.write_text(
+            render_config_ini(
+                {},
+                dest_tables=str(sync_dest),
+                vps_sync_fields=["title", "year", "features"],
+                vps_fill_blank_only=True,
+            ),
+            encoding="utf-8",
+        )
+        loaded_sync_custom = load_config_ini(ini_sync_custom)
+        assert loaded_sync_custom.options.get("vps_sync_fields") == ["title", "year", "features"], loaded_sync_custom.options
+        assert loaded_sync_custom.options.get("vps_fill_blank_only") is True, loaded_sync_custom.options
+
+        ini_sync_empty = sync_root / "sync_empty.ini"
+        ini_sync_empty.write_text(
+            render_config_ini(
+                {},
+                dest_tables=str(sync_dest),
+                vps_sync_fields=[],
+                vps_fill_blank_only=False,
+            ),
+            encoding="utf-8",
+        )
+        loaded_sync_empty = load_config_ini(ini_sync_empty)
+        assert loaded_sync_empty.options.get("vps_sync_fields") == [], loaded_sync_empty.options
+        assert loaded_sync_empty.options.get("vps_fill_blank_only") is False, loaded_sync_empty.options
+
+        # Installer brand-new install writes all metadata; upgrade respects sync_fields & fill_blank_only
+        inst_sync_dest = sync_root / "inst_sync_tables"
+        inst_sync_vpx = sync_root / "Medieval Madness Sync v1.0.vpx"
+        inst_sync_vpx.write_bytes(sync_vpx_bytes)
+        inst_sync_items, inst_sync_warn = classify_staged_paths(
+            [inst_sync_vpx], staging_root=sync_root / "inst_sync_stage1"
+        )
+        assert not inst_sync_warn and len(inst_sync_items) == 1
+        inst_new_plan = plan_table_install(
+            inst_sync_dest,
+            inst_sync_items,
+            vps_meta={
+                "title": "Medieval Madness",
+                "manufacturer": "Williams",
+                "year": 1997,
+                "version": "1.0",
+                "authors": ["VPW"],
+                "vps_id": "mm1997",
+                "vps_file_id": "tf_vpw_sync",
+                "type": "SS",
+                "theme": "Fantasy, Medieval",
+                "designer": "Brian Eddy",
+                "players": 4,
+                "features": ["Hybrid", "Mod"],
+            },
+            sync_fields=["authors", "year"],
+            fill_blank_only=True,
+        )
+        inst_new_res = execute_table_install(inst_new_plan, run_scoreview_setup=False)
+        assert inst_new_res["ok"] is True
+        inst_new_info = json.loads(
+            (inst_sync_dest / "Medieval Madness (Williams 1997)" / "Medieval Madness (Williams 1997).info").read_text(encoding="utf-8")
+        )
+        assert inst_new_info["Info"]["Title"] == "Medieval Madness", inst_new_info
+        assert inst_new_info["Info"]["Manufacturer"] == "Williams", inst_new_info
+        assert inst_new_info["Info"]["Type"] == "SS", inst_new_info
+        assert inst_new_info["Info"]["Theme"] == "Fantasy, Medieval", inst_new_info
+        assert inst_new_info["Info"]["Designer"] == "Brian Eddy", inst_new_info
+        assert inst_new_info["Info"]["Players"] == 4, inst_new_info
+        assert inst_new_info["User"]["Tags"] == ["Hybrid", "Mod"], inst_new_info
+
+        # Upgrade on existing .info respects sync_fields & fill_blank_only
+        inst_upg_vpx = sync_root / "Medieval Madness Sync v1.1.vpx"
+        inst_upg_vpx.write_bytes(sync_vpx_bytes)
+        inst_upg_items, inst_upg_warn = classify_staged_paths(
+            [inst_upg_vpx], staging_root=sync_root / "inst_sync_stage2"
+        )
+        assert not inst_upg_warn and len(inst_upg_items) == 1
+        inst_upg_plan = plan_table_install(
+            inst_sync_dest,
+            inst_upg_items,
+            existing_folder="Medieval Madness (Williams 1997)",
+            vps_meta={
+                "title": "Changed Title",
+                "manufacturer": "Changed Mfg",
+                "year": 2025,
+                "version": "1.1",
+                "authors": ["Changed Author"],
+                "type": "EM",
+                "features": ["NewTag"],
+            },
+            sync_fields=["title", "manufacturer", "type"],
+            fill_blank_only=True,
+        )
+        execute_table_install(inst_upg_plan, run_scoreview_setup=False)
+        inst_upg_info = json.loads(
+            (inst_sync_dest / "Medieval Madness (Williams 1997)" / "Medieval Madness (Williams 1997).info").read_text(encoding="utf-8")
+        )
+        assert inst_upg_info["Info"]["Title"] == "Medieval Madness", inst_upg_info
+        assert inst_upg_info["Info"]["Manufacturer"] == "Williams", inst_upg_info
+        assert inst_upg_info["Info"]["Type"] == "SS", inst_upg_info
+        assert inst_upg_info["User"]["Tags"] == ["Hybrid", "Mod"], inst_upg_info
     print("self-test passed")
     return 0

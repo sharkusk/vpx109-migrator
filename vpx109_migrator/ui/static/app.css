@@ -599,6 +599,39 @@
   .vps-match-fields-grid {
     display:grid; grid-template-columns:repeat(auto-fit, minmax(180px, 1fr)); gap:10px;
   }
+  .vps-meta-details {
+    margin-top:10px; background:rgba(15,19,26,.55); border:1px solid #222c3c;
+    border-radius:7px; padding:7px 10px;
+  }
+  .vps-meta-summary {
+    cursor:pointer; user-select:none; display:flex; align-items:center;
+    justify-content:space-between; gap:8px; font-size:12.5px; font-weight:600;
+  }
+  .vps-meta-body { margin-top:8px; padding-top:8px; border-top:1px solid rgba(48,54,61,.65); }
+  .vps-meta-grid {
+    display:grid; grid-template-columns:repeat(2, minmax(0, 1fr)); gap:6px 10px;
+  }
+  @media (max-width: 600px) {
+    .vps-meta-grid { grid-template-columns:1fr; }
+  }
+  .vps-meta-item {
+    display:flex; align-items:center; gap:7px; padding:5px 8px; border-radius:6px;
+    background:var(--card2); border:1px solid #202938; cursor:pointer; font-size:12px;
+    min-width:0;
+  }
+  .vps-meta-item:hover { border-color:#3c4d66; }
+  .vps-meta-item input { accent-color:var(--accent); flex:0 0 auto; margin:0; }
+  .vps-meta-lbl { font-weight:500; white-space:nowrap; flex:0 0 auto; }
+  .vps-meta-preview {
+    color:var(--muted); font-size:11.5px; margin-left:auto; min-width:0;
+    overflow:hidden; text-overflow:ellipsis; white-space:nowrap; text-align:right;
+  }
+  .vps-meta-preview.has-val { color:#b6c7dc; }
+  .vps-meta-footer {
+    display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap;
+    margin-top:8px; padding-top:8px; border-top:1px solid rgba(48,54,61,.65);
+  }
+  .vps-meta-blank-toggle { font-size:12px; padding:4px 8px; }
 
   .inst-paths-grid {
     display:grid; grid-template-columns:repeat(auto-fit, minmax(260px, 1fr)); gap:10px;

@@ -42,7 +42,12 @@ from .pac_bridge import convert_pac_via_subprocess
 from .planner import load_gamelist_families, load_pinmame_clones, split_set_parents
 from .popper import is_popper_running, upsert_popper_109_game
 from .script_parser import extract_script, parse_script, select_script_rom
-from .vps import read_info_vps_fields, write_info_vps_link
+from .vps import (
+    format_info_title,
+    normalize_vps_sync_fields,
+    read_info_vps_fields,
+    write_info_vps_link,
+)
 from .vpupatch import apply_vpu_patch, base_size_fits, estimate_base_size
 
 ARCHIVE_EXTENSIONS: frozenset[str] = frozenset(
@@ -1551,6 +1556,70 @@ def _check_planned_path_lengths(
     return []
 
 
+def _resolve_vps_sync_metadata(
+    meta: dict[str, Any],
+    *,
+    folder_name: str,
+    info_exists: bool,
+    sync_fields: Sequence[str] | None,
+    fill_blank_only: bool,
+) -> dict[str, Any]:
+    """Resolve optional VPS metadata fields for .info and Popper writes."""
+    raw_title = str(meta.get("title") or "").strip()
+    title_style = str(meta.get("title_sort_style") or "preserve").strip() or "preserve"
+    raw_authors = list(meta.get("authors") or ())
+    raw_mfr = str(meta.get("manufacturer") or "").strip()
+    raw_year = meta.get("year")
+    raw_ipdb = str(meta.get("ipdb_id") or "").strip()
+    raw_type = str(meta.get("game_type") or meta.get("type") or "").strip()
+    raw_theme = str(meta.get("theme") or "").strip()
+    raw_designer = str(meta.get("designer") or "").strip()
+    raw_players = meta.get("players")
+    raw_tags = list(meta.get("tags") or meta.get("features") or ())
+
+    # On brand-new installs where .info doesn't exist yet, or when sync_fields is None,
+    # write all available metadata.
+    if (not info_exists) or sync_fields is None:
+        eff_title = raw_title or folder_name
+        return {
+            "info_title": eff_title,
+            "popper_title": format_info_title(eff_title, title_style) if eff_title else "",
+            "update_display": bool(
+                sync_fields is not None
+                and "title" in set(normalize_vps_sync_fields(sync_fields))
+                and raw_title
+            ),
+            "authors": raw_authors,
+            "manufacturer": raw_mfr,
+            "year": raw_year,
+            "ipdb_id": raw_ipdb,
+            "game_type": raw_type,
+            "theme": raw_theme,
+            "designer": raw_designer,
+            "players": raw_players,
+            "tags": raw_tags,
+            "fill_blank_only": bool(fill_blank_only),
+        }
+
+    enabled = set(normalize_vps_sync_fields(sync_fields))
+    sync_title = raw_title if "title" in enabled else ""
+    return {
+        "info_title": sync_title,
+        "popper_title": format_info_title(sync_title, title_style) if sync_title else "",
+        "update_display": bool(sync_title),
+        "authors": raw_authors if "authors" in enabled else [],
+        "manufacturer": raw_mfr if "manufacturer" in enabled else "",
+        "year": raw_year if "year" in enabled else None,
+        "ipdb_id": raw_ipdb if "ipdb" in enabled else "",
+        "game_type": raw_type if "type" in enabled else "",
+        "theme": raw_theme if "theme" in enabled else "",
+        "designer": raw_designer if "designer" in enabled else "",
+        "players": raw_players if "players" in enabled else None,
+        "tags": raw_tags if "features" in enabled else [],
+        "fill_blank_only": bool(fill_blank_only),
+    }
+
+
 def plan_table_install(
     dest_tables: Path,
     staged_items: Sequence[StagedItem],
@@ -1571,6 +1640,8 @@ def plan_table_install(
     preserve_existing_rom: bool = True,
     rom_alias_target: str = "",
     title_sort_style: str = "preserve",
+    sync_fields: Sequence[str] | None = None,
+    fill_blank_only: bool = False,
 ) -> dict[str, Any]:
     """Build a dry-run install/upgrade/VPU-patch plan for a VPX 10.9 table folder."""
 
@@ -2130,6 +2201,66 @@ def plan_table_install(
     eff_release_date = str(meta.get("release_date") or existing_info.get("release_date") or "").strip()
     eff_installed_at = meta.get("installed_at") if meta.get("installed_at") is not None else existing_info.get("installed_at")
     eff_title_sort_style = str(title_sort_style or "preserve").strip() or "preserve"
+    eff_game_type = str(meta.get("game_type") or meta.get("type") or "").strip()
+    raw_theme = meta.get("theme")
+    if isinstance(raw_theme, (list, tuple)):
+        eff_theme = ", ".join(str(t).strip() for t in raw_theme if str(t).strip())
+    else:
+        eff_theme = str(raw_theme or "").strip()
+    raw_designer = meta.get("designer") if meta.get("designer") is not None else meta.get("designers")
+    if isinstance(raw_designer, (list, tuple)):
+        eff_designer = ", ".join(str(d).strip() for d in raw_designer if str(d).strip())
+    else:
+        eff_designer = str(raw_designer or "").strip()
+    raw_players = meta.get("players")
+    eff_players: int | None = None
+    if raw_players is not None and raw_players != "" and not isinstance(raw_players, bool):
+        try:
+            p_val = int(raw_players)
+            if p_val > 0:
+                eff_players = p_val
+        except (TypeError, ValueError):
+            pass
+    raw_tags = meta.get("tags") if meta.get("tags") is not None else meta.get("features")
+    if isinstance(raw_tags, str):
+        eff_tags = [t.strip() for t in raw_tags.split(",") if t.strip()]
+    elif isinstance(raw_tags, (list, tuple, set)):
+        eff_tags = [str(t).strip() for t in raw_tags if str(t).strip()]
+    else:
+        eff_tags = []
+
+    norm_sync_fields = (
+        list(normalize_vps_sync_fields(sync_fields)) if sync_fields is not None else None
+    )
+    planned_vps_meta = {
+        "title": eff_title,
+        "rom": effective_rom,
+        "vps_id": eff_vps_id,
+        "vps_file_id": eff_vps_file_id,
+        "version": eff_version,
+        "updated_at": eff_updated_at,
+        "manual_version": bool(meta.get("manual_version") or existing_info.get("manual_version")),
+        "authors": eff_authors,
+        "manufacturer": eff_mfg,
+        "year": eff_year,
+        "ipdb_id": eff_ipdb_id,
+        "game_type": eff_game_type,
+        "theme": eff_theme,
+        "designer": eff_designer,
+        "players": eff_players,
+        "tags": eff_tags,
+        "base_file": str(existing_info.get("base_file") or ""),
+        "release_date": eff_release_date,
+        "installed_at": eff_installed_at,
+        "title_sort_style": eff_title_sort_style,
+    }
+    resolved_sync = _resolve_vps_sync_metadata(
+        planned_vps_meta,
+        folder_name=resolved_folder,
+        info_exists=info_path.is_file(),
+        sync_fields=norm_sync_fields,
+        fill_blank_only=bool(fill_blank_only),
+    )
 
     actions.append(
         {
@@ -2157,14 +2288,21 @@ def plan_table_install(
                 dest_tables,
                 folder_name=resolved_folder,
                 vpx_filename=vpx_filename,
-                title=eff_title,
+                title=resolved_sync["popper_title"] or eff_title,
                 rom=effective_rom,
-                authors=eff_authors,
-                manufacturer=eff_mfg,
-                year=eff_year,
+                authors=resolved_sync["authors"],
+                manufacturer=resolved_sync["manufacturer"],
+                year=resolved_sync["year"],
                 version=eff_version,
                 vps_id=eff_vps_id,
-                ipdb_id=eff_ipdb_id,
+                ipdb_id=resolved_sync["ipdb_id"],
+                game_type=resolved_sync["game_type"],
+                theme=resolved_sync["theme"],
+                players=resolved_sync["players"],
+                designer=resolved_sync["designer"],
+                tags=resolved_sync["tags"],
+                update_display=bool(resolved_sync["update_display"]),
+                fill_blank_only=bool(resolved_sync["fill_blank_only"]),
                 playlist_ids=popper_playlists,
                 dry_run=True,
             )
@@ -2190,23 +2328,9 @@ def plan_table_install(
         "popper_media": str(popper_media) if popper_media is not None else "",
         "update_popper": bool(update_popper),
         "popper_playlists": [int(p) for p in popper_playlists],
-        "vps_meta": {
-            "title": eff_title,
-            "rom": effective_rom,
-            "vps_id": eff_vps_id,
-            "vps_file_id": eff_vps_file_id,
-            "version": eff_version,
-            "updated_at": eff_updated_at,
-            "manual_version": bool(meta.get("manual_version") or existing_info.get("manual_version")),
-            "authors": eff_authors,
-            "manufacturer": eff_mfg,
-            "year": eff_year,
-            "ipdb_id": eff_ipdb_id,
-            "base_file": str(existing_info.get("base_file") or ""),
-            "release_date": eff_release_date,
-            "installed_at": eff_installed_at,
-            "title_sort_style": eff_title_sort_style,
-        },
+        "sync_fields": norm_sync_fields,
+        "fill_blank_only": bool(fill_blank_only),
+        "vps_meta": planned_vps_meta,
         "warnings": warnings,
     }
 
@@ -2344,18 +2468,26 @@ def execute_table_install(
 
     # 3. Write/merge <FolderName>.info
     info_path = dest_dir / f"{folder_name}.info"
+    info_exists_before_write = info_path.is_file()
+    resolved_sync = _resolve_vps_sync_metadata(
+        meta,
+        folder_name=folder_name,
+        info_exists=info_exists_before_write,
+        sync_fields=plan.get("sync_fields"),
+        fill_blank_only=bool(plan.get("fill_blank_only", False)),
+    )
     info_kwargs: dict[str, Any] = {
-        "title": str(meta.get("title") or folder_name),
+        "title": resolved_sync["info_title"],
         "rom": str(meta.get("rom") or ""),
         "vps_id": str(meta.get("vps_id") or ""),
         "vps_file_id": str(meta.get("vps_file_id") or ""),
         "version": str(meta.get("version") or ""),
         "updated_at": meta.get("updated_at"),
         "manual_version": bool(meta.get("manual_version")),
-        "authors": list(meta.get("authors") or ()),
-        "manufacturer": str(meta.get("manufacturer") or ""),
-        "year": meta.get("year"),
-        "ipdb_id": str(meta.get("ipdb_id") or ""),
+        "authors": list(resolved_sync["authors"]),
+        "manufacturer": str(resolved_sync["manufacturer"]),
+        "year": resolved_sync["year"],
+        "ipdb_id": str(resolved_sync["ipdb_id"]),
         "base_file": recorded_base_file,
     }
     try:
@@ -2373,6 +2505,16 @@ def execute_table_install(
         )
     if has_var_kw or "title_sort_style" in sig_params:
         info_kwargs["title_sort_style"] = str(meta.get("title_sort_style") or "preserve")
+    for extra_k, extra_v in (
+        ("game_type", str(resolved_sync["game_type"])),
+        ("theme", str(resolved_sync["theme"])),
+        ("designer", str(resolved_sync["designer"])),
+        ("players", resolved_sync["players"]),
+        ("tags", list(resolved_sync["tags"])),
+        ("fill_blank_only", bool(resolved_sync["fill_blank_only"])),
+    ):
+        if has_var_kw or extra_k in sig_params:
+            info_kwargs[extra_k] = extra_v
     write_info_vps_link(info_path, **info_kwargs)
 
     # 4. Optional single-table ScoreView auto-setup
@@ -2408,14 +2550,21 @@ def execute_table_install(
                     dest_tables,
                     folder_name=folder_name,
                     vpx_filename=vpx_filename,
-                    title=str(meta.get("title") or folder_name),
+                    title=resolved_sync["popper_title"] or str(meta.get("title") or folder_name),
                     rom=str(meta.get("rom") or ""),
-                    authors=list(meta.get("authors") or ()),
-                    manufacturer=str(meta.get("manufacturer") or ""),
-                    year=meta.get("year"),
+                    authors=list(resolved_sync["authors"]),
+                    manufacturer=str(resolved_sync["manufacturer"]),
+                    year=resolved_sync["year"],
                     version=str(meta.get("version") or ""),
                     vps_id=str(meta.get("vps_id") or ""),
-                    ipdb_id=str(meta.get("ipdb_id") or ""),
+                    ipdb_id=str(resolved_sync["ipdb_id"]),
+                    game_type=str(resolved_sync["game_type"]),
+                    theme=str(resolved_sync["theme"]),
+                    players=resolved_sync["players"],
+                    designer=str(resolved_sync["designer"]),
+                    tags=list(resolved_sync["tags"]),
+                    update_display=bool(resolved_sync["update_display"]),
+                    fill_blank_only=bool(resolved_sync["fill_blank_only"]),
                     playlist_ids=list(plan.get("popper_playlists") or ()),
                     dry_run=False,
                 )

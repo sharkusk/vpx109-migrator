@@ -710,6 +710,7 @@ def make_handler(state: MigratorAppState, shutdown_fn: Any) -> type[BaseHTTPRequ
                     rel_raw = body.get("release_date")
                     inst_raw = body.get("installed_at")
                     year_raw = body.get("year")
+                    players_raw = body.get("players")
                     authors_raw = body.get("authors")
                     if isinstance(authors_raw, list):
                         authors_val = [str(a).strip() for a in authors_raw if str(a).strip()]
@@ -717,6 +718,28 @@ def make_handler(state: MigratorAppState, shutdown_fn: Any) -> type[BaseHTTPRequ
                         authors_val = [a.strip() for a in authors_raw.split(",") if a.strip()]
                     else:
                         authors_val = []
+                    features_raw = body.get("features")
+                    if isinstance(features_raw, list):
+                        features_val = [str(f).strip() for f in features_raw if str(f).strip()]
+                    elif isinstance(features_raw, str):
+                        features_val = [f.strip() for f in features_raw.split(",") if f.strip()]
+                    else:
+                        features_val = []
+                    theme_raw = body.get("theme")
+                    if isinstance(theme_raw, list):
+                        theme_val = ", ".join(str(t).strip() for t in theme_raw if str(t).strip())
+                    else:
+                        theme_val = str(theme_raw or "")
+                    designer_raw = body.get("designer")
+                    if isinstance(designer_raw, list):
+                        designer_val = ", ".join(str(d).strip() for d in designer_raw if str(d).strip())
+                    else:
+                        designer_val = str(designer_raw or "")
+                    sync_fields_val = (
+                        core.normalize_vps_sync_fields(body["sync_fields"])
+                        if ("sync_fields" in body and body["sync_fields"] is not None)
+                        else None
+                    )
                     res = state.manage109_vps_link(
                         str(body.get("stem") or ""),
                         vps_id=str(body.get("vps_id") or ""),
@@ -749,6 +772,17 @@ def make_handler(state: MigratorAppState, shutdown_fn: Any) -> type[BaseHTTPRequ
                         ipdb_id=str(body.get("ipdb_id") or ""),
                         update_popper=bool(body.get("update_popper", False)),
                         title_sort_style=(str(body.get("title_sort_style") or "").strip() or None),
+                        sync_fields=sync_fields_val,
+                        fill_blank_only=bool(body.get("fill_blank_only", False)),
+                        game_type=str(body.get("game_type") or ""),
+                        theme=theme_val,
+                        designer=designer_val,
+                        players=(
+                            int(players_raw)
+                            if (players_raw is not None and players_raw != "" and not isinstance(players_raw, bool))
+                            else None
+                        ),
+                        features=features_val,
                     )
                     self._send_json(res)
                     return
@@ -854,6 +888,16 @@ def make_handler(state: MigratorAppState, shutdown_fn: Any) -> type[BaseHTTPRequ
                         preserve_existing_rom=bool(body.get("preserve_existing_rom", True)),
                         rom_alias_target=body.get("rom_alias_target") if "rom_alias_target" in body else None,
                         title_sort_style=(str(body.get("title_sort_style") or "").strip() or None),
+                        sync_fields=(
+                            core.normalize_vps_sync_fields(body["sync_fields"])
+                            if ("sync_fields" in body and body["sync_fields"] is not None)
+                            else None
+                        ),
+                        fill_blank_only=(
+                            bool(body["fill_blank_only"])
+                            if ("fill_blank_only" in body and body["fill_blank_only"] is not None)
+                            else None
+                        ),
                     )
                     self._send_json(res)
                     return
@@ -881,6 +925,16 @@ def make_handler(state: MigratorAppState, shutdown_fn: Any) -> type[BaseHTTPRequ
                         preserve_existing_rom=bool(body.get("preserve_existing_rom", True)),
                         rom_alias_target=body.get("rom_alias_target") if "rom_alias_target" in body else None,
                         title_sort_style=(str(body.get("title_sort_style") or "").strip() or None),
+                        sync_fields=(
+                            core.normalize_vps_sync_fields(body["sync_fields"])
+                            if ("sync_fields" in body and body["sync_fields"] is not None)
+                            else None
+                        ),
+                        fill_blank_only=(
+                            bool(body["fill_blank_only"])
+                            if ("fill_blank_only" in body and body["fill_blank_only"] is not None)
+                            else None
+                        ),
                     )
                     self._send_json(res)
                     return

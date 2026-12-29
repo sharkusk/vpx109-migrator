@@ -864,6 +864,35 @@ def run_ui_self_test() -> int:
             assert mb_info_doc["Info"]["VPSInstalledAt"] == 999999, mb_info_doc
             assert mb_info_doc["Info"]["Title"] == "Monster Bash, The", mb_info_doc
 
+            # Verify /api/manage109/vps-link respects explicit sync_fields and fill_blank_only
+            mb_sync_res = post_json(
+                "/api/manage109/vps-link",
+                {
+                    "stem": "Monster Bash (Williams 1998)",
+                    "vps_id": "mb1998",
+                    "vps_file_id": "tf_mb_1",
+                    "version": "1.0",
+                    "title": "Should Not Overwrite Title",
+                    "manufacturer": "Should Not Overwrite Mfg",
+                    "game_type": "SS",
+                    "theme": ["Monsters", "Classic"],
+                    "designer": ["George Gomez"],
+                    "players": 4,
+                    "features": ["VPW", "B2S"],
+                    "sync_fields": ["manufacturer", "type", "theme", "designer", "players", "features"],
+                    "fill_blank_only": True,
+                },
+            )
+            assert mb_sync_res["vps_status"]["linked"] is True, mb_sync_res
+            mb_sync_doc = json.loads((mb_dest_dir / "Monster Bash (Williams 1998).info").read_text(encoding="utf-8"))
+            assert mb_sync_doc["Info"]["Title"] == "Monster Bash, The", mb_sync_doc
+            assert mb_sync_doc["Info"]["Manufacturer"] == "Williams", mb_sync_doc
+            assert mb_sync_doc["Info"]["Type"] == "SS", mb_sync_doc
+            assert mb_sync_doc["Info"]["Theme"] == "Monsters, Classic", mb_sync_doc
+            assert mb_sync_doc["Info"]["Designer"] == "George Gomez", mb_sync_doc
+            assert mb_sync_doc["Info"]["Players"] == 4, mb_sync_doc
+            assert mb_sync_doc["User"]["Tags"] == ["VPW", "B2S"], mb_sync_doc
+
             # Verify instant cached_only load, incremental rescan hit, and force_full bypass
             mb_cached_only = post_json(
                 "/api/manage109/scan",
@@ -985,6 +1014,8 @@ def run_ui_self_test() -> int:
                         "title_sort_style": "library",
                         "save_vni_key": True,
                         "remove_pac": False,
+                        "vps_sync_fields": ["title", "year", "features"],
+                        "vps_fill_blank_only": True,
                     },
                     "pac_key": dummy_pac_key,
                 },
@@ -995,6 +1026,8 @@ def run_ui_self_test() -> int:
             assert upd_res["options"]["title_sort_style"] == "library", upd_res["options"]
             assert upd_res["options"]["save_vni_key"] is True, upd_res["options"]
             assert upd_res["options"]["remove_pac"] is False, upd_res["options"]
+            assert upd_res["options"]["vps_sync_fields"] == ["title", "year", "features"], upd_res["options"]
+            assert upd_res["options"]["vps_fill_blank_only"] is True, upd_res["options"]
             assert upd_res["has_pac_key"] is True, upd_res
 
             # install_session_start without explicit dirs uses updated settings paths
@@ -1021,6 +1054,26 @@ def run_ui_self_test() -> int:
             assert reloaded_settings.options.get("title_sort_style") == "library", reloaded_settings.options
             assert reloaded_settings.options.get("save_vni_key") is True, reloaded_settings.options
             assert reloaded_settings.options.get("remove_pac") is False, reloaded_settings.options
+            assert reloaded_settings.options.get("vps_sync_fields") == ["title", "year", "features"], reloaded_settings.options
+            assert reloaded_settings.options.get("vps_fill_blank_only") is True, reloaded_settings.options
+
+            # Empty vps_sync_fields=[] persists as empty selection rather than resetting to defaults
+            empty_sync_ini = root / "settings_empty_sync.ini"
+            post_json(
+                "/api/save-config",
+                {
+                    "config_path": str(empty_sync_ini),
+                    "paths": dict(upd_res["paths"]),
+                    "options": {
+                        **upd_res["options"],
+                        "vps_sync_fields": [],
+                        "vps_fill_blank_only": False,
+                    },
+                },
+            )
+            reloaded_empty_sync = core.load_config_ini(empty_sync_ini)
+            assert reloaded_empty_sync.options.get("vps_sync_fields") == [], reloaded_empty_sync.options
+            assert reloaded_empty_sync.options.get("vps_fill_blank_only") is False, reloaded_empty_sync.options
 
             with urllib.request.urlopen(base + "/api/state") as r:
                 st_after = json.loads(r.read().decode("utf-8"))

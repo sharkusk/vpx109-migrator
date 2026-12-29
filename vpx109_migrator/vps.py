@@ -15,6 +15,33 @@ import urllib.request
 
 from .models import _atomic_write_bytes, read_text
 
+VPS_METADATA_FIELDS: tuple[str, ...] = (
+    "title", "authors", "manufacturer", "year", "ipdb",
+    "type", "theme", "designer", "players", "features",
+)
+DEFAULT_VPS_SYNC_FIELDS: tuple[str, ...] = (
+    "authors", "manufacturer", "year", "ipdb",
+    "type", "theme", "designer", "players",
+)
+
+
+def normalize_vps_sync_fields(raw: Any) -> list[str]:
+    """Normalize a list or comma-separated string of VPS metadata categories in canonical order."""
+    if raw is None:
+        return list(DEFAULT_VPS_SYNC_FIELDS)
+    if isinstance(raw, str):
+        tokens = {part.strip().casefold() for part in raw.split(",") if part.strip()}
+    elif isinstance(raw, (list, tuple, set, frozenset)):
+        tokens = {
+            str(item).strip().casefold()
+            for item in raw
+            if item is not None and str(item).strip()
+        }
+    else:
+        return list(DEFAULT_VPS_SYNC_FIELDS)
+    return [field for field in VPS_METADATA_FIELDS if field in tokens]
+
+
 VPS_LAST_UPDATED_URL = (
     "https://raw.githubusercontent.com/VirtualPinballSpreadsheet/vps-db/main/lastUpdated.json"
 )
@@ -1367,6 +1394,20 @@ def read_info_vps_fields(info_path: Path) -> dict[str, Any]:
     }
 
 
+def _is_blank_info_value(value: Any) -> bool:
+    if value is None:
+        return True
+    if isinstance(value, bool):
+        return not value
+    if isinstance(value, (int, float)):
+        return value == 0
+    if isinstance(value, str):
+        return not value.strip()
+    if isinstance(value, (list, tuple)):
+        return not any(_str(item) for item in value)
+    return not bool(value)
+
+
 def write_info_vps_link(
     info_path: Path,
     *,
@@ -1385,6 +1426,12 @@ def write_info_vps_link(
     year: int | None = None,
     ipdb_id: str = "",
     base_file: str = "",
+    game_type: str = "",
+    theme: str = "",
+    designer: str = "",
+    players: int | None = None,
+    tags: Sequence[str] = (),
+    fill_blank_only: bool = False,
 ) -> None:
     """Merge VPS link metadata into ``info_path`` atomically, preserving ``VPX`` and ``User``."""
 
@@ -1403,8 +1450,11 @@ def write_info_vps_link(
         info = {}
         doc["Info"] = info
 
+    def _can_write_meta(key: str) -> bool:
+        return (not fill_blank_only) or _is_blank_info_value(info.get(key))
+
     clean_title = _str(title)
-    if clean_title:
+    if clean_title and _can_write_meta("Title"):
         info["Title"] = format_info_title(clean_title, title_sort_style)
     if _str(rom):
         info["ROM"] = _str(rom)
@@ -1455,15 +1505,43 @@ def write_info_vps_link(
         info.pop("VPSBaseFile", None)
 
     clean_authors = [a.strip() for a in authors if _str(a)]
-    if clean_authors:
+    if clean_authors and _can_write_meta("Authors"):
         info["Authors"] = clean_authors
-    if _str(manufacturer):
-        info["Manufacturer"] = _str(manufacturer)
+    for info_key, str_val in (
+        ("Manufacturer", _str(manufacturer)),
+        ("IPDBId", _str(ipdb_id)),
+        ("Type", _str(game_type)),
+        ("Theme", _str(theme)),
+        ("Designer", _str(designer)),
+    ):
+        if str_val and _can_write_meta(info_key):
+            info[info_key] = str_val
     clean_year = _int_or_none(year)
-    if clean_year is not None:
+    if clean_year is not None and _can_write_meta("Year"):
         info["Year"] = clean_year
-    if _str(ipdb_id):
-        info["IPDBId"] = _str(ipdb_id)
+    clean_players = _int_or_none(players)
+    if clean_players is not None and clean_players > 0 and _can_write_meta("Players"):
+        info["Players"] = clean_players
+
+    clean_tags = [_str(t) for t in tags if _str(t)]
+    if clean_tags:
+        user_block = doc.get("User")
+        if not isinstance(user_block, dict):
+            user_block = {}
+            doc["User"] = user_block
+        prev_tags = user_block.get("Tags")
+        existing_list = (
+            [t for t in prev_tags if isinstance(t, str) and t.strip()]
+            if isinstance(prev_tags, list)
+            else []
+        )
+        combined = list(existing_list)
+        seen_cf = {t.strip().casefold() for t in existing_list}
+        for tag in clean_tags:
+            if tag.casefold() not in seen_cf:
+                combined.append(tag)
+                seen_cf.add(tag.casefold())
+        user_block["Tags"] = combined
 
     payload = (json.dumps(doc, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
     _atomic_write_bytes(path, payload)
