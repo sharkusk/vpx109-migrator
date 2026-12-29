@@ -866,9 +866,14 @@
       return;
     }
     const pendingT1 = Number(chk.pending_tier1 || 0);
+    const b2sproWarn = String(chk.b2spro_version_warning || '').trim();
     if (pendingT1 > 0) {
       badge.className = 'badge b-shared';
       badge.textContent = `${pendingT1} recommended fix(es)`;
+      box.open = true;
+    } else if (b2sproWarn) {
+      badge.className = 'badge b-warn';
+      badge.textContent = 'B2S Pro Plugin update recommended';
       box.open = true;
     } else {
       badge.className = 'badge b-split';
@@ -877,7 +882,10 @@
     const backupWarn = chk.off_cabinet
       ? ' <span style="color:var(--warn);"><strong>Note:</strong> Scanning a backup drive &mdash; confirm this <code>VPinballX.ini</code> belongs to your cabinet before applying fixes.</span>'
       : '';
-    statusEl.innerHTML = 'Applying fixes always saves a timestamped backup (<code>VPinballX.ini.bak-YYYYMMDD-HHMMSS</code>) next to the file first and leaves all other settings untouched.' + backupWarn;
+    const b2sproWarnHtml = b2sproWarn
+      ? `<div class="insp-alert" style="margin-top:8px;"><strong>B2S Pro Plugin Update Recommended:</strong> ${esc(b2sproWarn)} <a href="https://github.com/KWildman69/B2S-Pro-Plugin/releases" target="_blank" rel="noopener" style="color:var(--accent);">Download B2S Pro Plugin 1.9.2+ &#8599;</a></div>`
+      : '';
+    statusEl.innerHTML = 'Applying fixes always saves a timestamped backup (<code>VPinballX.ini.bak-YYYYMMDD-HHMMSS</code>) next to the file first and leaves all other settings untouched.' + backupWarn + b2sproWarnHtml;
     const fixes = chk.fixes || [];
     listEl.innerHTML = fixes.map(fx => {
       const isOk = !fx.needs_fix;

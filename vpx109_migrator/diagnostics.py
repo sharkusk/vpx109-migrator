@@ -17,6 +17,8 @@ from .displays import (
     B2SPRO_SETTINGS_KEYS,
     DisplayMonitor,
     detect_b2spro_plugin_installed,
+    detect_b2spro_plugin_version,
+    is_b2spro_version_outdated,
     merge_ini_section,
     read_ini_values,
 )
@@ -512,6 +514,8 @@ class Vpx109IniCheckResult:
     cabinet_profile: str = "3-screen"
     b2spro_installed: bool = False
     b2spro_active: bool = False
+    b2spro_version: str = ""
+    b2spro_version_warning: str = ""
 
     @property
     def pending_tier1_count(self) -> int:
@@ -585,6 +589,14 @@ def inspect_vpx109_ini(
     b2spro_plugin_or_tables = detect_b2spro_plugin_installed(
         dest_tables, vpx109_exe=vpx109_exe
     ) or bool(has_b2spro_tables)
+    b2spro_version = detect_b2spro_plugin_version(dest_tables, vpx109_exe=vpx109_exe)
+    b2spro_version_warning = (
+        f"B2S Pro Plugin v{b2spro_version} detected in plugins/b2spro/plugin.cfg. "
+        "VPX 10.9 RC2-RC4 requires B2S Pro Plugin 1.9.2+ for colorized/upscaled DMDs "
+        "on backglass/FullDMD (fixes missing DMD, DOF on originals, and VPMU scores)."
+        if is_b2spro_version_outdated(b2spro_version)
+        else ""
+    )
     if ini_path is None:
         return Vpx109IniCheckResult(
             ini_path=None,
@@ -592,6 +604,8 @@ def inspect_vpx109_ini(
             off_cabinet=off_cabinet,
             cabinet_profile=profile,
             b2spro_installed=b2spro_plugin_or_tables,
+            b2spro_version=b2spro_version,
+            b2spro_version_warning=b2spro_version_warning,
         )
     if not ini_path.is_file():
         return Vpx109IniCheckResult(
@@ -600,6 +614,8 @@ def inspect_vpx109_ini(
             off_cabinet=off_cabinet,
             cabinet_profile=profile,
             b2spro_installed=b2spro_plugin_or_tables,
+            b2spro_version=b2spro_version,
+            b2spro_version_warning=b2spro_version_warning,
         )
     try:
         ini = read_ini_values(ini_path)
@@ -611,6 +627,8 @@ def inspect_vpx109_ini(
             off_cabinet=off_cabinet,
             cabinet_profile=profile,
             b2spro_installed=b2spro_plugin_or_tables,
+            b2spro_version=b2spro_version,
+            b2spro_version_warning=b2spro_version_warning,
         )
 
     def _get(sec: str, key: str) -> str:
@@ -726,6 +744,8 @@ def inspect_vpx109_ini(
             cabinet_profile=profile,
             b2spro_installed=b2spro_installed,
             b2spro_active=b2spro_active,
+            b2spro_version=b2spro_version,
+            b2spro_version_warning=b2spro_version_warning,
         )
 
     # Tier 1: [ScoreView] Renderer priorities
@@ -921,6 +941,8 @@ def inspect_vpx109_ini(
         cabinet_profile=profile,
         b2spro_installed=b2spro_installed,
         b2spro_active=b2spro_active,
+        b2spro_version=b2spro_version,
+        b2spro_version_warning=b2spro_version_warning,
     )
 
 
@@ -970,6 +992,8 @@ def vpx109_ini_check_to_dict(check: Vpx109IniCheckResult | None) -> dict[str, An
         "cabinet_profile": check.cabinet_profile,
         "b2spro_installed": bool(check.b2spro_installed),
         "b2spro_active": bool(check.b2spro_active),
+        "b2spro_version": check.b2spro_version,
+        "b2spro_version_warning": check.b2spro_version_warning,
         "pending_tier1": check.pending_tier1_count,
         "pending_total": check.pending_total_count,
         "fixes": [

@@ -6402,6 +6402,8 @@ def run_self_test() -> int:
         bpro_tables = bpro_vpx_dir / "Tables"
         bpro_tbl_dir = bpro_tables / "ProTestTable"
         (bpro_vpx_dir / "plugins" / "b2spro").mkdir(parents=True, exist_ok=True)
+        bpro_cfg_path = bpro_vpx_dir / "plugins" / "b2spro" / "plugin.cfg"
+        bpro_cfg_path.write_text('[configuration]\nid = "B2SPro"\nversion = "1.9.0"\n', encoding="utf-8")
         bpro_tbl_dir.mkdir(parents=True, exist_ok=True)
 
         bpro_ini_path = bpro_vpx_dir / "VPinballX.ini"
@@ -6418,6 +6420,10 @@ def run_self_test() -> int:
 
         bpro_chk = inspect_vpx109_ini(bpro_ini_path, dest_tables=bpro_tables, has_b2spro_tables=True)
         assert bpro_chk.b2spro_installed is True and bpro_chk.b2spro_active is False, bpro_chk
+        assert bpro_chk.b2spro_version == "1.9.0" and "1.9.2+" in bpro_chk.b2spro_version_warning, bpro_chk
+        bpro_cfg_path.write_text('[configuration]\nid = "B2SPro"\nversion = "1.9.2"\n', encoding="utf-8")
+        bpro_chk_ok = inspect_vpx109_ini(bpro_ini_path, dest_tables=bpro_tables, has_b2spro_tables=True)
+        assert bpro_chk_ok.b2spro_version == "1.9.2" and bpro_chk_ok.b2spro_version_warning == "", bpro_chk_ok
         bpro_fix_map = {fx.id: fx for fx in bpro_chk.fixes}
         assert "b2spro_enable" in bpro_fix_map and bpro_fix_map["b2spro_enable"].needs_fix is True
         assert bpro_fix_map["b2spro_enable"].updates["Enable"] == "1"

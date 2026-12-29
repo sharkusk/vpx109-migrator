@@ -1936,12 +1936,15 @@ def _vpx109_install_roots(
     return deduped
 
 
-def detect_b2spro_plugin_installed(
+MIN_RECOMMENDED_B2SPRO_VERSION = (1, 9, 2)
+
+
+def _find_b2spro_plugin_dir(
     dest_tables: Path | None = None,
     *,
     vpx109_exe: Path | None = None,
-) -> bool:
-    """Return True when ``<VPX 10.9 root>/plugins/b2spro`` exists on disk."""
+) -> Path | None:
+    """Return ``<VPX 10.9 root>/plugins/b2spro`` directory if installed on disk."""
 
     for root in _vpx109_install_roots(dest_tables, vpx109_exe=vpx109_exe):
         try:
@@ -1952,10 +1955,65 @@ def detect_b2spro_plugin_installed(
                 continue
             b_dir = _find_child_ci(p_dir, "b2spro", want_dir=True)
             if b_dir is not None and b_dir.is_dir():
-                return True
+                return b_dir
         except OSError:
             continue
-    return False
+    return None
+
+
+def detect_b2spro_plugin_installed(
+    dest_tables: Path | None = None,
+    *,
+    vpx109_exe: Path | None = None,
+) -> bool:
+    """Return True when ``<VPX 10.9 root>/plugins/b2spro`` exists on disk."""
+
+    return _find_b2spro_plugin_dir(dest_tables, vpx109_exe=vpx109_exe) is not None
+
+
+def detect_b2spro_plugin_version(
+    dest_tables: Path | None = None,
+    *,
+    vpx109_exe: Path | None = None,
+) -> str:
+    """Read ``version = "..."`` from ``<VPX 10.9 root>/plugins/b2spro/plugin.cfg`` (empty if missing)."""
+
+    b_dir = _find_b2spro_plugin_dir(dest_tables, vpx109_exe=vpx109_exe)
+    if b_dir is None:
+        return ""
+    cfg = _find_child_ci(b_dir, "plugin.cfg", want_dir=False)
+    if cfg is None or not cfg.is_file():
+        return ""
+    try:
+        vals = read_ini_values(cfg)
+    except OSError:
+        return ""
+    for sec_name in ("configuration", ""):
+        raw = vals.get(sec_name, {}).get("version", "")
+        if raw:
+            return raw.strip().strip('"').strip("'").strip()
+    for sec_vals in vals.values():
+        raw = sec_vals.get("version", "")
+        if raw:
+            return raw.strip().strip('"').strip("'").strip()
+    return ""
+
+
+def is_b2spro_version_outdated(version_str: str) -> bool:
+    """Return True when ``version_str`` parses below ``MIN_RECOMMENDED_B2SPRO_VERSION`` (1.9.2)."""
+
+    raw = (version_str or "").strip()
+    if not raw:
+        return False
+    m = re.match(r"^v?(\d+)(?:\.(\d+))?(?:\.(\d+))?", raw, re.IGNORECASE)
+    if not m:
+        return False
+    parsed = (
+        int(m.group(1)),
+        int(m.group(2) or 0),
+        int(m.group(3) or 0),
+    )
+    return parsed < MIN_RECOMMENDED_B2SPRO_VERSION
 
 
 def read_ini_values(path: Path) -> dict[str, dict[str, str]]:
