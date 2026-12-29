@@ -2725,6 +2725,15 @@ class MigratorAppState:
             )
         if tbl is None:
             raise ValueError(f"Table '{clean_stem}' was not found in scanned 10.9 tables.")
+        vpx_info = dict(tbl.vpx_info)
+        if not vpx_info and tbl.vpx.is_file():
+            try:
+                vpx_info = core.read_vpx_table_info(tbl.vpx)
+            except Exception:
+                vpx_info = {}
+            if vpx_info:
+                with self.lock:
+                    tbl.vpx_info = dict(vpx_info)
         cat = self._get_vps_catalog(ctx.dest_tables if ctx is not None else None)
         suggestions: list[dict[str, Any]] = []
         if cat is not None:
@@ -2743,7 +2752,7 @@ class MigratorAppState:
                 folder_name=tbl.folder_name or tbl.stem,
                 vpx_stem=tbl.stem,
                 rom=tbl.rom,
-                table_info=tbl.vpx_info,
+                table_info=vpx_info,
                 existing_vps_id=existing_vps_id,
                 existing_file_id=existing_file_id,
             )
@@ -2755,7 +2764,7 @@ class MigratorAppState:
             "vpx_size": int(tbl.vpx_size),
             "rom": tbl.rom or "",
             "colorization_kind": tbl.colorization_kind or "",
-            "vpx_info": dict(tbl.vpx_info),
+            "vpx_info": dict(vpx_info),
             "info_meta": dict(tbl.info_meta),
             "vps_status": dict(tbl.vps_status),
             "suggestions": suggestions,

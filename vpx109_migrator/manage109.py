@@ -20,18 +20,19 @@ from __future__ import annotations
 import csv
 import json
 import mimetypes
+import os
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Sequence
 
-from .cfb import read_vpx_table_info
 from .diagnostics import apply_vpx109_ini_fixes, find_vpx109_ini, inspect_vpx109_ini, read_ini_values
 from .discovery import BUILTIN_VPM_ALIASES, select_prefix_rom_zip
 from .displays import (
     B2S_OVERLAY_SIDECAR_SUFFIX,
     DEFAULT_NODMD_IMG_STEM,
     INI_DELETE_KEY,
+    B2sInspectResult,
     DisplayMonitor,
     DmdDeviceOverride,
     NixieDefaultsStatus,
@@ -285,12 +286,89 @@ def _read_pup_dmd_rect(pup_dir: Path, cw: int, ch: int) -> tuple[int, int, int, 
     return None
 
 
-def _resolve_companion_file(table_dir: Path, vpx_stem: str, suffix: str) -> Path:
+SCAN_META_CACHE_SCHEMA = 1
+SCAN_META_CACHE_FILENAME = "scan_meta_cache.json"
+
+
+def default_scan_cache_path(dest_tables: Path) -> Path:
+    """Return ``<dest_tables.parent>/_cache/scan_meta_cache.json``."""
+    return default_vps_cache_dir(dest_tables) / SCAN_META_CACHE_FILENAME
+
+
+def _load_scan_meta_cache(dest_tables: Path) -> dict[str, dict[str, Any]]:
+    """Load persisted ``.vpx`` and ``.directb2s`` scan metadata keyed by relative path."""
+    path = default_scan_cache_path(dest_tables)
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {"vpx": {}, "b2s": {}}
+    if not isinstance(raw, dict) or raw.get("schema") != SCAN_META_CACHE_SCHEMA:
+        return {"vpx": {}, "b2s": {}}
+    vpx_map = raw.get("vpx")
+    b2s_map = raw.get("b2s")
+    return {
+        "vpx": dict(vpx_map) if isinstance(vpx_map, dict) else {},
+        "b2s": dict(b2s_map) if isinstance(b2s_map, dict) else {},
+    }
+
+
+def _save_scan_meta_cache(dest_tables: Path, cache: dict[str, dict[str, Any]]) -> None:
+    """Atomically persist scan metadata cache; ignore errors on read-only destinations."""
+    path = default_scan_cache_path(dest_tables)
+    payload = {
+        "schema": SCAN_META_CACHE_SCHEMA,
+        "vpx": cache.get("vpx") or {},
+        "b2s": cache.get("b2s") or {},
+    }
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        _atomic_write_bytes(path, json.dumps(payload, separators=(",", ":")).encode("utf-8"))
+    except OSError:
+        pass
+
+
+def _snapshot_dir_entries(table_dir: Path) -> tuple[dict[str, Path], dict[str, Path]]:
+    """Read ``table_dir`` once via ``os.scandir`` into ``(files_ci, dirs_ci)`` maps."""
+    files_ci: dict[str, Path] = {}
+    dirs_ci: dict[str, Path] = {}
+    try:
+        with os.scandir(table_dir) as it:
+            for entry in it:
+                key = entry.name.casefold()
+                try:
+                    if entry.is_dir():
+                        dirs_ci[key] = Path(entry.path)
+                    elif entry.is_file():
+                        files_ci[key] = Path(entry.path)
+                except OSError:
+                    continue
+    except OSError:
+        pass
+    return files_ci, dirs_ci
+
+
+def _resolve_companion_file(
+    table_dir: Path,
+    vpx_stem: str,
+    suffix: str,
+    *,
+    dir_files: dict[str, Path] | None = None,
+) -> Path:
     """Resolve a table companion file using VPX 10.9's exact search order:
     1) ``<vpx_stem><suffix>`` (case-insensitive)
     2) ``<table_dir.name><suffix>`` (case-insensitive)
     If neither exists, returns ``table_dir / f"{vpx_stem}{suffix}"``.
     """
+    if dir_files is not None:
+        hit = dir_files.get(f"{vpx_stem}{suffix}".casefold())
+        if hit is not None:
+            return hit
+        folder_name = table_dir.name
+        if folder_name.casefold() != vpx_stem.casefold():
+            hit2 = dir_files.get(f"{folder_name}{suffix}".casefold())
+            if hit2 is not None:
+                return hit2
+        return table_dir / f"{vpx_stem}{suffix}"
     hit = _find_child_ci(table_dir, f"{vpx_stem}{suffix}", want_dir=False)
     if hit is not None:
         return hit
@@ -302,7 +380,12 @@ def _resolve_companion_file(table_dir: Path, vpx_stem: str, suffix: str) -> Path
     return table_dir / f"{vpx_stem}{suffix}"
 
 
-def _preferred_companion_stem(table_dir: Path, vpx_stem: str) -> str:
+def _preferred_companion_stem(
+    table_dir: Path,
+    vpx_stem: str,
+    *,
+    dir_files: dict[str, Path] | None = None,
+) -> str:
     """Return the canonical stem for writing new companion files in ``table_dir``.
 
     When ``vpx_stem != table_dir.name`` (VPX 10.9 folder-name convention where the
@@ -312,6 +395,14 @@ def _preferred_companion_stem(table_dir: Path, vpx_stem: str) -> str:
     folder_name = table_dir.name
     if folder_name.casefold() == vpx_stem.casefold():
         return vpx_stem
+    if dir_files is not None:
+        for suf in (".directb2s", ".ini", ".nix", ".info"):
+            if f"{folder_name}{suf}".casefold() in dir_files:
+                return folder_name
+        for suf in (".directb2s", ".ini", ".nix", ".info"):
+            if f"{vpx_stem}{suf}".casefold() in dir_files:
+                return vpx_stem
+        return folder_name
     for suf in (".directb2s", ".ini", ".nix", ".info"):
         if _find_child_ci(table_dir, f"{folder_name}{suf}", want_dir=False) is not None:
             return folder_name
@@ -707,47 +798,124 @@ def scan_109_tables(
     ]
     total = len(discovered)
     results: list[Table109Status] = []
+    scan_cache = _load_scan_meta_cache(dest_tables)
+    vpx_cache = scan_cache["vpx"]
+    b2s_cache = scan_cache["b2s"]
+    seen_vpx_keys: set[str] = set()
+    seen_b2s_keys: set[str] = set()
+    cache_dirty = False
+    cancelled = False
 
     for idx, (table_dir, vpx) in enumerate(discovered, start=1):
         if cancel_check is not None and cancel_check():
+            cancelled = True
             break
         stem = vpx.stem
         if progress_cb is not None:
             progress_cb(idx, total, stem)
 
+        folder_name = table_dir.name
+        dir_files, dir_subdirs = _snapshot_dir_entries(table_dir)
+
+        try:
+            vpx_stat = vpx.stat()
+            vpx_mtime = int(vpx_stat.st_mtime * 1000)
+            vpx_mtime_ns = int(vpx_stat.st_mtime_ns)
+            vpx_size = int(vpx_stat.st_size)
+        except OSError:
+            vpx_mtime = 0
+            vpx_mtime_ns = 0
+            vpx_size = 0
+
+        local_scripts: dict[str, Path] = {}
+        scripts_sig: list[list[Any]] = []
+        local_scripts_dir = dir_subdirs.get("scripts")
+        if local_scripts_dir is not None:
+            try:
+                with os.scandir(local_scripts_dir) as it:
+                    sc_rows: list[tuple[str, int, int, Path]] = []
+                    for entry in it:
+                        try:
+                            if entry.is_file() and entry.name.casefold().endswith(".vbs"):
+                                st = entry.stat()
+                                sc_rows.append(
+                                    (entry.name.casefold(), int(st.st_size), int(st.st_mtime_ns), Path(entry.path))
+                                )
+                        except OSError:
+                            continue
+                sc_rows.sort(key=lambda r: r[0])
+                for sc_key, sc_sz, sc_mt, sc_path in sc_rows:
+                    local_scripts[sc_key] = sc_path
+                    scripts_sig.append([sc_key, sc_sz, sc_mt])
+            except OSError:
+                pass
+
         rom = ""
         uses_vpinmame = False
+        uses_flex_or_ultradmd = False
         is_native_pupdmd = False
+        has_dmd_if_enabled = True
         has_dmd = True
         notes: list[str] = []
-        combined_script = ""
-        info = ScriptInfo()
-        try:
-            script, _warns = extract_script(vpx, None)
-            info = parse_script(script or "")
-            local_scripts: dict[str, Path] = {}
-            local_scripts_dir = table_dir / "scripts"
-            if local_scripts_dir.is_dir():
-                try:
-                    for sc in local_scripts_dir.iterdir():
-                        if sc.is_file() and sc.suffix.casefold() == ".vbs":
-                            local_scripts[sc.name.casefold()] = sc
-                except OSError:
-                    pass
-            combined_script, _inc, _miss = merge_included_scripts(script or "", info, local_scripts)
-            sel_rom, _sel_src, _sel_alt, _sel_warn = select_script_rom(info)
-            rom = sel_rom or ""
-            uses_vpinmame = bool(info.uses_vpinmame)
-            is_native_pupdmd = is_native_pupdmd_script(combined_script, uses_vpinmame)
-        except Exception as exc:
-            notes.append(f"Script parse warning: {exc}")
 
-        pup_dir, pup_is_generated = _find_table_pup_dir(table_dir)
-        folder_name = table_dir.name
-        comp_stem = _preferred_companion_stem(table_dir, stem)
-        vpx_info = read_vpx_table_info(vpx)
-        nix_path = _resolve_companion_file(table_dir, stem, ".nix")
-        has_nix = nix_path.is_file()
+        vpx_cache_key = f"{folder_name}/{vpx.name}".casefold()
+        seen_vpx_keys.add(vpx_cache_key)
+        cached_vpx = vpx_cache.get(vpx_cache_key)
+        if (
+            vpx_size > 0
+            and isinstance(cached_vpx, dict)
+            and cached_vpx.get("size") == vpx_size
+            and cached_vpx.get("mtime_ns") == vpx_mtime_ns
+            and cached_vpx.get("scripts_sig") == scripts_sig
+        ):
+            rom = str(cached_vpx.get("rom") or "")
+            uses_vpinmame = bool(cached_vpx.get("uses_vpinmame"))
+            uses_flex_or_ultradmd = bool(cached_vpx.get("uses_flex_or_ultradmd"))
+            is_native_pupdmd = bool(cached_vpx.get("is_native_pupdmd"))
+            has_dmd_if_enabled = bool(cached_vpx.get("has_dmd_if_enabled", True))
+        else:
+            try:
+                script, _warns = extract_script(vpx, None)
+                info = parse_script(script or "")
+                combined_script, _inc, _miss = merge_included_scripts(script or "", info, local_scripts)
+                sel_rom, _sel_src, _sel_alt, _sel_warn = select_script_rom(info)
+                rom = sel_rom or ""
+                uses_vpinmame = bool(info.uses_vpinmame)
+                uses_flex_or_ultradmd = bool(info.uses_flex_or_ultradmd)
+                is_native_pupdmd = is_native_pupdmd_script(combined_script, uses_vpinmame)
+                has_dmd_if_enabled = bool(
+                    table_has_dmd(
+                        info,
+                        combined_script,
+                        rom=rom,
+                        dmd_disabled=False,
+                        is_native_pupdmd=is_native_pupdmd,
+                    )
+                )
+                if vpx_size > 0:
+                    vpx_cache[vpx_cache_key] = {
+                        "size": vpx_size,
+                        "mtime_ns": vpx_mtime_ns,
+                        "scripts_sig": scripts_sig,
+                        "rom": rom,
+                        "uses_vpinmame": uses_vpinmame,
+                        "uses_flex_or_ultradmd": uses_flex_or_ultradmd,
+                        "is_native_pupdmd": is_native_pupdmd,
+                        "has_dmd_if_enabled": has_dmd_if_enabled,
+                    }
+                    cache_dirty = True
+            except Exception as exc:
+                notes.append(f"Script parse warning: {exc}")
+
+        pup_dir, pup_is_generated = (
+            _find_table_pup_dir(table_dir) if "pupvideos" in dir_subdirs else (None, False)
+        )
+        comp_stem = _preferred_companion_stem(table_dir, stem, dir_files=dir_files)
+        # TableInfo/* inside .vpx requires reading the entire CFB Mini-Stream; load on-demand
+        # in manage109_vps_suggest() instead of scanning every table on spinning USB drives.
+        vpx_info: dict[str, str] = {}
+        nix_path = _resolve_companion_file(table_dir, stem, ".nix", dir_files=dir_files)
+        has_nix = nix_path.name.casefold() in dir_files
         nix_has_dmd: bool | None = None
         nix_has_pic = False
         nix_bg_source = ""
@@ -756,16 +924,9 @@ def scan_109_tables(
             nix_has_dmd = nhd
             nix_has_pic = nhp
             nix_bg_source = nsrc
-        info_path = _resolve_companion_file(table_dir, stem, ".info")
-        has_info = info_path.is_file()
+        info_path = _resolve_companion_file(table_dir, stem, ".info", dir_files=dir_files)
+        has_info = info_path.name.casefold() in dir_files
         info_meta = read_info_vps_fields(info_path) if has_info else {}
-        try:
-            vpx_stat = vpx.stat()
-            vpx_mtime = int(vpx_stat.st_mtime * 1000)
-            vpx_size = int(vpx_stat.st_size)
-        except OSError:
-            vpx_mtime = 0
-            vpx_size = 0
         st_rec = (
             ctx.migration_state.get(folder_name.casefold())
             or ctx.migration_state.get(stem.casefold())
@@ -774,7 +935,7 @@ def scan_109_tables(
         vps_id_val = str(info_meta.get("vps_id") or st_rec.get("vps_id") or "").strip()
         vps_fid_val = str(info_meta.get("vps_file_id") or st_rec.get("vps_file_id") or "").strip()
         vps_ver_val = str(
-            info_meta.get("version") or st_rec.get("vps_version") or vpx_info.get("TableVersion") or ""
+            info_meta.get("version") or st_rec.get("vps_version") or ""
         ).strip()
         vps_upd_val = info_meta.get("updated_at")
         if vps_upd_val is None and st_rec.get("vps_updated_at") is not None:
@@ -794,21 +955,75 @@ def scan_109_tables(
             exclude_vr_only=ctx.vps_exclude_vr_only,
         )
 
-        medias_dir = table_dir / "medias"
+        medias_dir = dir_subdirs.get("medias")
         media_count = 0
-        if medias_dir.is_dir():
+        if medias_dir is not None:
             try:
-                media_count = sum(1 for p in medias_dir.iterdir() if p.is_file())
+                with os.scandir(medias_dir) as it:
+                    media_count = sum(1 for entry in it if entry.is_file())
             except OSError:
                 media_count = 0
 
-        # Inspect .directb2s for 3-screen ScoreView capability & overlay status
-        b2s_cand = _resolve_companion_file(table_dir, stem, ".directb2s")
-        b2s_path: Path | None = b2s_cand if (b2s_cand.is_file() and is_directb2s_file(b2s_cand)) else None
+        # Inspect .directb2s for 3-screen ScoreView capability & overlay status (cached by size/mtime_ns)
+        b2s_cand = _resolve_companion_file(table_dir, stem, ".directb2s", dir_files=dir_files)
+        b2s_exists = b2s_cand.name.casefold() in dir_files
+        b2s_path: Path | None = None
+        b2s_insp: B2sInspectResult | None = None
+        b2s_cached_hit = False
+        b2s_dmd_img_size: tuple[int, int] | None = None
+        b2s_dmd_rect: tuple[int, int, int, int] | None = None
+        has_tail_ov = False
+        if b2s_exists:
+            b2s_cache_key = f"{folder_name}/{b2s_cand.name}".casefold()
+            seen_b2s_keys.add(b2s_cache_key)
+            try:
+                b2s_stat = b2s_cand.stat()
+                b2s_size = int(b2s_stat.st_size)
+                b2s_mtime_ns = int(b2s_stat.st_mtime_ns)
+            except OSError:
+                b2s_size = 0
+                b2s_mtime_ns = 0
+            cached_b2s = b2s_cache.get(b2s_cache_key)
+            if (
+                b2s_size > 0
+                and isinstance(cached_b2s, dict)
+                and cached_b2s.get("size") == b2s_size
+                and cached_b2s.get("mtime_ns") == b2s_mtime_ns
+            ):
+                b2s_cached_hit = True
+                if cached_b2s.get("is_directb2s"):
+                    b2s_path = b2s_cand
+                    raw_dt = cached_b2s.get("dmd_type")
+                    b2s_insp = B2sInspectResult(
+                        has_dmd_image=bool(cached_b2s.get("has_dmd_image")),
+                        has_dmd_elements=bool(cached_b2s.get("has_dmd_elements")),
+                        has_dmd_scores=bool(cached_b2s.get("has_dmd_scores")),
+                        has_sv_overlay=bool(cached_b2s.get("has_sv_overlay")),
+                        has_bg_scores=bool(cached_b2s.get("has_bg_scores")),
+                        duplicate_bg_dmd_image=bool(cached_b2s.get("duplicate_bg_dmd_image")),
+                        dmd_type=int(raw_dt) if isinstance(raw_dt, int) and not isinstance(raw_dt, bool) else None,
+                    )
+                    has_tail_ov = bool(cached_b2s.get("has_tail_ov"))
+                    raw_sz = cached_b2s.get("dmd_img_size")
+                    if isinstance(raw_sz, list) and len(raw_sz) == 2:
+                        b2s_dmd_img_size = (int(raw_sz[0]), int(raw_sz[1]))
+                    raw_rect = cached_b2s.get("b2s_dmd_rect")
+                    if isinstance(raw_rect, list) and len(raw_rect) == 4:
+                        b2s_dmd_rect = (int(raw_rect[0]), int(raw_rect[1]), int(raw_rect[2]), int(raw_rect[3]))
+            else:
+                if is_directb2s_file(b2s_cand):
+                    b2s_path = b2s_cand
+                elif b2s_size > 0:
+                    b2s_cache[b2s_cache_key] = {
+                        "size": b2s_size,
+                        "mtime_ns": b2s_mtime_ns,
+                        "is_directb2s": False,
+                    }
+                    cache_dirty = True
 
-        ini_path = _resolve_companion_file(table_dir, stem, ".ini")
+        ini_path = _resolve_companion_file(table_dir, stem, ".ini", dir_files=dir_files)
         ini_all: dict[str, dict[str, str]] = {}
-        if ini_path.is_file():
+        if ini_path.name.casefold() in dir_files:
             try:
                 ini_all = read_ini_values(ini_path)
             except OSError:
@@ -837,12 +1052,14 @@ def scan_109_tables(
                 and not ps_real.has_injected_bg
             )
         )
-        colorization_kind = detect_table_colorization(table_dir)
+        colorization_kind = (
+            detect_table_colorization(table_dir)
+            if ("serum" in dir_subdirs or "vni" in dir_subdirs)
+            else ""
+        )
         has_colorization = bool(colorization_kind)
         sv_has_nixie_prio = sv_ini.get("priority.nixie") == "40"
         b2s_overlay_state = "none"
-        b2s_dmd_img_size: tuple[int, int] | None = None
-        b2s_dmd_rect: tuple[int, int, int, int] | None = None
         b2s_has_3rd_dmd = False
         b2s_can_overlay = False
         is_b2s_self_contained = False
@@ -850,19 +1067,23 @@ def scan_109_tables(
         b2s_duplicate_bg_dmd = False
         b2s_has_backglass_scores = False
         b2s_has_dmd_scores = False
-        has_tail_ov = False
         sidecar_exists = False
         if b2s_path is not None:
-            b2s_insp = directb2s_inspect(b2s_path)
+            if not b2s_cached_hit:
+                b2s_insp = directb2s_inspect(b2s_path)
+                has_tail_ov = _directb2s_tail_has_overlay(b2s_path)
+            assert b2s_insp is not None
             b2s_duplicate_bg_dmd = b2s_insp.is_duplicate_bg_dmd
             b2s_has_backglass_scores = bool(
                 b2s_insp.has_backglass_only_scores
-                and not info.uses_flex_or_ultradmd
+                and not uses_flex_or_ultradmd
                 and not is_native_pupdmd
                 and not has_colorization
             )
-            has_tail_ov = _directb2s_tail_has_overlay(b2s_path)
-            sidecar_exists = _resolve_companion_file(table_dir, stem, B2S_OVERLAY_SIDECAR_SUFFIX).is_file()
+            sidecar_path = _resolve_companion_file(
+                table_dir, stem, B2S_OVERLAY_SIDECAR_SUFFIX, dir_files=dir_files
+            )
+            sidecar_exists = sidecar_path.name.casefold() in dir_files
             if not b2s_duplicate_bg_dmd:
                 has_dmd_img = bool(
                     b2s_insp.has_dmd_image
@@ -873,7 +1094,7 @@ def scan_109_tables(
                 b2s_has_dmd_scores = bool(b2s_insp.has_dmd_scores)
                 has_dmd_scores = bool(b2s_insp.has_dmd_scores or b2s_insp.has_sv_overlay)
                 b2s_has_3rd_dmd = bool(has_dmd_img)
-                if has_dmd_img:
+                if has_dmd_img and not b2s_cached_hit:
                     b2s_dmd_img_size = directb2s_dmd_image_size(b2s_path)
                 b2s_fullframe = is_fullframe_b2s_dmd_image(b2s_dmd_img_size)
                 b2s_can_overlay = bool(b2s_has_3rd_dmd and b2s_fullframe)
@@ -892,7 +1113,7 @@ def scan_109_tables(
                             f"Colorized ROM ({colorization_kind}) detected — switch ScoreView to Static PNG (.nix), "
                             "Animated Video (PuP-Pack), or Global Default to display the colorized DMD"
                         )
-                if has_tail_ov:
+                if has_tail_ov and not b2s_cached_hit:
                     b2s_dmd_rect = _read_b2s_dmd_rect(b2s_path)
                 b2s_scoreview_claimed = bool(
                     (not pup_claims_scoreview)
@@ -903,6 +1124,23 @@ def scan_109_tables(
                         or (has_dmd_img and sv_has_b2s_prio)
                     )
                 )
+            if not b2s_cached_hit and b2s_size > 0:
+                b2s_cache[b2s_cache_key] = {
+                    "size": b2s_size,
+                    "mtime_ns": b2s_mtime_ns,
+                    "is_directb2s": True,
+                    "has_dmd_image": bool(b2s_insp.has_dmd_image),
+                    "has_dmd_elements": bool(b2s_insp.has_dmd_elements),
+                    "has_dmd_scores": bool(b2s_insp.has_dmd_scores),
+                    "has_sv_overlay": bool(b2s_insp.has_sv_overlay),
+                    "has_bg_scores": bool(b2s_insp.has_bg_scores),
+                    "duplicate_bg_dmd_image": bool(b2s_insp.duplicate_bg_dmd_image),
+                    "dmd_type": b2s_insp.dmd_type,
+                    "has_tail_ov": bool(has_tail_ov),
+                    "dmd_img_size": list(b2s_dmd_img_size) if b2s_dmd_img_size is not None else None,
+                    "b2s_dmd_rect": list(b2s_dmd_rect) if b2s_dmd_rect is not None else None,
+                }
+                cache_dirty = True
 
         user_overrode_b2s = bool(
             b2s_has_3rd_dmd
@@ -912,16 +1150,10 @@ def scan_109_tables(
                 or (not has_tail_ov and (sv_has_nixie_prio or sv_disabled))
             )
         )
+        dmd_disabled_now = sv_disabled or b2s_has_backglass_scores
         has_dmd = bool(
-            has_colorization
-            and not sv_disabled
-            or table_has_dmd(
-                info,
-                combined_script,
-                rom=rom,
-                dmd_disabled=(sv_disabled or b2s_has_backglass_scores),
-                is_native_pupdmd=is_native_pupdmd,
-            )
+            (has_colorization and not sv_disabled)
+            or (not dmd_disabled_now and has_dmd_if_enabled)
         )
         ini_priorities: dict[str, dict[str, str]] = {}
         sv_prio_out = {
@@ -995,8 +1227,8 @@ def scan_109_tables(
 
         # Check for unconverted encrypted .pac colorizations inside 10.9 vni/
         pac_files: list[Path] = []
-        vni_root = table_dir / "vni"
-        if vni_root.is_dir():
+        vni_root = dir_subdirs.get("vni")
+        if vni_root is not None:
             try:
                 vni_dirs = [vni_root] + [p for p in vni_root.iterdir() if p.is_dir()]
                 for vd in vni_dirs:
@@ -1074,7 +1306,7 @@ def scan_109_tables(
                             f"Re-patch pupvideos/{pup_dir.name}/screens.pup, playlists.pup, and triggers.pup to move the FullDMD background onto Screen 1.",
                             f"Ensure [ScoreView] Priority.PUP = 40 in {stem}.ini.",
                         )
-                    elif has_nix and not nix_is_deliberate_pup_fallback and is_migrator_generated_nix(table_dir / f"{stem}.nix"):
+                    elif has_nix and not nix_is_deliberate_pup_fallback and is_migrator_generated_nix(nix_path):
                         _flag_fix(
                             "Stale migrator .nix alongside FullDMD PuP background",
                             f"Remove the obsolete migrator-generated {stem}.nix so PuP-Pack ScoreView owns the display cleanly.",
@@ -1138,7 +1370,7 @@ def scan_109_tables(
                         f"Inject {bg_media.name} into pupvideos/{pup_dir.name}/FullDMD_VPX109/ and patch screens.pup/playlists.pup/triggers.pup so Topper/popup clips play over a FullDMD background.",
                         f"Ensure [ScoreView] Priority.PUP = 40 in {stem}.ini.",
                     )
-                elif has_nix and not nix_is_deliberate_pup_fallback and is_migrator_generated_nix(table_dir / f"{stem}.nix"):
+                elif has_nix and not nix_is_deliberate_pup_fallback and is_migrator_generated_nix(nix_path):
                     _flag_fix(
                         "Stale migrator .nix alongside PuP-Pack ScoreView",
                         f"Remove the obsolete migrator-generated {stem}.nix superseded by pupvideos/{pup_dir.name}.",
@@ -1508,6 +1740,18 @@ def scan_109_tables(
             }
         tbl_obj.scoreview_preview = sv_prev
         results.append(tbl_obj)
+
+    if not only_set and not cancelled:
+        stale_vpx = [k for k in vpx_cache if k not in seen_vpx_keys]
+        for k in stale_vpx:
+            del vpx_cache[k]
+            cache_dirty = True
+        stale_b2s = [k for k in b2s_cache if k not in seen_b2s_keys]
+        for k in stale_b2s:
+            del b2s_cache[k]
+            cache_dirty = True
+    if cache_dirty:
+        _save_scan_meta_cache(dest_tables, scan_cache)
 
     return results
 

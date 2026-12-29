@@ -806,6 +806,16 @@ def run_ui_self_test() -> int:
             inst_stop = post_json("/api/install/session/stop", {})
             assert inst_stop["active"] is False, inst_stop
 
+            # Rescan Manage 10.9 and confirm TableInfo is lazy-loaded on-demand via vps-suggest
+            mb_scan = post_json(
+                "/api/manage109/scan",
+                {"dest_tables": str(dest_dir), "popper_db": str(popper_db), "popper_media": str(pop_media)},
+            )
+            mb_rows = [r for r in mb_scan.get("tables", []) if r.get("folder_name") == "Monster Bash (Williams 1998)"]
+            assert len(mb_rows) == 1 and mb_rows[0].get("vpx_info") == {}, mb_rows
+            mb_sugg = post_json("/api/manage109/vps-suggest", {"stem": "Monster Bash (Williams 1998)"})
+            assert mb_sugg.get("vpx_info", {}).get("TableName") == "Monster Bash", mb_sugg
+
             # Two-Way Media Sync endpoints (Popper GameName is 'AFM' in fixture DB)
             (pop_media / "BackGlass").mkdir(parents=True, exist_ok=True)
             (pop_media / "BackGlass" / "AFM.mp4").write_bytes(b"bg-mp4-ui")

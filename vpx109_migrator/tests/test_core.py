@@ -4374,7 +4374,60 @@ def run_self_test() -> int:
         assert mm_st.stem == "Medieval Madness VPW v1.0.1", mm_st
         assert mm_st.has_info is True and mm_st.has_nix is True, mm_st
         assert mm_st.b2s_path == mm_dir / f"{mm_folder_name}.directb2s", mm_st.b2s_path
-        assert mm_st.vpx_info == ti_parsed, mm_st.vpx_info
+        # TableInfo/* is deferred from bulk scan (lazy-loaded on-demand in VPS Match modal)
+        assert mm_st.vpx_info == {}, mm_st.vpx_info
+
+        # 21b-2. Persistent scan metadata cache hit & invalidation
+        from .. import manage109 as _m109_mod
+        cache_file = _m109_mod.default_scan_cache_path(v13_dest)
+        assert cache_file.is_file(), f"expected scan cache at {cache_file}"
+        _orig_extract = _m109_mod.extract_script
+        _orig_b2s_insp = _m109_mod.directb2s_inspect
+        _call_counts = {"vpx": 0, "b2s": 0}
+
+        def _counting_extract(*a, **kw):
+            _call_counts["vpx"] += 1
+            return _orig_extract(*a, **kw)
+
+        def _counting_b2s_insp(*a, **kw):
+            _call_counts["b2s"] += 1
+            return _orig_b2s_insp(*a, **kw)
+
+        _m109_mod.extract_script = _counting_extract
+        _m109_mod.directb2s_inspect = _counting_b2s_insp
+        try:
+            # Second scan on unchanged files must hit cache (0 VPX / 0 B2S re-parses)
+            mm_cached = scan_109_tables(v13_dest, v13_ctx, only=[mm_folder_name])
+            assert len(mm_cached) == 1 and mm_cached[0].rom == mm_st.rom == "mm_109c", mm_cached
+            assert _call_counts == {"vpx": 0, "b2s": 0}, f"expected cache hit, got {_call_counts}"
+
+            # Updating .directb2s size invalidates ONLY the B2S cache entry
+            b2s_mm = mm_dir / f"{mm_folder_name}.directb2s"
+            b2s_mm.write_text(
+                '<DirectB2SData Version="1.3"><DMDType Value="3" /><DMDImage Value="AAAA" /></DirectB2SData>',
+                encoding="utf-8",
+            )
+            mm_re_b2s = scan_109_tables(v13_dest, v13_ctx, only=[mm_folder_name])
+            assert len(mm_re_b2s) == 1 and mm_re_b2s[0].b2s_has_3rd_dmd is True, mm_re_b2s[0]
+            assert _call_counts == {"vpx": 0, "b2s": 1}, f"expected B2S-only reparse, got {_call_counts}"
+
+            # Adding a local scripts/*.vbs invalidates ONLY the VPX cache entry
+            (mm_dir / "scripts").mkdir(exist_ok=True)
+            (mm_dir / "scripts" / "helper.vbs").write_text("' helper include\n", encoding="utf-8")
+            mm_re_vpx = scan_109_tables(v13_dest, v13_ctx, only=[mm_folder_name])
+            assert len(mm_re_vpx) == 1 and mm_re_vpx[0].rom == "mm_109c", mm_re_vpx[0]
+            assert _call_counts == {"vpx": 1, "b2s": 1}, f"expected VPX-only reparse, got {_call_counts}"
+        finally:
+            _m109_mod.extract_script = _orig_extract
+            _m109_mod.directb2s_inspect = _orig_b2s_insp
+            # Restore original B2S & clean up scripts/ for downstream tests
+            (mm_dir / f"{mm_folder_name}.directb2s").write_text(
+                '<DirectB2SData Version="1.3"><DMDType Value="0" /></DirectB2SData>',
+                encoding="utf-8",
+            )
+            (mm_dir / "scripts" / "helper.vbs").unlink(missing_ok=True)
+            if (mm_dir / "scripts").is_dir():
+                (mm_dir / "scripts").rmdir()
 
         # 21c. VPS-DB & Dual-Level Update Tracking (vps.py + manage_109_save_vps_link_action)
         vps_games = [
