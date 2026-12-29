@@ -1764,6 +1764,7 @@ class MigratorAppState:
             "extractor": {"kind": ext_kind, "path": ext_path},
             "downloads_dir": str(dl_dir),
             "central_rom_dir": str(rom_dir) if rom_dir is not None else "",
+            "has_popper_db": bool(popper_db is not None and popper_db.is_file()),
             "popper_playlists": core.list_popper_playlists(popper_db),
             "scan_stats": dict(scan_stats) if scan_stats is not None else None,
         }

@@ -1116,11 +1116,21 @@ def evaluate_table_vps_status(
 
         live_ver = _str(matched_raw.get("version"))
         live_updated = _int_or_none(matched_raw.get("updatedAt"))
-        if clean_inst_ver and live_ver:
-            if _normalize_version(live_ver) != _normalize_version(clean_inst_ver):
-                matched_update_available = True
-        if inst_updated is not None and live_updated is not None and live_updated > inst_updated:
+        same_version = bool(
+            clean_inst_ver
+            and live_ver
+            and _normalize_version(live_ver) == _normalize_version(clean_inst_ver)
+        )
+        if clean_inst_ver and live_ver and not same_version:
             matched_update_available = True
+        elif inst_updated is not None and live_updated is not None and live_updated > inst_updated:
+            # When version strings already match, ignore sub-day differences caused by YYYY-MM-DD
+            # manual dates truncating the timestamp to 00:00:00 UTC on the same calendar day.
+            if same_version and live_updated >= 86_400_000 and inst_updated >= 86_400_000:
+                if (live_updated // 86_400_000) > (inst_updated // 86_400_000):
+                    matched_update_available = True
+            else:
+                matched_update_available = True
 
         if matched_update_available:
             matched_update = _summarize_release_item(matched_raw)

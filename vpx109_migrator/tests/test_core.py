@@ -4540,6 +4540,42 @@ def run_self_test() -> int:
             installed_version="1.0",
             installed_updated_at=1000,
         )
+        # Same-day UTC midnight truncation must NOT trigger Update Available when version matches
+        real_day_cat = VpsCatalog(
+            [
+                {
+                    "id": "daytest",
+                    "name": "Day Test",
+                    "tableFiles": [
+                        {
+                            "id": "tf_day",
+                            "authors": ["VPW"],
+                            "version": "2.0",
+                            "updatedAt": 1750012345000,  # 2025-06-15T18:32:25Z
+                            "tableFormat": "VPX",
+                        }
+                    ],
+                }
+            ]
+        )
+        st_old_ver = evaluate_table_vps_status(
+            real_day_cat,
+            vps_id="daytest",
+            vps_file_id="tf_day",
+            installed_version="1.5",
+            installed_updated_at=1749945600000,  # 2025-06-15T00:00:00Z
+            manual_version=True,
+        )
+        assert st_old_ver["matched_update_available"] is True, st_old_ver
+        st_back_cur = evaluate_table_vps_status(
+            real_day_cat,
+            vps_id="daytest",
+            vps_file_id="tf_day",
+            installed_version="2.0",
+            installed_updated_at=1749945600000,  # same UTC day midnight
+            manual_version=True,
+        )
+        assert st_back_cur["matched_update_available"] is False and st_back_cur["status"] == "up-to-date", st_back_cur
         assert st_alt_newer["matched_update_available"] is False, st_alt_newer
         assert st_alt_newer["alt_newer_available"] is True, st_alt_newer
         assert st_alt_newer["status"] == "alt-newer", st_alt_newer

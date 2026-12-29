@@ -3129,12 +3129,26 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
     });
     panel.querySelector('#insp-btn-vps-ver-save')?.addEventListener('click', async () => {
       const vs2 = tbl.vps_status || {};
+      const mf2 = vs2.matched_file || vs2.matched_update || null;
       const newVer = (panel.querySelector('#insp-vps-ver-input')?.value || '').trim();
+      const origDateStr = formatEpochDate(vs2.installed_updated_at);
       const newDateStr = (panel.querySelector('#insp-vps-date-input')?.value || '').trim();
-      const newDateMs = newDateStr ? parseDateToEpochMs(newDateStr) : null;
+      let newDateMs = newDateStr ? parseDateToEpochMs(newDateStr) : null;
       if (newDateStr && newDateMs === null) {
         showBanner('Enter Installed Date as YYYY-MM-DD (or leave blank).', 'err');
         return;
+      }
+      const dateUnchanged = newDateStr === origDateStr;
+      if (dateUnchanged && vs2.installed_updated_at != null) {
+        newDateMs = vs2.installed_updated_at;
+      }
+      const matchesLiveVer = Boolean(
+        mf2 && newVer && mf2.version && normVerJS(newVer) === normVerJS(mf2.version)
+      );
+      let isManual = true;
+      if (matchesLiveVer && (dateUnchanged || !newDateStr)) {
+        newDateMs = mf2.updated_at != null ? mf2.updated_at : newDateMs;
+        isManual = false;
       }
       const saveBtn = panel.querySelector('#insp-btn-vps-ver-save');
       if (saveBtn) saveBtn.disabled = true;
@@ -3147,7 +3161,7 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
             vps_file_id: vs2.vps_file_id || '',
             version: newVer,
             updated_at: newDateMs,
-            manual_version: true,
+            manual_version: isManual,
             update_popper: false,
           }),
         });
@@ -4990,6 +5004,26 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
     return /^[0-9]/.test(s) ? `v${s}` : s;
   }
 
+  function normVerJS(v) {
+    return String(v || '').trim().replace(/^[vV]+/, '').trim().toLowerCase();
+  }
+
+  function isPopperConfigured() {
+    if (m109LastData && typeof m109LastData.has_popper_db === 'boolean') {
+      if (m109LastData.has_popper_db) return true;
+    }
+    const pState = (appState && appState.paths) || {};
+    const dbVal = (
+      (document.getElementById('m109-popper_db') || {}).value ||
+      (document.getElementById('inst-popper_db') || {}).value ||
+      (document.getElementById('path-source_popper_db') || {}).value ||
+      pState.popper_db ||
+      pState.source_popper_db ||
+      ''
+    ).trim();
+    return Boolean(dbVal);
+  }
+
   function vpsGameUrl(vpsId) {
     const id = String(vpsId || '').trim();
     return id ? `https://virtualpinballspreadsheet.github.io/?game=${encodeURIComponent(id)}` : '';
@@ -5309,8 +5343,23 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
     const popChk = document.getElementById('vps-match-popper-chk');
     if (manualChk) manualChk.checked = Boolean(vs.manual_version);
     if (verInp) verInp.value = vs.installed_version || '';
-    if (dateInp) dateInp.value = formatEpochDate(vs.installed_updated_at);
-    if (popChk) popChk.checked = Boolean(tbl.in_popper_109);
+    const origDateFormatted = formatEpochDate(vs.installed_updated_at);
+    if (dateInp) dateInp.value = origDateFormatted;
+    vpsMatchCtx.origDateStr = origDateFormatted;
+    vpsMatchCtx.origUpdatedAt = vs.installed_updated_at != null ? vs.installed_updated_at : null;
+    if (popChk) {
+      const hasPop = isPopperConfigured();
+      popChk.disabled = !hasPop;
+      popChk.checked = hasPop;
+      const lbl = popChk.closest('label');
+      if (lbl) {
+        lbl.style.opacity = hasPop ? '' : '0.52';
+        lbl.style.cursor = hasPop ? '' : 'not-allowed';
+        lbl.title = hasPop
+          ? 'Also update WEBGameID / GAMEVER in PUPDatabase.db'
+          : 'Configure PUPDatabase.db in Defaults & Paths to enable PinUP Popper updates';
+      }
+    }
     syncVpsMatchManualInputs();
 
     const qSeed = (tbl.info_meta && tbl.info_meta.Title) || (tbl.vpx_info && tbl.vpx_info.TableName) || tbl.stem.replace(/\s*\([^)]*\)\s*$/, '');
@@ -5411,19 +5460,43 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
     const btn = document.getElementById('btn-vps-match-save');
     btn.disabled = true;
     try {
-      const manual = Boolean(document.getElementById('vps-match-manual-chk')?.checked);
+      const manualRaw = Boolean(document.getElementById('vps-match-manual-chk')?.checked);
       const ver = (document.getElementById('vps-match-ver')?.value || '').trim();
-      const dateMs = parseDateToEpochMs(document.getElementById('vps-match-date')?.value || '');
-      const updatePopper = Boolean(document.getElementById('vps-match-popper-chk')?.checked);
+      const dateStr = (document.getElementById('vps-match-date')?.value || '').trim();
+      let dateMs = dateStr ? parseDateToEpochMs(dateStr) : null;
+      if (dateStr && dateMs === null) {
+        showBanner('Enter Installed Date as YYYY-MM-DD (or leave blank).', 'err');
+        btn.disabled = false;
+        return;
+      }
+      const popChkEl = document.getElementById('vps-match-popper-chk');
+      const updatePopper = Boolean(popChkEl && !popChkEl.disabled && popChkEl.checked);
       const fid = vpsMatchCtx.selectedFileId || '';
       const files = (vpsMatchCtx.selectedGame && vpsMatchCtx.selectedGame.table_files) || [];
       const chosen = files.find((f) => (f.file_id || f.id) === fid);
+      const dateUnchanged = dateStr === (vpsMatchCtx.origDateStr || '');
+      if (dateUnchanged && vpsMatchCtx.origUpdatedAt != null) {
+        dateMs = vpsMatchCtx.origUpdatedAt;
+      }
+      let manual = manualRaw;
+      let effUpdatedAt = manual ? dateMs : (chosen ? (chosen.updated_at ?? null) : dateMs);
+      if (
+        manual &&
+        chosen &&
+        ver &&
+        chosen.version &&
+        normVerJS(ver) === normVerJS(chosen.version) &&
+        (dateUnchanged || !dateStr || dateStr === formatEpochDate(chosen.updated_at))
+      ) {
+        effUpdatedAt = chosen.updated_at != null ? chosen.updated_at : dateMs;
+        manual = false;
+      }
       const payload = {
         stem: vpsMatchCtx.stem,
         vps_id: vpsMatchCtx.selectedGameId,
         vps_file_id: fid,
         version: manual ? ver : (chosen ? (chosen.version || '') : ver),
-        updated_at: manual ? dateMs : (chosen ? (chosen.updated_at ?? null) : dateMs),
+        updated_at: effUpdatedAt,
         manual_version: manual,
         update_popper: updatePopper,
       };
@@ -5516,7 +5589,31 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
     setIfEmpty('inst-popper_db', dbVal);
     setIfEmpty('inst-popper_media', mediaVal);
     setIfEmpty('inst-central_rom_dir', romVal);
+    syncInstallPopperToggle();
   }
+
+  function syncInstallPopperToggle() {
+    const popChk = document.getElementById('inst-update-popper');
+    if (!popChk) return;
+    const hasPop = Boolean((document.getElementById('inst-popper_db')?.value || '').trim()) || isPopperConfigured();
+    const wasDisabled = popChk.disabled;
+    popChk.disabled = !hasPop;
+    if (!hasPop) {
+      popChk.checked = false;
+    } else if (wasDisabled) {
+      popChk.checked = true;
+    }
+    const lbl = popChk.closest('label');
+    if (lbl) {
+      lbl.style.opacity = hasPop ? '' : '0.52';
+      lbl.style.cursor = hasPop ? '' : 'not-allowed';
+      lbl.title = hasPop
+        ? 'Update PUPDatabase.db (PinUP Popper 10.9)'
+        : 'Set PUPDatabase.db above to enable PinUP Popper updates';
+    }
+  }
+  document.getElementById('inst-popper_db')?.addEventListener('input', syncInstallPopperToggle);
+  document.getElementById('inst-popper_db')?.addEventListener('change', syncInstallPopperToggle);
 
   function renderInstall7ZipBadge(szInfo) {
     const b = document.getElementById('inst-7zip-badge');
