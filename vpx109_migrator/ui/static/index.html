@@ -756,6 +756,17 @@
       </div>
     </div>
 
+    <div class="sv-subbox" id="settings-hardlink-media-box" style="margin-top:12px;">
+      <label class="toggle" style="font-size:13px; font-weight:600;">
+        <input id="opt-hardlink_media" type="checkbox">
+        <span>Hardlink media between PinUP Popper and VPX 10.9 (<code>POPMedia</code> &harr; <code>medias/</code>)</span>
+      </label>
+      <div class="muted" id="settings-hardlink-media-hint" style="font-size:11.5px; margin-top:6px;">
+        Saves disk space on same-drive Windows NTFS while keeping <code>.vpx</code> tables, <code>.directb2s</code>, and ROMs as independent copies (falls back to Copy if cross-drive or non-Windows).
+      </div>
+      <div class="muted" id="settings-hardlink-media-issue" style="font-size:11.5px; margin-top:4px; display:none;"></div>
+    </div>
+
     <details id="settings-vps-meta-details" class="sv-subbox" style="margin-top:12px;">
       <summary class="vps-meta-summary">
         <span><strong style="font-size:13px;">Default Metadata Imported from VPS</strong> <span class="muted" style="font-weight:400; font-size:12px;">(used when linking or matching a VPS entry)</span></span>
@@ -1215,6 +1226,16 @@
       </div>
       <div style="display:flex; align-items:flex-end;">
         <button id="btn-msync-refresh" type="button" class="btn-primary btn-sm">Refresh Preview</button>
+      </div>
+      <div class="msync-hardlink-row">
+        <label class="toggle" style="font-size:12px;">
+          <input id="msync-hardlink-media" type="checkbox">
+          <span>Use hardlinks (NTFS same drive)</span>
+        </label>
+        <label id="msync-dedup-hardlinks-wrap" class="toggle" style="font-size:12px; display:none;">
+          <input id="msync-dedup-hardlinks" type="checkbox" disabled>
+          <span>Convert existing identical copies to hardlinks</span>
+        </label>
       </div>
     </div>
 

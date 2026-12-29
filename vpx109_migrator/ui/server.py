@@ -651,6 +651,11 @@ def make_handler(state: MigratorAppState, shutdown_fn: Any) -> type[BaseHTTPRequ
                         skip_menu_media=bool(body.get("skip_menu_media", False)),
                         dry_run=bool(body.get("dry_run", True)),
                         title_sort_style=(str(body.get("title_sort_style") or "").strip() or None),
+                        hardlink_media=(
+                            bool(body["hardlink_media"])
+                            if ("hardlink_media" in body and body["hardlink_media"] is not None)
+                            else None
+                        ),
                     )
                     self._send_json(res)
                     return
@@ -898,6 +903,11 @@ def make_handler(state: MigratorAppState, shutdown_fn: Any) -> type[BaseHTTPRequ
                             if ("fill_blank_only" in body and body["fill_blank_only"] is not None)
                             else None
                         ),
+                        hardlink_media=(
+                            bool(body["hardlink_media"])
+                            if ("hardlink_media" in body and body["hardlink_media"] is not None)
+                            else None
+                        ),
                     )
                     self._send_json(res)
                     return
@@ -935,6 +945,11 @@ def make_handler(state: MigratorAppState, shutdown_fn: Any) -> type[BaseHTTPRequ
                             if ("fill_blank_only" in body and body["fill_blank_only"] is not None)
                             else None
                         ),
+                        hardlink_media=(
+                            bool(body["hardlink_media"])
+                            if ("hardlink_media" in body and body["hardlink_media"] is not None)
+                            else None
+                        ),
                     )
                     self._send_json(res)
                     return
@@ -955,6 +970,12 @@ def make_handler(state: MigratorAppState, shutdown_fn: Any) -> type[BaseHTTPRequ
                         popper_db=body.get("popper_db"),
                         dest_tables=body.get("dest_tables"),
                         title_sort_style=(str(body.get("title_sort_style") or "").strip() or None),
+                        hardlink_media=(
+                            bool(body["hardlink_media"])
+                            if ("hardlink_media" in body and body["hardlink_media"] is not None)
+                            else None
+                        ),
+                        dedup_identical_hardlinks=bool(body.get("dedup_identical_hardlinks", False)),
                     )
                     self._send_json(res)
                     return
@@ -992,6 +1013,19 @@ def make_handler(state: MigratorAppState, shutdown_fn: Any) -> type[BaseHTTPRequ
                         popper_db=body.get("popper_db") if "popper_db" in body else None,
                         dest_tables=body.get("dest_tables") if "dest_tables" in body else None,
                         title_sort_style=(str(body.get("title_sort_style") or "").strip() or None),
+                        hardlink_media=(
+                            bool(body["hardlink_media"])
+                            if ("hardlink_media" in body and body["hardlink_media"] is not None)
+                            else None
+                        ),
+                        dedup_identical_hardlinks=(
+                            bool(body["dedup_identical_hardlinks"])
+                            if (
+                                "dedup_identical_hardlinks" in body
+                                and body["dedup_identical_hardlinks"] is not None
+                            )
+                            else None
+                        ),
                     )
                     self._send_json(res)
                     return

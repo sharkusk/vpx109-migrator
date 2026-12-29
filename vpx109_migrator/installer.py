@@ -19,6 +19,7 @@ from typing import Any, Callable, Sequence
 from .cfb import read_vpx_table_info
 from .diagnostics import load_vpinmame_rom_registry
 from .discovery import BUILTIN_VPM_ALIASES, load_aliases, select_prefix_rom_zip
+from .executor import hardlink_execution_issue
 from .manage109 import build_manage109_context, execute_109_plans, plan_109_display_actions, scan_109_tables
 from .media_sync import SYNC_SLOTS
 from .models import (
@@ -1642,6 +1643,8 @@ def plan_table_install(
     title_sort_style: str = "preserve",
     sync_fields: Sequence[str] | None = None,
     fill_blank_only: bool = False,
+    hardlink_media: bool = False,
+    _allow_posix_hardlink: bool = False,
 ) -> dict[str, Any]:
     """Build a dry-run install/upgrade/VPU-patch plan for a VPX 10.9 table folder."""
 
@@ -2113,15 +2116,30 @@ def plan_table_install(
                         / sync_slot.popper_folder
                         / f"{resolved_folder}{src.suffix.lower()}"
                     )
-                    actions.append(
-                        {
-                            "action": "COPY",
-                            "kind": "popper_media",
-                            "source": str(src),
-                            "dest": str(popper_media_path),
-                            "note": f"Popper {sync_slot.popper_folder} media",
-                        }
+                    can_hardlink_media = bool(hardlink_media) and (
+                        bool(_allow_posix_hardlink)
+                        or hardlink_execution_issue(dest_dir, Path(popper_media)) is None
                     )
+                    if can_hardlink_media:
+                        actions.append(
+                            {
+                                "action": "LINK_MEDIA",
+                                "kind": "popper_media",
+                                "source": str(dest_dir / "medias" / vpx_media_name),
+                                "dest": str(popper_media_path),
+                                "note": f"Popper {sync_slot.popper_folder} media (hardlink)",
+                            }
+                        )
+                    else:
+                        actions.append(
+                            {
+                                "action": "COPY",
+                                "kind": "popper_media",
+                                "source": str(src),
+                                "dest": str(popper_media_path),
+                                "note": f"Popper {sync_slot.popper_folder} media",
+                            }
+                        )
             else:
                 actions.append(
                     {
@@ -2330,6 +2348,8 @@ def plan_table_install(
         "popper_playlists": [int(p) for p in popper_playlists],
         "sync_fields": norm_sync_fields,
         "fill_blank_only": bool(fill_blank_only),
+        "hardlink_media": bool(hardlink_media),
+        **({"_allow_posix_hardlink": True} if _allow_posix_hardlink else {}),
         "vps_meta": planned_vps_meta,
         "warnings": warnings,
     }
@@ -2368,6 +2388,8 @@ def execute_table_install(
     ctx: Any = None,
     pac_key: str = "",
     run_scoreview_setup: bool = True,
+    hardlink_media: bool = False,
+    _allow_posix_hardlink: bool = False,
 ) -> dict[str, Any]:
     """Execute a table install/upgrade/VPU-patch plan created by ``plan_table_install``."""
 
@@ -2438,6 +2460,27 @@ def execute_table_install(
         elif op == "COPY":
             assert src is not None
             _atomic_copy_file(src, dst)
+            copied_files.append(str(dst))
+        elif op == "LINK_MEDIA":
+            assert src is not None
+            allow_posix = bool(
+                _allow_posix_hardlink or plan.get("_allow_posix_hardlink", False)
+            )
+            linked = False
+            if sys.platform == "win32" or allow_posix:
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                tmp = _temp_sibling_path(dst)
+                try:
+                    os.link(src, tmp)
+                    os.replace(tmp, dst)
+                    linked = True
+                except OSError:
+                    tmp.unlink(missing_ok=True)
+                except BaseException:
+                    tmp.unlink(missing_ok=True)
+                    raise
+            if not linked:
+                _atomic_copy_file(src, dst)
             copied_files.append(str(dst))
         elif op == "COPY_DIR":
             assert src is not None

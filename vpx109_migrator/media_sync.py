@@ -8,10 +8,13 @@ import os
 import re
 import shutil
 import sqlite3
+import sys
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Sequence
+
+from .executor import hardlink_execution_issue
 
 from .models import (
     AUDIO_EXT,
@@ -124,7 +127,12 @@ class MediaSyncItem:
     archive_dir: Path | None = None
     size_bytes: int = 0
     is_conflict: bool = False
+    direction: str = ""
     metadata_payload: dict[str, Any] = field(default_factory=dict)
+
+    @property
+    def size(self) -> int:
+        return self.size_bytes
 
     def to_dict(self) -> dict[str, Any]:
         """Serialize this sync item to a JSON-friendly dictionary."""
@@ -140,6 +148,7 @@ class MediaSyncItem:
             "popper_folder": self.popper_folder,
             "popper_source_folder": self.popper_source_folder,
             "action": self.action,
+            "direction": self.direction,
             "reason": self.reason,
             "source_path": str(self.source_path) if self.source_path is not None else "",
             "dest_path": str(self.dest_path) if self.dest_path is not None else "",
@@ -152,6 +161,7 @@ class MediaSyncItem:
             "superseded_paths": [str(p) for p in self.superseded_paths],
             "archive_dir": str(self.archive_dir) if self.archive_dir is not None else "",
             "size_bytes": self.size_bytes,
+            "size": self.size_bytes,
             "is_conflict": self.is_conflict,
         }
 
@@ -167,6 +177,11 @@ class MediaSyncPlan:
     conflict_policy: str = "newest"
     archive_superseded: bool = True
     title_sort_style: str = "preserve"
+    hardlink_media: bool = False
+    dedup_identical_hardlinks: bool = False
+    hardlink_active: bool = False
+    hardlink_fallback_reason: str = ""
+    _allow_posix_hardlink: bool = False
     items: list[MediaSyncItem] = field(default_factory=list)
     tables_scanned: int = 0
     warnings: list[str] = field(default_factory=list)
@@ -199,6 +214,14 @@ class MediaSyncPlan:
     def upgrade_count(self) -> int:
         return sum(1 for it in self.items if it.superseded_paths)
 
+    @property
+    def hardlink_dedup_count(self) -> int:
+        return sum(1 for it in self.items if it.action == "hardlink_dedup")
+
+    @property
+    def reclaimable_bytes(self) -> int:
+        return sum(it.size_bytes for it in self.items if it.action == "hardlink_dedup")
+
     def to_dict(self) -> dict[str, Any]:
         """Serialize the sync plan and summary counters for JSON API output."""
 
@@ -209,6 +232,10 @@ class MediaSyncPlan:
             "direction": self.direction,
             "conflict_policy": self.conflict_policy,
             "archive_superseded": self.archive_superseded,
+            "hardlink_media": self.hardlink_media,
+            "dedup_identical_hardlinks": self.dedup_identical_hardlinks,
+            "hardlink_active": self.hardlink_active,
+            "hardlink_fallback_reason": self.hardlink_fallback_reason,
             "tables_scanned": self.tables_scanned,
             "summary": {
                 "total_items": len(self.items),
@@ -218,6 +245,8 @@ class MediaSyncPlan:
                 "conflicts": self.conflict_count,
                 "skipped": self.skipped_count,
                 "upgrades": self.upgrade_count,
+                "hardlink_dedup": self.hardlink_dedup_count,
+                "reclaimable_bytes": self.reclaimable_bytes,
             },
             "warnings": list(self.warnings),
             "items": [it.to_dict() for it in self.items],
@@ -231,6 +260,9 @@ class MediaSyncResult:
     dry_run: bool = False
     copied_to_109: int = 0
     copied_to_popper: int = 0
+    hardlinked: int = 0
+    dedup_hardlinked: int = 0
+    bytes_reclaimed: int = 0
     archived_count: int = 0
     skipped_count: int = 0
     failed_count: int = 0
@@ -247,6 +279,9 @@ class MediaSyncResult:
             "dry_run": self.dry_run,
             "copied_to_109": self.copied_to_109,
             "copied_to_popper": self.copied_to_popper,
+            "hardlinked": self.hardlinked,
+            "dedup_hardlinked": self.dedup_hardlinked,
+            "bytes_reclaimed": self.bytes_reclaimed,
             "archived_count": self.archived_count,
             "skipped_count": self.skipped_count,
             "failed_count": self.failed_count,
@@ -849,6 +884,9 @@ def plan_two_way_media_sync(
     only_stems: Sequence[str] = (),
     include_metadata: bool = False,
     title_sort_style: str = "preserve",
+    hardlink_media: bool = False,
+    dedup_identical_hardlinks: bool = False,
+    _allow_posix_hardlink: bool = False,
 ) -> MediaSyncPlan:
     """Plan bidirectional media (and optional ``.info`` metadata) sync between Popper and VPX 10.9.
 
@@ -884,6 +922,14 @@ def plan_two_way_media_sync(
     if norm_title_style not in {"preserve", "library", "strict"}:
         norm_title_style = "preserve"
 
+    hardlink_issue = (
+        None
+        if (not hardlink_media or _allow_posix_hardlink)
+        else hardlink_execution_issue(popper_media, dest_tables)
+    )
+    hardlink_active = bool(hardlink_media and hardlink_issue is None)
+    hardlink_fallback_reason = hardlink_issue or ""
+
     plan = MediaSyncPlan(
         dest_tables=dest_tables,
         popper_media=popper_media,
@@ -892,6 +938,11 @@ def plan_two_way_media_sync(
         conflict_policy=norm_policy,
         archive_superseded=bool(archive_superseded),
         title_sort_style=norm_title_style,
+        hardlink_media=bool(hardlink_media),
+        dedup_identical_hardlinks=bool(dedup_identical_hardlinks),
+        hardlink_active=hardlink_active,
+        hardlink_fallback_reason=hardlink_fallback_reason,
+        _allow_posix_hardlink=bool(_allow_posix_hardlink),
     )
 
     used_ids: set[str] = set()
@@ -1086,7 +1137,63 @@ def plan_two_way_media_sync(
             assert popper_file is not None and popper_stat is not None
             assert vpx_file is not None and vpx_stat is not None
 
+            try:
+                already_hardlinked = os.path.samefile(vpx_file, popper_file)
+            except OSError:
+                already_hardlinked = False
+
+            if already_hardlinked:
+                plan.items.append(
+                    MediaSyncItem(
+                        id=item_id,
+                        table_folder=folder_name,
+                        table_stem=vpx_stem,
+                        table_dir=table_dir,
+                        popper_game_name=popper_game_name,
+                        slot=slot_key,
+                        vpx_prefix=slot.vpx_prefix,
+                        popper_folder=slot.popper_folder,
+                        popper_source_folder=popper_source_folder,
+                        action="in_sync",
+                        reason="already hardlinked",
+                        popper_path=popper_file,
+                        vpx_path=vpx_file,
+                        popper_size=popper_stat.st_size,
+                        vpx_size=vpx_stat.st_size,
+                        popper_mtime=popper_stat.st_mtime,
+                        vpx_mtime=vpx_stat.st_mtime,
+                    )
+                )
+                continue
+
             if _files_have_identical_content(popper_file, popper_stat, vpx_file, vpx_stat):
+                if hardlink_active and dedup_identical_hardlinks:
+                    plan.items.append(
+                        MediaSyncItem(
+                            id=item_id,
+                            table_folder=folder_name,
+                            table_stem=vpx_stem,
+                            table_dir=table_dir,
+                            popper_game_name=popper_game_name,
+                            slot=slot_key,
+                            vpx_prefix=slot.vpx_prefix,
+                            popper_folder=slot.popper_folder,
+                            popper_source_folder=popper_source_folder,
+                            action="hardlink_dedup",
+                            direction="dedup",
+                            reason="identical copies - convert 10.9 copy to hardlink to reclaim disk space",
+                            source_path=popper_file,
+                            dest_path=vpx_file,
+                            popper_path=popper_file,
+                            vpx_path=vpx_file,
+                            popper_size=popper_stat.st_size,
+                            vpx_size=vpx_stat.st_size,
+                            popper_mtime=popper_stat.st_mtime,
+                            vpx_mtime=vpx_stat.st_mtime,
+                            size_bytes=vpx_stat.st_size,
+                        )
+                    )
+                    continue
                 plan.items.append(
                     MediaSyncItem(
                         id=item_id,
@@ -1268,6 +1375,31 @@ def _atomic_copy_preserving_stat(source: Path, dest: Path) -> None:
         raise
 
 
+def _atomic_link_or_copy(
+    source: Path,
+    dest: Path,
+    *,
+    use_hardlink: bool,
+    allow_posix_link: bool = False,
+) -> str:
+    """Atomically hardlink ``source`` to ``dest`` when supported, else copy preserving stat."""
+
+    if use_hardlink and (sys.platform == "win32" or allow_posix_link):
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        tmp = _temp_sibling_path(dest)
+        try:
+            os.link(source, tmp)
+            os.replace(tmp, dest)
+            return "hardlinked"
+        except OSError:
+            tmp.unlink(missing_ok=True)
+        except BaseException:
+            tmp.unlink(missing_ok=True)
+            raise
+    _atomic_copy_preserving_stat(source, dest)
+    return "copied"
+
+
 def _apply_popper_db_metadata_updates(
     popper_db: Path,
     items: Sequence[MediaSyncItem],
@@ -1368,12 +1500,18 @@ def execute_two_way_media_sync(
     selected_ids: Sequence[str] | None = None,
     dry_run: bool = False,
     title_sort_style: str = "preserve",
+    _allow_posix_hardlink: bool = False,
 ) -> MediaSyncResult:
-    """Execute all (or selected) planned media copies, archives, and metadata updates."""
+    """Execute all (or selected) planned media copies, hardlinks, archives, and metadata updates."""
 
     result = MediaSyncResult(dry_run=dry_run)
     selected_set = set(selected_ids) if selected_ids is not None else None
     popper_db_items: list[MediaSyncItem] = []
+    allow_posix = bool(_allow_posix_hardlink or getattr(plan, "_allow_posix_hardlink", False))
+    use_hardlink = bool(
+        getattr(plan, "hardlink_active", False)
+        or (_allow_posix_hardlink and getattr(plan, "hardlink_media", False))
+    )
     req_style = (title_sort_style or "preserve").strip().casefold()
     eff_title_style = (
         req_style
@@ -1431,12 +1569,19 @@ def execute_two_way_media_sync(
             try:
                 if not item.source_path.is_file():
                     raise FileNotFoundError(f"Source media not found: {item.source_path}")
-                _atomic_copy_preserving_stat(item.source_path, item.dest_path)
+                transfer_status = _atomic_link_or_copy(
+                    item.source_path,
+                    item.dest_path,
+                    use_hardlink=use_hardlink,
+                    allow_posix_link=allow_posix,
+                )
             except BaseException as exc:
                 result.failed_count += 1
                 result.errors.append({"id": item.id, "error": str(exc)})
                 continue
 
+            if transfer_status == "hardlinked":
+                result.hardlinked += 1
             if item.action == "copy_to_109":
                 result.copied_to_109 += 1
             else:
@@ -1446,6 +1591,7 @@ def execute_two_way_media_sync(
                     "id": item.id,
                     "slot": item.slot,
                     "action": item.action,
+                    "transfer": transfer_status,
                     "source": str(item.source_path),
                     "dest": str(item.dest_path),
                 }
@@ -1484,6 +1630,53 @@ def execute_two_way_media_sync(
                     except OSError as exc:
                         result.failed_count += 1
                         result.errors.append({"id": item.id, "error": str(exc)})
+
+        elif item.action == "hardlink_dedup":
+            if item.source_path is None or item.dest_path is None:
+                result.failed_count += 1
+                result.errors.append(
+                    {"id": item.id, "error": "Missing source_path or dest_path on dedup item"}
+                )
+                continue
+            if dry_run:
+                result.dedup_hardlinked += 1
+                result.bytes_reclaimed += int(item.size_bytes)
+                continue
+            try:
+                if not item.source_path.is_file():
+                    raise FileNotFoundError(f"Popper media not found: {item.source_path}")
+                if not item.dest_path.is_file():
+                    raise FileNotFoundError(f"VPX 10.9 media not found: {item.dest_path}")
+                if os.path.samefile(item.source_path, item.dest_path):
+                    result.skipped_count += 1
+                    continue
+                if not (sys.platform == "win32" or allow_posix):
+                    raise OSError("Hardlink deduplication requires Windows NTFS (same drive)")
+                item.dest_path.parent.mkdir(parents=True, exist_ok=True)
+                tmp = _temp_sibling_path(item.dest_path)
+                try:
+                    os.link(item.source_path, tmp)
+                    os.replace(tmp, item.dest_path)
+                except BaseException:
+                    tmp.unlink(missing_ok=True)
+                    raise
+                if not os.path.samefile(item.source_path, item.dest_path):
+                    raise OSError("Hardlink verification failed (files do not share inode)")
+                result.dedup_hardlinked += 1
+                result.bytes_reclaimed += int(item.size_bytes)
+                result.copied_files.append(
+                    {
+                        "id": item.id,
+                        "slot": item.slot,
+                        "action": item.action,
+                        "transfer": "hardlinked",
+                        "source": str(item.source_path),
+                        "dest": str(item.dest_path),
+                    }
+                )
+            except BaseException as exc:
+                result.failed_count += 1
+                result.errors.append({"id": item.id, "error": str(exc)})
 
         elif item.action == "update_info":
             if item.dest_path is None:

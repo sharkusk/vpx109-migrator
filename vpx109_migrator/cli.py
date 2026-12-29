@@ -160,6 +160,11 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--no-media", action="store_true", help="Skip copying Popper media into each table's medias/ folder (useful when Popper keeps reading POPMedia)")
     parser.add_argument(
+        "--hardlink-media",
+        action="store_true",
+        help="Hardlink Popper media into 10.9 medias/ (Windows NTFS same drive; keeps tables/ROMs as independent copies)",
+    )
+    parser.add_argument(
         "--title-style",
         dest="title_sort_style",
         choices=("preserve", "library", "strict"),
@@ -298,6 +303,7 @@ def run_init(args: argparse.Namespace, explicit_dests: set[str] | None = None) -
         recursive=bool(args.recursive),
         include_tests=bool(args.include_tests),
         copy_media=not bool(args.no_media),
+        hardlink_media=bool(getattr(args, "hardlink_media", False)),
         skip_menu_media=bool(args.skip_menu_media),
         empty_vpreg=bool(args.empty_vpreg),
         split_parents=not args.no_split_parents,
@@ -482,6 +488,7 @@ def run_interactive(args: argparse.Namespace) -> int:
             recursive=bool(args.recursive),
             include_tests=bool(args.include_tests),
             copy_media=copy_media,
+            hardlink_media=bool(getattr(args, "hardlink_media", False)),
             skip_menu_media=bool(args.skip_menu_media),
             empty_vpreg=bool(args.empty_vpreg),
             split_parents=not bool(args.no_split_parents),
@@ -864,7 +871,12 @@ def run(args: argparse.Namespace) -> int:
             for index, vpx in enumerate(tables, start=1):
                 eprint(f"scan {index}/{len(tables)} {vpx.stem}")
                 plans.append(_scan_one(vpx))
-    downgraded = apply_share_policy(plans, args.move, hardlink=bool(args.hardlink))
+    downgraded = apply_share_policy(
+        plans,
+        args.move,
+        hardlink=bool(args.hardlink),
+        hardlink_media=bool(getattr(args, "hardlink_media", False)),
+    )
     if downgraded:
         eprint(
             "warning: one or more tables failed to scan; downgraded --move to COPY so shared "

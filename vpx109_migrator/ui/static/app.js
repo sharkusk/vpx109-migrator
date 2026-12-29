@@ -231,13 +231,15 @@
       const titleLbl = titleSortMap[getTitleSortStyle()] || 'Preserve';
       const hasPac = Boolean((appState && appState.has_pac_key) || getPacKey());
       const pacLbl = hasPac ? `Ready${appState && appState.pac_key_source ? ` (${appState.pac_key_source})` : ''}` : 'Not set';
+      const hlMedia = Boolean((document.getElementById('opt-hardlink_media') || {}).checked);
       migDefEl.innerHTML =
         `<strong>Profile:</strong> ${esc(profLbl)} &middot; ` +
         `<strong>PuP-Off Fallback:</strong> ${esc(pupOffLbl)} &middot; ` +
         `<strong>Defaults:</strong> ${esc(defLbl)} &middot; ` +
         `<strong>DMD Origin:</strong> <code>${esc(dmdOrig)}</code> &middot; ` +
         `<strong>Title Order:</strong> ${esc(titleLbl)} &middot; ` +
-        `<strong>PAC Key:</strong> ${esc(pacLbl)}`;
+        `<strong>PAC Key:</strong> ${esc(pacLbl)}` +
+        (hlMedia ? ' &middot; <strong>Hardlink media</strong>' : '');
     }
     if (typeof syncInstallPopperToggle === 'function') {
       syncInstallPopperToggle();
@@ -277,6 +279,21 @@
     refreshTabSummaries();
   }
 
+  function renderMediaHardlinkIssue(stateData) {
+    const el = document.getElementById('settings-hardlink-media-issue');
+    if (!el) return;
+    const issue = (stateData && 'media_hardlink_issue' in stateData)
+      ? stateData.media_hardlink_issue
+      : (appState && appState.media_hardlink_issue);
+    if (issue) {
+      el.textContent = String(issue);
+      el.style.display = '';
+    } else {
+      el.textContent = '';
+      el.style.display = 'none';
+    }
+  }
+
   function syncSettingsToServer(opts) {
     const force = Boolean(opts && opts.force);
     const pacKey = getPacKey();
@@ -302,6 +319,7 @@
         if ('nixie_defaults' in res) {
           renderSettingsDefaultsStatus(res);
         }
+        renderMediaHardlinkIssue(res);
         refreshTabSummaries();
       }
       return res;
@@ -351,6 +369,7 @@
       pup_off_fallback: Boolean((document.getElementById('opt-pup_off_fallback') || {}).checked),
       save_vni_key: Boolean((document.getElementById('opt-save_vni_key') || {}).checked),
       remove_pac: Boolean((document.getElementById('opt-remove_pac') || {}).checked ?? true),
+      hardlink_media: Boolean((document.getElementById('opt-hardlink_media') || {}).checked),
       default_dmd_bg: ((document.getElementById('opt-default_dmd_bg') || {}).value || '').trim(),
       default_nodmd_bg: ((document.getElementById('opt-default_nodmd_bg') || {}).value || '').trim(),
       default_dmd_rect: (appState && appState.options && appState.options.default_dmd_rect) || '',
@@ -381,7 +400,7 @@
       const card = r.closest('.mode-card');
       if (card) card.classList.toggle('active', r.checked);
     });
-    for (const k of ['copy_media', 'update_media', 'skip_menu_media', 'recursive', 'include_tests', 'split_parents', 'empty_vpreg', 'migrate_dmd_positions', 'force_dmd_ini', 'pup_off_fallback', 'save_vni_key', 'remove_pac', 'html_report']) {
+    for (const k of ['copy_media', 'update_media', 'skip_menu_media', 'recursive', 'include_tests', 'split_parents', 'empty_vpreg', 'migrate_dmd_positions', 'force_dmd_ini', 'pup_off_fallback', 'save_vni_key', 'remove_pac', 'hardlink_media', 'html_report']) {
       const el = document.getElementById('opt-' + k);
       if (el) el.checked = (k in o) ? Boolean(o[k]) : el.defaultChecked;
     }
@@ -414,6 +433,7 @@
     const fillBlank = ('vps_fill_blank_only' in o) ? Boolean(o.vps_fill_blank_only) : false;
     setSettingsVpsSyncFields(syncFields, fillBlank);
     syncDependentScanOptions();
+    renderMediaHardlinkIssue(appState);
     refreshTabSummaries();
   }
 
@@ -1660,6 +1680,7 @@
     if (typeof renderSettingsDefaultsStatus === 'function') {
       renderSettingsDefaultsStatus(st);
     }
+    renderMediaHardlinkIssue(st);
     const det108 = document.getElementById('settings-108-details');
     if (det108) {
       det108.open = Boolean(!st.has_109_tables || !st.config_exists);
@@ -1832,6 +1853,7 @@
       if ('has_pac_key' in res) {
         renderPacKeyBadge(res.has_pac_key, res.pac_key_source);
       }
+      renderMediaHardlinkIssue(res);
       markSettingsDirty(true);
       showBanner(successMsg || 'Auto-detection complete. Review paths below and click Save Settings.', 'ok');
     } catch (err) {
@@ -1862,6 +1884,7 @@
       applyOptionsToUI(res.options || {});
       renderPacKeyBadge(res.has_pac_key, res.pac_key_source);
       if (typeof renderSettingsDefaultsStatus === 'function') renderSettingsDefaultsStatus(res);
+      renderMediaHardlinkIssue(res);
       const det108 = document.getElementById('settings-108-details');
       if (det108 && 'has_109_tables' in res) {
         det108.open = Boolean(!res.has_109_tables || !res.config_exists);
@@ -1896,6 +1919,7 @@
       if (getPacKey()) {
         await syncSettingsToServer({ force: true });
       }
+      renderMediaHardlinkIssue(appState);
       markSettingsDirty(false);
       showBanner('Saved settings to ' + (res.saved || cfgPath), 'ok');
     } catch (err) {
@@ -4024,7 +4048,7 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
       } else if (act === 'sync-media') {
         const stems = targets.map((t) => t.stem);
         if (!stems.length) return;
-        openM109Preview('Sync Popper Media & .info Files', `Target: ${stems.length} 10.9 table(s).`, '/api/manage109/sync-media', { stems, update_media: true, skip_menu_media: false, title_sort_style: getTitleSortStyle() }, false);
+        openM109Preview('Sync Popper Media & .info Files', `Target: ${stems.length} 10.9 table(s).`, '/api/manage109/sync-media', { stems, update_media: true, skip_menu_media: false, title_sort_style: getTitleSortStyle(), hardlink_media: Boolean(collectOptions().hardlink_media) }, false);
       } else if (act === 'popper-add') {
         document.getElementById('popper-modal').classList.add('open');
         loadPopperPreview();
@@ -7141,6 +7165,7 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
       preserve_existing_rom: Boolean(document.getElementById('inst-preserve-rom')?.checked ?? true),
       rom_alias_target: (document.getElementById('inst-rom-alias-target')?.value ?? instState.rom_alias_target ?? '').trim(),
       title_sort_style: getTitleSortStyle(),
+      hardlink_media: Boolean(collectOptions().hardlink_media),
       base_vpx_override: instState.base_vpx_override || '',
       vps_meta: vpsMeta,
       update_popper: Boolean(document.getElementById('inst-update-popper')?.checked),
@@ -7390,6 +7415,7 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
     const act = item.action || '';
     if (act === 'copy_to_109') return '<span class="badge b-popper">Popper &rarr; 10.9</span>';
     if (act === 'copy_to_popper') return '<span class="badge b-ok">10.9 &rarr; Popper</span>';
+    if (act === 'hardlink_dedup') return '<span class="badge b-ok">Hardlink dedup</span>';
     if (act === 'in_sync') return '<span class="badge b-empty">In Sync</span>';
     if (act === 'update_info') return '<span class="badge b-popper">Popper &rarr; .info</span>';
     if (act === 'update_popper_db') return '<span class="badge b-ok">.info &rarr; Popper DB</span>';
@@ -7397,7 +7423,25 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
   }
 
   function msyncIsActionable(item) {
-    return ['copy_to_109', 'copy_to_popper', 'update_info', 'update_popper_db'].includes(item.action);
+    return ['copy_to_109', 'copy_to_popper', 'update_info', 'update_popper_db', 'hardlink_dedup'].includes(item.action);
+  }
+
+  function syncMsyncHardlinkControls() {
+    const hlChk = document.getElementById('msync-hardlink-media');
+    const dedupChk = document.getElementById('msync-dedup-hardlinks');
+    const dedupWrap = document.getElementById('msync-dedup-hardlinks-wrap');
+    const hl = Boolean(hlChk && hlChk.checked);
+    if (dedupChk) dedupChk.disabled = !hl;
+    if (dedupWrap) dedupWrap.style.display = hl ? '' : 'none';
+  }
+
+  function getMsyncHardlinkParams() {
+    const hardlinkMedia = Boolean(document.getElementById('msync-hardlink-media')?.checked);
+    const dedupHardlinks = hardlinkMedia && Boolean(document.getElementById('msync-dedup-hardlinks')?.checked);
+    return {
+      hardlink_media: hardlinkMedia,
+      dedup_identical_hardlinks: dedupHardlinks,
+    };
   }
 
   function updateMediaSyncApplyButton() {
@@ -7413,6 +7457,7 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
     msyncCtx.plan = plan || null;
     const items = (plan && plan.items) || [];
     const sum = (plan && plan.summary) || {};
+    const counts = (plan && plan.counts) || sum;
     const sumEl = document.getElementById('msync-summary');
     const warnEl = document.getElementById('msync-warnings');
     const tbody = document.getElementById('msync-tbody');
@@ -7420,20 +7465,27 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
     msyncCtx.selectedIds = new Set(items.filter(msyncIsActionable).map((it) => it.id));
 
     if (sumEl) {
+      const dedupCnt = Number(counts.hardlink_dedup || 0);
+      const reclaimBytes = Number(counts.reclaimable_bytes || 0);
       sumEl.innerHTML = `
         <span class="badge b-popper">&rarr; VPX 10.9: ${Number(sum.to_109 || 0)}</span>
         <span class="badge b-ok">&rarr; Popper: ${Number(sum.to_popper || 0)}</span>
         <span class="badge b-warn">Conflicts: ${Number(sum.conflicts || 0)}</span>
         <span class="badge b-empty">In Sync: ${Number(sum.in_sync || 0)}</span>
         ${sum.upgrades ? `<span class="badge b-popper">Upgrades: ${Number(sum.upgrades)}</span>` : ''}
+        ${dedupCnt > 0 ? `<span class="badge b-ok">Deduplicate: ${dedupCnt} (reclaims ${esc(fmtBytes(reclaimBytes))})</span>` : ''}
         <span class="muted" style="font-size:11.5px;">${Number(plan.tables_scanned || 0)} table(s) scanned</span>
       `;
     }
     if (warnEl) {
       const warns = (plan && plan.warnings) || [];
-      warnEl.innerHTML = warns.length
+      const fallbackNote = (plan && plan.hardlink_media && !plan.hardlink_active && plan.hardlink_fallback_reason)
+        ? `<div class="msync-fallback-note">Hardlink media unavailable &mdash; falling back to Copy: ${esc(plan.hardlink_fallback_reason)}</div>`
+        : '';
+      const warnsHtml = warns.length
         ? `<div class="insp-alert">${warns.map((w) => `<div>${esc(w)}</div>`).join('')}</div>`
         : '';
+      warnEl.innerHTML = fallbackNote + warnsHtml;
     }
     if (!tbody) return;
     if (!items.length) {
@@ -7453,6 +7505,9 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
       const popInfo = it.popper_path ? `Popper: <code>${esc(it.popper_path)}</code>${it.popper_size != null ? ` (${fmtBytes(it.popper_size)})` : ''}${popTime ? ` [${esc(popTime)}]` : ''}` : '';
       const vpxInfo = it.vpx_path ? `10.9: <code>${esc(it.vpx_path)}</code>${it.vpx_size != null ? ` (${fmtBytes(it.vpx_size)})` : ''}${vpxTime ? ` [${esc(vpxTime)}]` : ''}` : '';
       const destInfo = (!popInfo || !vpxInfo) && it.dest_path ? `Dest: <code>${esc(it.dest_path)}</code>` : '';
+      const sizeNote = (it.action === 'hardlink_dedup' && it.size != null && it.popper_size == null && it.vpx_size == null)
+        ? `<div>Size: ${esc(fmtBytes(it.size))}</div>`
+        : '';
       return `
         <tr>
           <td class="chk-col"><input type="checkbox" class="msync-row-chk" data-id="${esc(it.id)}" ${chk} ${dis}></td>
@@ -7463,6 +7518,7 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
             ${popInfo ? `<div>${popInfo}</div>` : ''}
             ${vpxInfo ? `<div>${vpxInfo}</div>` : ''}
             ${destInfo ? `<div>${destInfo}</div>` : ''}
+            ${sizeNote}
           </td>
         </tr>
       `;
@@ -7490,6 +7546,7 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
     if (tbody) tbody.innerHTML = '<tr><td colspan="5" class="muted" style="text-align:center; padding:18px;">Scanning Popper &harr; VPX 10.9 media&hellip;</td></tr>';
     document.getElementById('btn-msync-apply').disabled = true;
     try {
+      const hlParams = getMsyncHardlinkParams();
       const res = await api('/api/manage109/media-sync/preview', {
         method: 'POST',
         body: JSON.stringify({
@@ -7499,6 +7556,7 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
           archive_superseded: Boolean(document.getElementById('msync-archive-superseded').checked),
           include_metadata: Boolean(document.getElementById('msync-include-meta').checked),
           title_sort_style: getTitleSortStyle(),
+          ...hlParams,
         }),
       });
       renderMediaSyncPreview(res.plan || res);
@@ -7515,12 +7573,21 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
         ? `Comparing POPMedia and VPX 10.9 medias/ for "${msyncCtx.stems[0]}".`
         : `Comparing POPMedia and VPX 10.9 medias/ across ${msyncCtx.stems.length} table(s).`;
     }
+    const hlChk = document.getElementById('msync-hardlink-media');
+    const dedupChk = document.getElementById('msync-dedup-hardlinks');
+    if (hlChk) hlChk.checked = Boolean(appState && appState.options && appState.options.hardlink_media);
+    if (dedupChk) dedupChk.checked = false;
+    syncMsyncHardlinkControls();
     document.getElementById('media-sync-modal').classList.add('open');
     refreshMediaSyncPreview();
   }
 
   document.getElementById('btn-msync-refresh')?.addEventListener('click', refreshMediaSyncPreview);
-  ['msync-direction', 'msync-policy', 'msync-archive-superseded', 'msync-include-meta'].forEach((id) => {
+  document.getElementById('msync-hardlink-media')?.addEventListener('change', () => {
+    syncMsyncHardlinkControls();
+    refreshMediaSyncPreview();
+  });
+  ['msync-direction', 'msync-policy', 'msync-archive-superseded', 'msync-include-meta', 'msync-dedup-hardlinks'].forEach((id) => {
     document.getElementById(id)?.addEventListener('change', refreshMediaSyncPreview);
   });
   document.getElementById('msync-chk-all')?.addEventListener('change', (ev) => {
@@ -7543,6 +7610,7 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
     btn.disabled = true;
     btn.textContent = 'Syncing…';
     try {
+      const hlParams = getMsyncHardlinkParams();
       const res = await api('/api/manage109/media-sync/execute', {
         method: 'POST',
         body: JSON.stringify({
@@ -7553,14 +7621,24 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
           archive_superseded: Boolean(document.getElementById('msync-archive-superseded').checked),
           include_metadata: Boolean(document.getElementById('msync-include-meta').checked),
           title_sort_style: getTitleSortStyle(),
+          ...hlParams,
         }),
       });
       document.getElementById('media-sync-modal').classList.remove('open');
       const r = res.result || res;
       if (res.scan) renderM109Table(res.scan);
       else if (m109Tables.length > 0) runM109Scan().catch(() => {});
+      const bannerParts = [
+        `to 10.9: ${r.copied_to_109 || 0}`,
+        `to Popper: ${r.copied_to_popper || 0}`,
+      ];
+      if ((r.hardlinked || 0) > 0) bannerParts.push(`hardlinked: ${r.hardlinked}`);
+      if ((r.dedup_hardlinked || 0) > 0) bannerParts.push(`deduplicated: ${r.dedup_hardlinked}`);
+      if ((r.bytes_reclaimed || 0) > 0) bannerParts.push(`reclaimed: ${fmtBytes(r.bytes_reclaimed)}`);
+      bannerParts.push(`archived: ${r.archived_count || 0}`);
+      bannerParts.push(`failed: ${r.failed_count || 0}`);
       showBanner(
-        `Media sync complete (to 10.9: ${r.copied_to_109 || 0}, to Popper: ${r.copied_to_popper || 0}, archived: ${r.archived_count || 0}, failed: ${r.failed_count || 0}).`,
+        `Media sync complete (${bannerParts.join(', ')}).`,
         (r.failed_count || 0) ? 'warn' : 'ok'
       );
     } catch (err) {

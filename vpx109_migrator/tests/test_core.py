@@ -5703,5 +5703,179 @@ def run_self_test() -> int:
         assert inst_upg_info["Info"]["Manufacturer"] == "Williams", inst_upg_info
         assert inst_upg_info["Info"]["Type"] == "SS", inst_upg_info
         assert inst_upg_info["User"]["Tags"] == ["Hybrid", "Mod"], inst_upg_info
+
+        # 26. Dedicated hardlink_media option + dedup_identical_hardlinks
+        # 26a. render_config_ini + load_config_ini + apply_config_to_args round-trip & --hardlink-media flag
+        hlm_root = sync_root / "hlm_test"
+        hlm_root.mkdir(parents=True, exist_ok=True)
+        hlm_ini = hlm_root / "hlm_config.ini"
+        hlm_ini.write_text(
+            render_config_ini({}, dest_tables=str(hlm_root / "dest109"), hardlink_media=True),
+            encoding="utf-8",
+        )
+        hlm_cfg = load_config_ini(hlm_ini)
+        assert hlm_cfg.options.get("hardlink_media") is True, hlm_cfg.options
+        hlm_parser = build_parser()
+        hlm_args = hlm_parser.parse_args(["--no-config"])
+        assert hlm_args.hardlink_media is False
+        apply_config_to_args(hlm_args, hlm_cfg, set())
+        assert hlm_args.hardlink_media is True
+        hlm_cli_args = hlm_parser.parse_args(["--no-config", "--hardlink-media"])
+        assert hlm_cli_args.hardlink_media is True
+
+        # 26b. _plan_media + apply_share_policy + execute_transfer (LINK + UPDATE_LINK + non-Windows fallback)
+        hlm_src_tables = hlm_root / "src108" / "Tables"
+        hlm_pop_media = hlm_root / "Popper" / "POPMedia" / "Visual Pinball X"
+        hlm_dest_tables = hlm_root / "dest109" / "Tables"
+        hlm_src_tables.mkdir(parents=True, exist_ok=True)
+        (hlm_pop_media / "BackGlass").mkdir(parents=True, exist_ok=True)
+        (hlm_pop_media / "PlayField").mkdir(parents=True, exist_ok=True)
+        hlm_vpx = hlm_src_tables / "LinkTest.vpx"
+        hlm_vpx.write_bytes(sync_vpx_bytes)
+        hlm_bg_src = hlm_pop_media / "BackGlass" / "LinkTest.mp4"
+        hlm_bg_src.write_bytes(b"popper-bg-v1")
+
+        hlm_cab_args = hlm_parser.parse_args([
+            "--no-config",
+            "--source-tables", str(hlm_src_tables),
+            "--source-popper-media", str(hlm_pop_media),
+            "--dest-tables", str(hlm_dest_tables),
+            "--hardlink-media",
+        ])
+        hlm_cab = Cabinet.open(hlm_cab_args)
+        assert hlm_cab.hardlink_media is True
+        hlm_plan = analyze_table(hlm_vpx, hlm_cab, {})
+        apply_share_policy([hlm_plan], move=False, hardlink=False, hardlink_media=True)
+        vpx_tr = next(tr for tr in hlm_plan.transfers if tr.kind == "vpx")
+        bg_tr = next(tr for tr in hlm_plan.transfers if tr.kind == "media" and "Backglass" in tr.dest.name)
+        assert vpx_tr.action == "COPY", vpx_tr
+        assert bg_tr.action == "LINK", bg_tr
+
+        # Without _allow_posix_hardlink_for_tests on POSIX, LINK falls back to copy (no accidental POSIX hardlinks)
+        if sys.platform != "win32":
+            assert execute_transfer(bg_tr, dry_run=False) == "copied"
+            assert not os.path.samefile(hlm_bg_src, bg_tr.dest)
+            bg_tr.dest.unlink()
+
+        # With _allow_posix_hardlink_for_tests=True, LINK hardlinks media while VPX remains independent copy
+        assert execute_transfer(vpx_tr, dry_run=False, _allow_posix_hardlink_for_tests=True) == "copied"
+        assert execute_transfer(bg_tr, dry_run=False, _allow_posix_hardlink_for_tests=True) == "hardlinked"
+        assert not os.path.samefile(hlm_vpx, vpx_tr.dest)
+        assert os.path.samefile(hlm_bg_src, bg_tr.dest)
+
+        # UPDATE_LINK when Popper media is replaced with a new file (different inode/size)
+        hlm_bg_upd = hlm_pop_media / "BackGlass" / "LinkTest.mp4"
+        hlm_bg_upd.unlink()
+        hlm_bg_upd.write_bytes(b"popper-bg-v2-updated-length")
+        hlm_mo_plan = plan_media_only(hlm_dest_tables / "LinkTest", vpx_tr.dest, hlm_cab, {}, update_media=True)
+        upd_bg_tr = next(tr for tr in hlm_mo_plan.transfers if tr.kind == "media" and "Backglass" in tr.dest.name)
+        assert upd_bg_tr.action == "UPDATE_LINK", upd_bg_tr
+        assert execute_transfer(upd_bg_tr, dry_run=False, _allow_posix_hardlink_for_tests=True) == "hardlinked"
+        assert os.path.samefile(hlm_bg_upd, upd_bg_tr.dest)
+        assert upd_bg_tr.dest.read_bytes() == b"popper-bg-v2-updated-length"
+
+        # 26c. Two-way media sync with hardlink_media=True, dedup_identical_hardlinks=True, _allow_posix_hardlink=True
+        ms_hl_dest = hlm_root / "ms_hl_109" / "Tables"
+        ms_hl_tdir = ms_hl_dest / "PinTable"
+        ms_hl_medias = ms_hl_tdir / "medias"
+        ms_hl_medias.mkdir(parents=True, exist_ok=True)
+        (ms_hl_tdir / "PinTable.vpx").write_bytes(b"vpx-data")
+        ms_hl_pop = hlm_root / "ms_hl_pop"
+        (ms_hl_pop / "BackGlass").mkdir(parents=True, exist_ok=True)
+        (ms_hl_pop / "PlayField").mkdir(parents=True, exist_ok=True)
+        (ms_hl_pop / "Wheel").mkdir(parents=True, exist_ok=True)
+
+        pop_bg_file = ms_hl_pop / "BackGlass" / "PinTable.mp4"
+        pop_bg_file.write_bytes(b"new-popper-bg-video")
+        # Two identical independent copies for Wheel -> should be planned as hardlink_dedup
+        pop_wheel_file = ms_hl_pop / "Wheel" / "PinTable.png"
+        vpx_wheel_file = ms_hl_medias / "(Wheel) PinTable.png"
+        pop_wheel_file.write_bytes(b"identical-wheel-bytes-123456")
+        vpx_wheel_file.write_bytes(b"identical-wheel-bytes-123456")
+        assert not os.path.samefile(pop_wheel_file, vpx_wheel_file)
+
+        ms_hl_entries = [{"folder_name": "PinTable", "stem": "PinTable", "table_dir": ms_hl_tdir}]
+        if sys.platform != "win32":
+            ms_hl_fallback = plan_two_way_media_sync(
+                ms_hl_dest,
+                ms_hl_pop,
+                table_entries=ms_hl_entries,
+                hardlink_media=True,
+                dedup_identical_hardlinks=True,
+            )
+            assert ms_hl_fallback.hardlink_active is False and ms_hl_fallback.hardlink_fallback_reason
+
+        ms_hl_plan = plan_two_way_media_sync(
+            ms_hl_dest,
+            ms_hl_pop,
+            table_entries=ms_hl_entries,
+            hardlink_media=True,
+            dedup_identical_hardlinks=True,
+            _allow_posix_hardlink=True,
+        )
+        assert ms_hl_plan.hardlink_active is True
+        by_slot_hl = {it.slot: it for it in ms_hl_plan.items}
+        assert by_slot_hl["backglass"].action == "copy_to_109", by_slot_hl["backglass"]
+        assert by_slot_hl["wheel"].action == "hardlink_dedup", by_slot_hl["wheel"]
+        assert by_slot_hl["wheel"].direction == "dedup", by_slot_hl["wheel"]
+        assert ms_hl_plan.hardlink_dedup_count == 1
+        assert ms_hl_plan.reclaimable_bytes == len(b"identical-wheel-bytes-123456")
+
+        ms_hl_exec = execute_two_way_media_sync(ms_hl_plan, dry_run=False)
+        assert ms_hl_exec.failed_count == 0, ms_hl_exec
+        assert ms_hl_exec.hardlinked >= 1 and ms_hl_exec.copied_to_109 == 1, ms_hl_exec
+        assert ms_hl_exec.dedup_hardlinked == 1 and ms_hl_exec.bytes_reclaimed == len(b"identical-wheel-bytes-123456"), ms_hl_exec
+        vpx_bg_file = ms_hl_medias / "(Backglass) PinTable.mp4"
+        assert os.path.samefile(vpx_bg_file, pop_bg_file)
+        assert os.path.samefile(vpx_wheel_file, pop_wheel_file)
+        assert pop_wheel_file.read_bytes() == b"identical-wheel-bytes-123456"
+
+        # Second plan sees samefile and emits in_sync with reason "already hardlinked"
+        ms_hl_replan = plan_two_way_media_sync(
+            ms_hl_dest,
+            ms_hl_pop,
+            table_entries=ms_hl_entries,
+            hardlink_media=True,
+            dedup_identical_hardlinks=True,
+            _allow_posix_hardlink=True,
+        )
+        for slot_k in ("backglass", "wheel"):
+            re_it = next(it for it in ms_hl_replan.items if it.slot == slot_k)
+            assert re_it.action == "in_sync" and re_it.reason == "already hardlinked", re_it
+
+        # 26d. Installer with hardlink_media=True, _allow_posix_hardlink=True
+        inst_hl_stage = hlm_root / "inst_hl_stage"
+        inst_hl_stage.mkdir(parents=True, exist_ok=True)
+        inst_hl_vpx_src = inst_hl_stage / "HLTable.vpx"
+        inst_hl_vpx_src.write_bytes(sync_vpx_bytes)
+        inst_hl_pf_src = inst_hl_stage / "(Playfield) HLTable.mp4"
+        inst_hl_pf_src.write_bytes(b"staged-playfield-mp4")
+        inst_hl_dest = hlm_root / "inst_hl_109" / "Tables"
+        inst_hl_pop = hlm_root / "inst_hl_pop"
+        inst_hl_pop.mkdir(parents=True, exist_ok=True)
+        inst_hl_items, inst_hl_warn = classify_staged_paths(
+            [inst_hl_vpx_src, inst_hl_pf_src],
+            staging_root=hlm_root / "inst_hl_classified",
+        )
+        assert not inst_hl_warn, inst_hl_warn
+        inst_hl_plan = plan_table_install(
+            inst_hl_dest,
+            inst_hl_items,
+            folder_name="HLTable",
+            popper_media=inst_hl_pop,
+            sync_media_to_popper=True,
+            update_popper=False,
+            hardlink_media=True,
+            _allow_posix_hardlink=True,
+        )
+        assert any(a.get("action") == "LINK_MEDIA" for a in inst_hl_plan["actions"]), inst_hl_plan["actions"]
+        inst_hl_res = execute_table_install(inst_hl_plan, run_scoreview_setup=False)
+        assert inst_hl_res["ok"] is True, inst_hl_res
+        installed_vpx = inst_hl_dest / "HLTable" / "HLTable.vpx"
+        installed_media = inst_hl_dest / "HLTable" / "medias" / "(Playfield) HLTable.mp4"
+        popper_pf = inst_hl_pop / "PlayField" / "HLTable.mp4"
+        assert installed_vpx.is_file() and installed_media.is_file() and popper_pf.is_file()
+        assert not os.path.samefile(inst_hl_vpx_src, installed_vpx)
+        assert os.path.samefile(installed_media, popper_pf)
     print("self-test passed")
     return 0

@@ -249,6 +249,7 @@ def _default_options() -> dict[str, Any]:
         "recursive": False,
         "include_tests": False,
         "copy_media": True,
+        "hardlink_media": False,
         "update_media": False,
         "skip_menu_media": False,
         "empty_vpreg": False,
@@ -290,6 +291,7 @@ def _merge_options(base: dict[str, Any], incoming: dict[str, Any]) -> dict[str, 
     opts["generate_nix"] = opts.get("fulldmd_mode") == "nix"
     opts["save_vni_key"] = bool(opts.get("save_vni_key", False))
     opts["remove_pac"] = bool(opts.get("remove_pac", True))
+    opts["hardlink_media"] = bool(opts.get("hardlink_media", False))
     ts = str(opts.get("title_sort_style") or "preserve").strip().casefold()
     opts["title_sort_style"] = ts if ts in {"preserve", "library", "strict"} else "preserve"
     if "vps_sync_fields" in incoming:

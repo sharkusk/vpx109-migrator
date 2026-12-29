@@ -159,6 +159,7 @@ class MigratorAppState:
         args.recursive = bool(options.get("recursive", False))
         args.include_tests = bool(options.get("include_tests", False))
         args.no_media = not bool(options.get("copy_media", True))
+        args.hardlink_media = bool(options.get("hardlink_media", False))
         args.media_only = bool(media_only)
         args.update_media = bool(options.get("update_media", False))
         if args.media_only:
@@ -257,6 +258,7 @@ class MigratorAppState:
                 "resume_hint": self._resume_hint(),
                 "has_pac_key": bool(resolved_pk),
                 "pac_key_source": resolved_pk_src,
+                "media_hardlink_issue": self._media_hardlink_issue(),
             }
 
     def load_config(self, cfg_path: Path) -> dict[str, Any]:
@@ -329,6 +331,7 @@ class MigratorAppState:
                 recursive=bool(self.options.get("recursive", False)),
                 include_tests=bool(self.options.get("include_tests", False)),
                 copy_media=bool(self.options.get("copy_media", True)),
+                hardlink_media=bool(self.options.get("hardlink_media", False)),
                 skip_menu_media=bool(self.options.get("skip_menu_media", False)),
                 empty_vpreg=bool(self.options.get("empty_vpreg", False)),
                 split_parents=bool(self.options.get("split_parents", True)),
@@ -373,6 +376,13 @@ class MigratorAppState:
         if not src_raw or not dst_raw:
             return None if sys.platform == "win32" else core.hardlink_execution_issue(Path("."), Path("."))
         return core.hardlink_execution_issue(Path(src_raw), Path(dst_raw))
+
+    def _media_hardlink_issue(self) -> str | None:
+        pop_raw = (self.paths.get("source_popper_media") or "").strip()
+        dst_raw = str(self.last_dest) if self.last_dest else (self.paths.get("dest_tables") or "").strip()
+        if not pop_raw or not dst_raw:
+            return None if sys.platform == "win32" else core.hardlink_execution_issue(Path("."), Path("."))
+        return core.hardlink_execution_issue(Path(pop_raw), Path(dst_raw))
 
     def _retire_staging_root(self) -> Path | None:
         if self.last_cabinet is not None:
@@ -771,6 +781,7 @@ class MigratorAppState:
                 "has_browse": self.has_browse,
                 "has_pac_key": bool(resolved_pk),
                 "pac_key_source": resolved_pk_src,
+                "media_hardlink_issue": self._media_hardlink_issue(),
                 "job": dict(self.job),
                 "scan_summary": self._summary_payload(),
                 "resume_hint": self._resume_hint(),
@@ -942,7 +953,10 @@ class MigratorAppState:
                 self.job["current_item"] = "Applying shared-asset policy..."
 
             downgraded = core.apply_share_policy(
-                plans, bool(args.move), hardlink=bool(args.hardlink)
+                plans,
+                bool(args.move),
+                hardlink=bool(args.hardlink),
+                hardlink_media=bool(getattr(args, "hardlink_media", False)),
             )
 
             def on_size_progress(idx: int, total: int, stem: str, running_bytes: int) -> None:
@@ -1213,6 +1227,7 @@ class MigratorAppState:
                 self.last_plans,
                 move=(cleaned == "move"),
                 hardlink=(cleaned == "hardlink"),
+                hardlink_media=bool(self.options.get("hardlink_media", False)),
             )
             size_est = core.compute_size_estimates(
                 self.last_plans,
@@ -2538,6 +2553,7 @@ class MigratorAppState:
         skip_menu_media: bool = False,
         dry_run: bool = True,
         title_sort_style: str | None = None,
+        hardlink_media: bool | None = None,
     ) -> dict[str, Any]:
         """Preview or apply Popper media & ``.info`` sync on selected (or all) 10.9 tables."""
         with self.lock:
@@ -2552,8 +2568,14 @@ class MigratorAppState:
             if title_sort_style is not None and str(title_sort_style).strip()
             else str(opts_copy.get("title_sort_style", "preserve") or "preserve").strip().lower()
         ) or "preserve"
+        eff_hardlink_media = (
+            bool(hardlink_media)
+            if hardlink_media is not None
+            else bool(opts_copy.get("hardlink_media", False))
+        )
         paths_copy["dest_tables"] = str(ctx.dest_tables)
         opts_copy["copy_media"] = True
+        opts_copy["hardlink_media"] = eff_hardlink_media
         opts_copy["update_media"] = bool(update_media)
         opts_copy["skip_menu_media"] = bool(skip_menu_media)
         opts_copy["title_sort_style"] = eff_title_style
@@ -3797,6 +3819,7 @@ class MigratorAppState:
         title_sort_style: str | None = None,
         sync_fields: Sequence[str] | None = None,
         fill_blank_only: bool | None = None,
+        hardlink_media: bool | None = None,
     ) -> dict[str, Any]:
         """Compute a dry-run install/upgrade/VPU-patch plan for the active install session."""
         with self.lock:
@@ -3824,6 +3847,11 @@ class MigratorAppState:
                 bool(fill_blank_only)
                 if fill_blank_only is not None
                 else bool(self.options.get("vps_fill_blank_only", False))
+            )
+            eff_hardlink_media = (
+                bool(hardlink_media)
+                if hardlink_media is not None
+                else bool(self.options.get("hardlink_media", False))
             )
             eff_vps_id = str(sess.get("vps_id") or "")
             eff_file_id = str(sess.get("vps_file_id") or "")
@@ -3878,6 +3906,7 @@ class MigratorAppState:
             title_sort_style=eff_title_style,
             sync_fields=eff_sync_fields,
             fill_blank_only=eff_fill_blank,
+            hardlink_media=eff_hardlink_media,
         )
         with self.lock:
             if self.install_session is not None:
@@ -3905,6 +3934,7 @@ class MigratorAppState:
         title_sort_style: str | None = None,
         sync_fields: Sequence[str] | None = None,
         fill_blank_only: bool | None = None,
+        hardlink_media: bool | None = None,
     ) -> dict[str, Any]:
         """Execute the staged table install/upgrade/VPU-patch plan."""
         with self.lock:
@@ -3928,6 +3958,11 @@ class MigratorAppState:
                 if fill_blank_only is not None
                 else bool(self.options.get("vps_fill_blank_only", False))
             )
+            eff_hardlink_media = (
+                bool(hardlink_media)
+                if hardlink_media is not None
+                else bool(self.options.get("hardlink_media", False))
+            )
         plan_title_style = str(
             (plan or {}).get("title_sort_style")
             or ((plan or {}).get("vps_meta") or {}).get("title_sort_style")
@@ -3949,6 +3984,7 @@ class MigratorAppState:
             or (plan is not None and eff_title_style.strip().lower() != plan_title_style.strip().lower())
             or (plan is not None and plan.get("sync_fields") != eff_sync_fields)
             or (plan is not None and bool(plan.get("fill_blank_only", False)) != eff_fill_blank)
+            or (plan is not None and bool(plan.get("hardlink_media", False)) != eff_hardlink_media)
         )
         if plan is None or need_replan:
             prev = self.install_session_preview(
@@ -3968,6 +4004,7 @@ class MigratorAppState:
                 title_sort_style=eff_title_style,
                 sync_fields=eff_sync_fields,
                 fill_blank_only=eff_fill_blank,
+                hardlink_media=eff_hardlink_media,
             )
             plan = prev["plan"]
 
@@ -4060,6 +4097,8 @@ class MigratorAppState:
         popper_db: str | None = None,
         dest_tables: str | None = None,
         title_sort_style: str | None = None,
+        hardlink_media: bool | None = None,
+        dedup_identical_hardlinks: bool = False,
     ) -> dict[str, Any]:
         """Plan two-way media (and optional .info metadata) sync between Popper and 10.9."""
         dest = self._resolve_active_dest_tables(dest_tables)
@@ -4084,6 +4123,12 @@ class MigratorAppState:
                 title_sort_style
                 or str(self.options.get("title_sort_style", "preserve") or "preserve")
             ).strip().lower() or "preserve"
+            eff_hardlink_media = (
+                bool(hardlink_media)
+                if hardlink_media is not None
+                else bool(self.options.get("hardlink_media", False))
+            )
+            eff_dedup = bool(dedup_identical_hardlinks)
         if tables and (ctx is None or Path(ctx.dest_tables) == dest):
             table_entries = [
                 {
@@ -4114,10 +4159,15 @@ class MigratorAppState:
         }
         try:
             sig = inspect.signature(core.plan_two_way_media_sync)
-            if "title_sort_style" in sig.parameters or any(
+            has_varkw = any(
                 p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
-            ):
+            )
+            if "title_sort_style" in sig.parameters or has_varkw:
                 plan_kwargs["title_sort_style"] = eff_title_style
+            if "hardlink_media" in sig.parameters or has_varkw:
+                plan_kwargs["hardlink_media"] = eff_hardlink_media
+            if "dedup_identical_hardlinks" in sig.parameters or has_varkw:
+                plan_kwargs["dedup_identical_hardlinks"] = eff_dedup
         except (TypeError, ValueError):
             pass
         plan = core.plan_two_way_media_sync(dest, p_media, **plan_kwargs)
@@ -4131,6 +4181,8 @@ class MigratorAppState:
             tuple(s.casefold() for s in clean_stems),
             bool(include_metadata),
             eff_title_style,
+            eff_hardlink_media,
+            eff_dedup,
         )
         with self.lock:
             self.last_media_sync_plan = plan
@@ -4150,12 +4202,15 @@ class MigratorAppState:
         popper_db: str | None = None,
         dest_tables: str | None = None,
         title_sort_style: str | None = None,
+        hardlink_media: bool | None = None,
+        dedup_identical_hardlinks: bool | None = None,
     ) -> dict[str, Any]:
         """Execute all or selected items from the planned two-way media sync."""
         with self.lock:
             plan = self.last_media_sync_plan
             prev_key = self._last_media_sync_key
             default_title_style = str(self.options.get("title_sort_style", "preserve") or "preserve").strip().lower() or "preserve"
+            default_hl_media = bool(self.options.get("hardlink_media", False))
 
         need_replan = plan is None or prev_key is None
         if not need_replan and prev_key is not None:
@@ -4169,6 +4224,8 @@ class MigratorAppState:
                 prev_stems,
                 prev_meta,
                 prev_title_style,
+                prev_hl_media,
+                prev_dedup,
             ) = prev_key
             if dest_tables is not None and str(self._resolve_active_dest_tables(dest_tables)) != prev_dest:
                 need_replan = True
@@ -4185,6 +4242,10 @@ class MigratorAppState:
             elif include_metadata is not None and bool(include_metadata) != prev_meta:
                 need_replan = True
             elif title_sort_style is not None and (title_sort_style.strip().lower() or "preserve") != prev_title_style:
+                need_replan = True
+            elif hardlink_media is not None and bool(hardlink_media) != prev_hl_media:
+                need_replan = True
+            elif dedup_identical_hardlinks is not None and bool(dedup_identical_hardlinks) != prev_dedup:
                 need_replan = True
             elif stems is not None:
                 cand_stems = tuple(str(s).strip().casefold() for s in stems if str(s).strip())
@@ -4205,6 +4266,16 @@ class MigratorAppState:
                 if title_sort_style is not None
                 else (prev_key[8] if prev_key else default_title_style)
             )
+            eff_hl_media = (
+                bool(hardlink_media)
+                if hardlink_media is not None
+                else (prev_key[9] if prev_key else default_hl_media)
+            )
+            eff_dedup = (
+                bool(dedup_identical_hardlinks)
+                if dedup_identical_hardlinks is not None
+                else (prev_key[10] if prev_key else False)
+            )
             self.media_sync_preview(
                 stems=eff_stems,
                 direction=eff_dir,
@@ -4215,6 +4286,8 @@ class MigratorAppState:
                 popper_db=eff_pdb,
                 dest_tables=eff_dest,
                 title_sort_style=eff_title_style,
+                hardlink_media=eff_hl_media,
+                dedup_identical_hardlinks=eff_dedup,
             )
             with self.lock:
                 plan = self.last_media_sync_plan
@@ -4243,7 +4316,11 @@ class MigratorAppState:
         result = core.execute_two_way_media_sync(plan, **exec_kwargs)
         with self.lock:
             ctx = self.manage109_ctx
-        if ctx is not None and (result.copied_to_109 > 0 or result.metadata_updated_info > 0):
+        if ctx is not None and (
+            result.copied_to_109 > 0
+            or result.dedup_hardlinked > 0
+            or result.metadata_updated_info > 0
+        ):
             try:
                 self._refresh_manage109_tables(ctx)
             except Exception:

@@ -35,7 +35,16 @@ from .pac_bridge import convert_pac_via_subprocess
 from .planner import layout_for
 from .pup import FULLDMD_PUP_MARKER, _dir_has_real_files
 
-def execute_transfer(transfer: Transfer, dry_run: bool, *, pac_key: str = "") -> str:
+_allow_posix_hardlink_for_tests: bool = False
+
+
+def execute_transfer(
+    transfer: Transfer,
+    dry_run: bool,
+    *,
+    pac_key: str = "",
+    _allow_posix_hardlink_for_tests: bool = False,
+) -> str:
     if transfer.action == "REMOVE":
         if dry_run:
             return "planned"
@@ -177,7 +186,19 @@ def execute_transfer(transfer: Transfer, dry_run: bool, *, pac_key: str = "") ->
     if dry_run:
         return "planned"
     if source.is_dir():
-        return _transfer_tree(source, dest, transfer.action)
+        return _transfer_tree(
+            source,
+            dest,
+            transfer.action,
+            _allow_posix_hardlink_for_tests=_allow_posix_hardlink_for_tests,
+        )
+    if _allow_posix_hardlink_for_tests:
+        return _transfer_file(
+            source,
+            dest,
+            transfer.action,
+            _allow_posix_hardlink_for_tests=True,
+        )
     return _transfer_file(source, dest, transfer.action)
 
 
@@ -244,11 +265,19 @@ def _copy_file_atomic(source: Path, dest: Path) -> None:
         raise
 
 
-def _transfer_file(source: Path, dest: Path, action: str) -> str:
+def _transfer_file(
+    source: Path,
+    dest: Path,
+    action: str,
+    *,
+    overwrite: bool = False,
+    _allow_posix_hardlink_for_tests: bool = False,
+) -> str:
     src_p = _fs_path(source)
     dst_p = _fs_path(dest)
     _fs_path(dest.parent).mkdir(parents=True, exist_ok=True)
-    if dst_p.exists():
+    should_overwrite = bool(overwrite or action == "UPDATE_LINK")
+    if dst_p.exists() and not should_overwrite:
         try:
             same = dst_p.stat().st_size == src_p.stat().st_size
         except OSError:
@@ -257,17 +286,49 @@ def _transfer_file(source: Path, dest: Path, action: str) -> str:
     if action == "MOVE":
         shutil.move(str(src_p), str(dst_p))
         return "moved"
-    if action == "LINK":
-        try:
-            os.link(src_p, dst_p)
-            return "hardlinked"
-        except OSError:
-            pass  # Cross-volume or unsupported filesystem; fall back to atomic copy.
+    if action in {"LINK", "UPDATE_LINK"}:
+        allow_posix = bool(
+            _allow_posix_hardlink_for_tests
+            or globals().get("_allow_posix_hardlink_for_tests", False)
+        )
+        if allow_posix or hardlink_execution_issue(source, dest) is None:
+            if should_overwrite:
+                tmp = _temp_sibling_path(dest)
+                tmp_p = _fs_path(tmp)
+                try:
+                    os.link(src_p, tmp_p)
+                    last_perm: PermissionError | None = None
+                    for delay in (0.0, 0.05, 0.15, 0.3):
+                        if delay > 0:
+                            time.sleep(delay)
+                        try:
+                            os.replace(tmp_p, dst_p)
+                            last_perm = None
+                            break
+                        except PermissionError as exc:
+                            last_perm = exc
+                    if last_perm is not None:
+                        raise last_perm
+                    return "hardlinked"
+                except OSError:
+                    _safe_unlink(tmp)
+            else:
+                try:
+                    os.link(src_p, dst_p)
+                    return "hardlinked"
+                except OSError:
+                    pass  # Cross-volume or unsupported filesystem; fall back to atomic copy.
     _copy_file_atomic(source, dest)
     return "copied"
 
 
-def _transfer_tree(source: Path, dest: Path, action: str) -> str:
+def _transfer_tree(
+    source: Path,
+    dest: Path,
+    action: str,
+    *,
+    _allow_posix_hardlink_for_tests: bool = False,
+) -> str:
     if action == "MOVE":
         if _fs_path(dest).exists():
             return "skipped-exists"
@@ -302,7 +363,15 @@ def _transfer_tree(source: Path, dest: Path, action: str) -> str:
             src_file = dir_p / filename
             dst_file = target_dir / filename
             try:
-                status = _transfer_file(src_file, dst_file, file_action)
+                if _allow_posix_hardlink_for_tests:
+                    status = _transfer_file(
+                        src_file,
+                        dst_file,
+                        file_action,
+                        _allow_posix_hardlink_for_tests=True,
+                    )
+                else:
+                    status = _transfer_file(src_file, dst_file, file_action)
                 succeeded += 1
                 if status == "copied" and result == "hardlinked":
                     result = "copied"
@@ -458,7 +527,7 @@ def compute_size_estimates(
             transfer.size_bytes = size
             exists_in_dest = (
                 dest_dir_exists
-                and transfer.action not in {"UPDATE", "REMOVE"}
+                and transfer.action not in {"UPDATE", "UPDATE_LINK", "REMOVE"}
                 and transfer.dest.exists()
             )
             transfer.already_exists = exists_in_dest
@@ -471,7 +540,7 @@ def compute_size_estimates(
                 table_new += size
             elif transfer.action == "MOVE":
                 estimate.move_bytes += size
-            elif transfer.action == "LINK":
+            elif transfer.action in {"LINK", "UPDATE_LINK"}:
                 estimate.link_bytes += size
             elif transfer.action in {"CREATE", "UPDATE", "EXTRACT"}:
                 estimate.create_bytes += size
@@ -502,7 +571,7 @@ def detect_existing_migrations(
         missing_dest = sum(
             1
             for tr in plan.transfers
-            if tr.action in {"UPDATE", "REMOVE"}
+            if tr.action in {"UPDATE", "UPDATE_LINK", "REMOVE"}
             or not tr.dest.exists()
             or (tr.kind == "pac_convert" and not tr.dest.with_suffix(".pal").exists())
         )

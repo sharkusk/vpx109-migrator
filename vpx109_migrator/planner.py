@@ -2161,6 +2161,11 @@ def _media_needs_update(source: Path, dest: Path) -> bool:
     if not dest.is_file():
         return False
     try:
+        if os.path.samefile(source, dest):
+            return False
+    except OSError:
+        pass
+    try:
         src_st = source.stat()
         dst_st = dest.stat()
     except OSError:
@@ -2215,9 +2220,11 @@ def _plan_media(
             dest_name = f"({label}) {plan.stem}{extra_suffix}{path.suffix}"
             dest_path = plan.dest_dir / "medias" / dest_name
             if update_existing and _media_needs_update(path, dest_path):
-                _add(plan, "UPDATE", path, dest_path, "media", "updated in Popper")
+                upd_action = "UPDATE_LINK" if cabinet.hardlink_media else "UPDATE"
+                _add(plan, upd_action, path, dest_path, "media", "updated in Popper")
             else:
-                _add(plan, "COPY", path, dest_path, "media")
+                add_action = "LINK" if cabinet.hardlink_media else "COPY"
+                _add(plan, add_action, path, dest_path, "media")
             found_types.add(label)
     for required in ("Backglass", "Playfield", "Wheel"):
         if required not in found_types:
@@ -2225,7 +2232,10 @@ def _plan_media(
 
 
 def apply_share_policy(
-    plans: Sequence[TablePlan], move: bool, hardlink: bool = False
+    plans: Sequence[TablePlan],
+    move: bool,
+    hardlink: bool = False,
+    hardlink_media: bool | None = None,
 ) -> bool:
     """Decide COPY vs MOVE vs LINK for every planned file.
 
@@ -2248,11 +2258,18 @@ def apply_share_policy(
     for plan in plans:
         plan.shared_overrides.clear()
         for transfer in plan.transfers:
-            if transfer.source is None or transfer.action in {"CREATE", "UPDATE", "EXTRACT", "REMOVE"}:
+            if transfer.source is None or transfer.action in {"CREATE", "UPDATE", "UPDATE_LINK", "EXTRACT", "REMOVE"}:
                 continue
             shared = counts.get(source_key(transfer.source), 0) > 1
             transfer.shared = shared
-            if hardlink and transfer.kind not in MUTABLE_KINDS:
+            keep_media_link = (
+                transfer.kind == "media"
+                and (
+                    hardlink_media is True
+                    or (hardlink_media is None and not hardlink and transfer.action == "LINK")
+                )
+            )
+            if (hardlink and transfer.kind not in MUTABLE_KINDS) or keep_media_link:
                 transfer.action = "LINK"
             elif effective_move and not shared and transfer.kind not in {"vpreg", "pup_fulldmd", "nix_bg"}:
                 transfer.action = "MOVE"
@@ -2544,6 +2561,7 @@ class Cabinet:
     rom_overrides: dict[str, str] = field(default_factory=dict)
     pup_overrides: dict[str, str] = field(default_factory=dict)
     copy_media: bool = True
+    hardlink_media: bool = False
     update_media: bool = False
     title_sort_style: str = "preserve"
     prefer_vpxtool: bool = False
@@ -2776,6 +2794,7 @@ class Cabinet:
                 else {}
             ),
             copy_media=copy_media,
+            hardlink_media=bool(getattr(args, "hardlink_media", False)),
             update_media=bool(getattr(args, "update_media", False)),
             title_sort_style=str(getattr(args, "title_sort_style", "preserve") or "preserve"),
             prefer_vpxtool=bool(args.vpxtool),

@@ -177,6 +177,12 @@ def run_ui_self_test() -> int:
                 with urllib.request.urlopen(req) as r:
                     return json.loads(r.read().decode("utf-8"))
 
+            # 2b. Verify GET /api/state exposes media_hardlink_issue and options["hardlink_media"]
+            with urllib.request.urlopen(base + "/api/state") as r:
+                init_st = json.loads(r.read().decode("utf-8"))
+            assert "media_hardlink_issue" in init_st, init_st
+            assert init_st["options"].get("hardlink_media") is False, init_st["options"]
+
             # 3. Discover cabinet under temp root (and auto-suggest sibling destination)
             disc = post_json("/api/discover", {"scan_root": str(root)})
             assert Path(disc["paths"]["source_tables"]) == tables_dir
@@ -925,9 +931,13 @@ def run_ui_self_test() -> int:
                     "popper_media": str(pop_media),
                     "popper_db": str(popper_db),
                     "dest_tables": str(dest_dir),
+                    "hardlink_media": True,
+                    "dedup_identical_hardlinks": True,
                 },
             )
             assert ms_prev["summary"]["to_109"] >= 1 and ms_prev["summary"]["to_popper"] >= 1, ms_prev
+            assert ms_prev["hardlink_media"] is True and ms_prev["dedup_identical_hardlinks"] is True, ms_prev
+            assert "hardlink_dedup" in ms_prev["summary"] and "reclaimable_bytes" in ms_prev["summary"], ms_prev
 
             ms_exec = post_json(
                 "/api/manage109/media-sync/execute",
