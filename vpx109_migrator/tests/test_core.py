@@ -5390,6 +5390,23 @@ def run_self_test() -> int:
             t.folder_name: t for t in scan_109_tables(manual_alias_dest, m109_alias_ctx)
         }
         alt_t2 = scanned_alias_2["AC-DC AltColor (Stern 2012)"]
+        # After mirroring vni/acd_170h + serum/acd_170h, clearing alias still flags missing acd_170h.zip while acd_170hc.zip is present
         assert alt_t2.rom_alias_target == "" and alt_t2.rom_variant_offer is not None, alt_t2
+
+        # 25j. Split-set parent ROM (e.g. Firepower/Aerosmith: frpwr_l7.zip + parent frpwr_l6.zip) must NOT trigger a false ROM Alias offer
+        fp_dir = manual_alias_dest / "Aerosmith (Original 2019)"
+        (fp_dir / "pinmame" / "roms").mkdir(parents=True, exist_ok=True)
+        (fp_dir / "pinmame" / "roms" / "frpwr_l7.zip").write_bytes(b"PK\x05\x06" + b"\x00" * 18)
+        (fp_dir / "pinmame" / "roms" / "frpwr_l6.zip").write_bytes(b"PK\x05\x06" + b"\x00" * 18)
+        fp_vpx = build_compound_file(
+            {"GameStg": {"GameData": b'Const cGameName = "frpwr_l7"\n'}}
+        )
+        (fp_dir / "Aerosmith (Original 2019).vpx").write_bytes(fp_vpx)
+        scanned_fp = {
+            t.folder_name: t for t in scan_109_tables(manual_alias_dest, m109_alias_ctx, only=["Aerosmith (Original 2019)"])
+        }
+        fp_t = scanned_fp["Aerosmith (Original 2019)"]
+        assert fp_t.rom == "frpwr_l7", fp_t
+        assert fp_t.rom_variant_offer is None, fp_t.rom_variant_offer
     print("self-test passed")
     return 0

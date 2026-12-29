@@ -1227,10 +1227,11 @@ def _shares_rom_prefix(cand: str, script_rom: str) -> bool:
 
 
 def _collect_local_color_rom_names(dest_dir: Path | None) -> list[str]:
-    """Return subfolder names under ``serum/``, ``vni/``, and ``pinmame/altcolor/``."""
+    """Return subfolder names under ``serum/``, ``vni/``, and ``pinmame/altcolor/`` containing color files."""
 
     if dest_dir is None or not dest_dir.is_dir():
         return []
+    color_exts = {".cromc", ".crz", ".pal", ".vni", ".pac"}
     roots: list[Path] = []
     for sub_name in ("serum", "vni"):
         sub_dir = _find_child_ci(dest_dir, sub_name, want_dir=True)
@@ -1245,7 +1246,16 @@ def _collect_local_color_rom_names(dest_dir: Path | None) -> list[str]:
     for root in roots:
         try:
             for entry in sorted(root.iterdir(), key=lambda p: p.name.casefold()):
-                if entry.is_dir():
+                if not entry.is_dir():
+                    continue
+                try:
+                    has_asset = any(
+                        f.is_file() and f.suffix.casefold() in color_exts
+                        for f in entry.iterdir()
+                    )
+                except OSError:
+                    has_asset = False
+                if has_asset:
                     names.append(entry.name)
         except OSError:
             pass
@@ -1368,7 +1378,9 @@ def _detect_existing_rom_variant(
     info_rom_cf = _add_cand(info_rom)
 
     # 2) Subfolder names under dest_dir/serum, dest_dir/vni, and dest_dir/pinmame/altcolor
-    for cname in _collect_local_color_rom_names(dest_dir):
+    all_color_names = _collect_local_color_rom_names(dest_dir)
+    has_script_color = any(cname.strip().casefold() == script_cf for cname in all_color_names)
+    for cname in all_color_names:
         cf = _add_cand(cname, prefer_case=True)
         if cf:
             color_cands.add(cf)
@@ -1380,7 +1392,9 @@ def _detect_existing_rom_variant(
         if pinmame_dir is not None
         else None
     )
-    for stem_cf, zpath in _scan_zip_dir(roms_dir).items():
+    local_zips = _scan_zip_dir(roms_dir)
+    has_script_zip = script_cf in local_zips
+    for stem_cf, zpath in local_zips.items():
         if stem_cf == script_cf:
             continue
         cf = _add_cand(zpath.stem, prefer_case=True)
@@ -1414,7 +1428,17 @@ def _detect_existing_rom_variant(
         in_info = cf == info_rom_cf
         in_alias = cf in alias_cands
         prefix_ok = _shares_rom_prefix(orig_name, script_clean)
-        if not (prefix_ok or (has_color and has_zip)):
+        if not (prefix_ok or (has_color and has_zip) or in_alias):
+            continue
+        # Avoid false positives on PinMAME split-set parent ROMs (e.g. frpwr_l6.zip alongside frpwr_l7.zip):
+        # only suggest an alias when there is an unmirrored colorization, a missing script ROM zip,
+        # or an existing explicit alias entry.
+        qualifies = (
+            (has_color and not has_script_color)
+            or (not has_script_zip and has_zip)
+            or in_alias
+        )
+        if not qualifies:
             continue
         rank = (
             1 if (has_color and has_zip) else 0,
@@ -1432,17 +1456,25 @@ def _detect_existing_rom_variant(
 
     scored.sort(key=lambda item: item[0], reverse=True)
     _best_rank, best_cand, has_color, has_zip = scored[0]
-    kind_desc = "colorized" if has_color else "variant"
+    if has_color:
+        reason = (
+            f"Colorization for '{best_cand}' found while .vpx requests '{script_clean}'"
+        )
+    elif not has_script_zip:
+        reason = (
+            f"'{script_clean}.zip' is missing while variant ROM '{best_cand}.zip' is present"
+        )
+    else:
+        reason = (
+            f"Existing table aliases '{script_clean}' to '{best_cand}'"
+        )
     return {
         "script_rom": script_clean,
         "existing_rom": best_cand,
         "alias_line": f"{script_clean},{best_cand}",
         "has_colorization": bool(has_color),
         "has_rom_zip": bool(has_zip),
-        "reason": (
-            f"Existing table uses {kind_desc} ROM '{best_cand}' "
-            f"while new .vpx script requests '{script_clean}'"
-        ),
+        "reason": reason,
     }
 
 

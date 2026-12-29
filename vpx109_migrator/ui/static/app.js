@@ -2641,6 +2641,7 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
       else if (m109Filter === 'global-default' && !['global-default-dmd', 'global-default-nodmd'].includes(t.scoreview_mode)) return false;
       else if (m109Filter === 'no-dmd' && t.has_dmd) return false;
       else if (m109Filter === 'pac' && !t.has_pac_only) return false;
+      else if (m109Filter === 'rom-alias' && !(t.rom_variant_offer && !t.rom_alias_target)) return false;
       else if (m109Filter === 'vps-update' && !(t.vps_status && t.vps_status.matched_update_available)) return false;
       else if (m109Filter === 'vps-alt' && !(t.vps_status && t.vps_status.alt_newer_available)) return false;
       else if (m109Filter === 'vps-unlinked' && (t.vps_status && t.vps_status.linked)) return false;
@@ -2695,6 +2696,7 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
     const gdCnt = m109Tables.filter((t) => ['global-default-dmd', 'global-default-nodmd'].includes(t.scoreview_mode)).length;
     const noDmdCnt = m109Tables.filter((t) => !t.has_dmd).length;
     const pacCnt = m109Tables.filter((t) => t.has_pac_only).length;
+    const aliasCnt = m109Tables.filter((t) => t.rom_variant_offer && !t.rom_alias_target).length;
     const vpsUpdCnt = m109Tables.filter((t) => t.vps_status && t.vps_status.matched_update_available).length;
     const vpsAltCnt = m109Tables.filter((t) => t.vps_status && t.vps_status.alt_newer_available).length;
     const vpsUnlinkedCnt = m109Tables.filter((t) => !t.vps_status || !t.vps_status.linked).length;
@@ -2710,6 +2712,7 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
       ['global-default', `Global Default (${gdCnt})`],
       ['no-dmd', `No-DMD (${noDmdCnt})`],
     ];
+    if (aliasCnt > 0) pills.push(['rom-alias', `ROM Alias (${aliasCnt})`]);
     if (pacCnt > 0) pills.push(['pac', `.pac (${pacCnt})`]);
     pillsWrap.innerHTML = pills.map(([id, label]) =>
       `<button type="button" class="pill ${m109Filter === id ? 'active' : ''}" data-m109-filter="${esc(id)}">${esc(label)}</button>`
@@ -3132,10 +3135,12 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
       if (tbl.rom_alias_target) {
         aliasStatusHtml = `<div class="row" style="gap:6px; align-items:center;"><span class="badge b-ok">Alias: ${esc(lhsDefault)} &rarr; ${esc(tbl.rom_alias_target)}</span></div>`;
       } else if (offer && offer.existing_rom && offer.script_rom) {
-        const reasonExtra = offer.has_colorization ? ' (with colorization)' : '';
+        const offerTitle = offer.has_colorization
+          ? `Color ROM ${offer.existing_rom} detected`
+          : `Variant ROM ${offer.existing_rom} detected (missing ${offer.script_rom}.zip)`;
         aliasStatusHtml = `
           <div class="insp-rom-alias-offer">
-            <div><strong style="color:var(--accent);">Color/variant ROM ${esc(offer.existing_rom)} detected${esc(reasonExtra)}</strong></div>
+            <div><strong style="color:var(--accent);">${esc(offerTitle)}</strong></div>
             <button type="button" class="btn-primary btn-sm" id="insp-btn-quick-rom-alias">Alias ${esc(offer.script_rom)} &rarr; ${esc(offer.existing_rom)}</button>
           </div>
         `;
@@ -3658,8 +3663,19 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
       const checked = m109Selected.has(t.stem) ? 'checked' : '';
       const activeCls = t.stem === m109ActiveStem ? 'is-active' : '';
       const subBits = [];
-      if (t.rom) subBits.push(`<code>${esc(t.rom)}</code>`);
-      else if (!t.has_dmd) subBits.push('<span>EM / No-DMD</span>');
+      if (t.rom) {
+        subBits.push(
+          t.rom_alias_target
+            ? `<code>${esc(t.rom)} &rarr; ${esc(t.rom_alias_target)}</code>`
+            : `<code>${esc(t.rom)}</code>`
+        );
+      } else if (!t.has_dmd) {
+        subBits.push('<span>EM / No-DMD</span>');
+      }
+      if (t.rom_variant_offer && !t.rom_alias_target) {
+        const offerTip = t.rom_variant_offer.reason || `Alias ${t.rom_variant_offer.script_rom} -> ${t.rom_variant_offer.existing_rom}`;
+        subBits.push(`<span class="badge b-warn" title="${esc(offerTip)}">ROM Alias</span>`);
+      }
       if (t.has_pac_only) subBits.push('<span class="badge b-warn">.pac</span>');
       if ((t.long_path_count || 0) > 0) subBits.push('<span class="badge b-warn">260+ path</span>');
       if (t.vps_status && t.vps_status.matched_update_available) {
