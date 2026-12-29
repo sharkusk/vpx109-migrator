@@ -2477,15 +2477,18 @@ def plan_table_install(
         fill_blank_only=bool(fill_blank_only),
     )
 
-    actions.append(
-        {
-            "action": "WRITE_INFO",
-            "kind": "info",
-            "source": "",
-            "dest": str(info_path),
-            "note": f"Update {info_path.name}",
-        }
-    )
+    if active or actions:
+        actions.append(
+            {
+                "action": "WRITE_INFO",
+                "kind": "info",
+                "source": "",
+                "dest": str(info_path),
+                "note": f"Update {info_path.name}",
+            }
+        )
+    else:
+        warnings.append("No files staged to install or upgrade.")
 
     # Path length validation
     warnings.extend(_check_planned_path_lengths(actions, dest_dir))

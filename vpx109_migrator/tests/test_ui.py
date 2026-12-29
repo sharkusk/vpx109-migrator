@@ -1227,6 +1227,10 @@ def run_ui_self_test() -> int:
             )
             assert tz_exec["result"]["ok"] is True, tz_exec
             assert (dest_dir / "Twilight Zone, The (Bally 1993)" / "The Twilight Zone.vpx").is_file()
+            # Previewing right after completion (0 staged items) must produce no actions (no spurious WRITE_INFO)
+            tz_empty_prev = post_json("/api/install/session/preview", {"update_popper": False})
+            assert tz_empty_prev["plan"]["actions"] == [], tz_empty_prev["plan"]
+            assert any("No files staged" in w for w in (tz_empty_prev["plan"].get("warnings") or [])), tz_empty_prev["plan"]
             post_json("/api/install/session/stop", {})
 
             # Manage 10.9 Rename API (bulk library sort + manual single rename + 400 validation)

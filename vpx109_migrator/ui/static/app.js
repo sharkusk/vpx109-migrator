@@ -7408,12 +7408,34 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
     }
   }
 
+  function syncInstallPreviewButton() {
+    const btn = document.getElementById('btn-inst-preview');
+    if (!btn) return;
+    const enCnt = (instState.items || []).filter((it) => it.enabled !== false).length;
+    btn.disabled = enCnt === 0;
+    if (enCnt === 0) {
+      btn.title = instState.last_completed
+        ? 'Install / upgrade complete. Stage new files or select another table to run another install.'
+        : 'Stage at least one file (via Watch Downloads or + Add Local Files / Archives) to preview an install or upgrade.';
+    } else {
+      btn.title = '';
+    }
+  }
+
   function renderInstallStagedTable() {
     const tbody = document.getElementById('inst-staged-tbody');
     if (!tbody) return;
     const items = instState.items || [];
+    const masterChk = document.getElementById('inst-staged-all');
     if (!items.length) {
-      tbody.innerHTML = '<tr><td colspan="7" class="muted" style="text-align:center; padding:16px;">No files staged yet. Watch Downloads or click <strong>+ Add Local Files / Archives&hellip;</strong></td></tr>';
+      if (masterChk) {
+        masterChk.checked = false;
+        masterChk.indeterminate = false;
+      }
+      tbody.innerHTML = instState.last_completed
+        ? '<tr><td colspan="7" class="muted" style="text-align:center; padding:16px;">Install / upgrade complete. Stage additional files or start another table to run another install.</td></tr>'
+        : '<tr><td colspan="7" class="muted" style="text-align:center; padding:16px;">No files staged yet. Watch Downloads or click <strong>+ Add Local Files / Archives&hellip;</strong></td></tr>';
+      syncInstallPreviewButton();
       return;
     }
     tbody.innerHTML = items.map((it) => {
@@ -7442,7 +7464,6 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
       `;
     }).join('');
 
-    const masterChk = document.getElementById('inst-staged-all');
     if (masterChk) {
       const enCnt = items.filter((it) => it.enabled !== false).length;
       masterChk.checked = items.length > 0 && enCnt === items.length;
@@ -7461,6 +7482,7 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
     tbody.querySelectorAll('.btn-inst-rm-item').forEach((btn) => {
       btn.addEventListener('click', () => updateStagedItem(btn.dataset.itemId, { remove: true }));
     });
+    syncInstallPreviewButton();
   }
 
   async function updateStagedItem(itemId, patch) {
@@ -7784,6 +7806,12 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
 
   async function openInstallPreviewModal() {
     hideBanner();
+    const enCnt = (instState.items || []).filter((it) => it.enabled !== false).length;
+    if (enCnt === 0) {
+      showBanner('No files are staged. Add or enable at least one file before previewing an install or upgrade.', 'info');
+      syncInstallPreviewButton();
+      return;
+    }
     const modal = document.getElementById('install-preview-modal');
     const detEl = document.getElementById('install-preview-details');
     const goBtn = document.getElementById('btn-install-confirm-go');
