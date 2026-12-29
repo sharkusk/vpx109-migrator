@@ -4818,15 +4818,18 @@ class MigratorAppState:
         *,
         mode: str = "bulk",
         style: str = "library",
+        library_sort: bool | None = None,
+        vps_only: bool = False,
         stems: Sequence[str] | None = None,
         old_folder: str = "",
         new_folder: str = "",
+        renames: Sequence[dict[str, str]] | None = None,
         rename_table_media: bool = True,
         rename_popper_media: bool = True,
         update_info: bool = True,
         title_sort_style: str | None = None,
     ) -> dict[str, Any]:
-        """Build a dry-run preview plan for single or bulk VPX 10.9 table folder renames."""
+        """Build a dry-run preview plan for single, bulk, normalize, or custom VPX 10.9 table renames."""
         dest = self._resolve_active_dest_tables()
         if not dest.is_dir():
             raise ValueError(f"VPX 10.9 Tables folder does not exist: {dest}")
@@ -4834,7 +4837,62 @@ class MigratorAppState:
         pmedia = self._resolved_popper_media()
 
         eff_mode = str(mode or "bulk").strip().casefold()
-        if eff_mode == "single":
+        has_custom_renames = renames is not None and len(renames) > 0
+        if eff_mode == "custom" or has_custom_renames:
+            if not renames:
+                raise ValueError("renames list is required for custom table rename.")
+            pairs: list[tuple[str, str]] = []
+            for idx, row in enumerate(renames):
+                if not isinstance(row, dict):
+                    raise ValueError(
+                        f"renames[{idx}] must be an object with old_folder and new_folder."
+                    )
+                old_f = str(row.get("old_folder") or "").strip()
+                new_f = str(row.get("new_folder") or "").strip()
+                if not old_f or not new_f:
+                    raise ValueError(
+                        f"renames[{idx}] requires non-empty old_folder and new_folder."
+                    )
+                pairs.append((old_f, new_f))
+            with self.lock:
+                opt_lib_sort = bool(self.options.get("library_sort_tables", False))
+            if title_sort_style is not None and title_sort_style.strip():
+                eff_title_style = title_sort_style.strip().lower()
+            elif library_sort is not None:
+                eff_title_style = "library" if library_sort else "strict"
+            else:
+                eff_title_style = "library" if opt_lib_sort else "preserve"
+            plan = core.plan_table_renames(
+                dest,
+                pairs,
+                popper_db=db,
+                popper_media=pmedia,
+                rename_table_media=bool(rename_table_media),
+                rename_popper_media=bool(rename_popper_media),
+                update_info=bool(update_info),
+                title_sort_style=eff_title_style,
+            )
+        elif eff_mode == "normalize":
+            with self.lock:
+                ctx = self.manage109_ctx
+                opt_lib_sort = bool(self.options.get("library_sort_tables", False))
+            eff_lib_sort = bool(library_sort) if library_sort is not None else opt_lib_sort
+            vps_cat = ctx.vps_catalog if ctx is not None else None
+            if vps_cat is None:
+                vps_cat = self._get_vps_catalog(dest)
+            plan = core.plan_bulk_normalize_renames(
+                dest,
+                library_sort=eff_lib_sort,
+                vps_only=bool(vps_only),
+                stems=list(stems or ()),
+                vps_catalog=vps_cat,
+                popper_db=db,
+                popper_media=pmedia,
+                rename_table_media=bool(rename_table_media),
+                rename_popper_media=bool(rename_popper_media),
+                update_info=bool(update_info),
+            )
+        elif eff_mode == "single":
             old_clean = (old_folder or "").strip()
             new_clean = (new_folder or "").strip()
             if not old_clean or not new_clean:
@@ -4868,7 +4926,9 @@ class MigratorAppState:
                 update_info=bool(update_info),
             )
         else:
-            raise ValueError(f"Invalid rename mode: {mode!r} (expected 'single' or 'bulk').")
+            raise ValueError(
+                f"Invalid rename mode: {mode!r} (expected 'single', 'bulk', 'normalize', or 'custom')."
+            )
         return {"plan": plan}
 
     def manage109_rename_execute(
@@ -4876,29 +4936,48 @@ class MigratorAppState:
         *,
         mode: str = "bulk",
         style: str = "library",
+        library_sort: bool | None = None,
+        vps_only: bool = False,
         stems: Sequence[str] | None = None,
         old_folder: str = "",
         new_folder: str = "",
+        renames: Sequence[dict[str, str]] | None = None,
         selected_folders: Sequence[str] | None = None,
         rename_table_media: bool = True,
         rename_popper_media: bool = True,
         update_info: bool = True,
         title_sort_style: str | None = None,
     ) -> dict[str, Any]:
-        """Execute single or bulk VPX 10.9 table folder renames and refresh cached state."""
+        """Execute single, bulk, normalize, or custom VPX 10.9 table renames and refresh cached state."""
         dest = self._resolve_active_dest_tables()
         db = self._resolved_popper_db()
-        preview = self.manage109_rename_preview(
-            mode=mode,
-            style=style,
-            stems=stems,
-            old_folder=old_folder,
-            new_folder=new_folder,
-            rename_table_media=rename_table_media,
-            rename_popper_media=rename_popper_media,
-            update_info=update_info,
-            title_sort_style=title_sort_style,
-        )
+        has_custom_renames = renames is not None and len(renames) > 0
+        if has_custom_renames:
+            preview = self.manage109_rename_preview(
+                mode="custom",
+                library_sort=library_sort,
+                vps_only=vps_only,
+                renames=renames,
+                rename_table_media=rename_table_media,
+                rename_popper_media=rename_popper_media,
+                update_info=update_info,
+                title_sort_style=title_sort_style,
+            )
+        else:
+            preview = self.manage109_rename_preview(
+                mode=mode,
+                style=style,
+                library_sort=library_sort,
+                vps_only=vps_only,
+                stems=stems,
+                old_folder=old_folder,
+                new_folder=new_folder,
+                renames=None,
+                rename_table_media=rename_table_media,
+                rename_popper_media=rename_popper_media,
+                update_info=update_info,
+                title_sort_style=title_sort_style,
+            )
         plan = preview["plan"]
         if selected_folders is not None:
             sel_cf = {str(s).strip().casefold() for s in selected_folders if str(s).strip()}

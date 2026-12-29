@@ -1027,12 +1027,23 @@ def make_handler(state: MigratorAppState, shutdown_fn: Any) -> type[BaseHTTPRequ
                     stems_arg = body.get("stems")
                     if stems_arg is not None and not isinstance(stems_arg, list):
                         raise ValueError("stems must be a list.")
+                    renames_arg = body.get("renames")
+                    if renames_arg is not None and not isinstance(renames_arg, list):
+                        raise ValueError("renames must be a list.")
+                    lib_sort_arg = body.get("library_sort")
                     res = state.manage109_rename_preview(
                         mode=str(body.get("mode") or "bulk"),
                         style=str(body.get("style") or "library"),
+                        library_sort=(
+                            bool(lib_sort_arg)
+                            if ("library_sort" in body and lib_sort_arg is not None)
+                            else None
+                        ),
+                        vps_only=bool(body.get("vps_only", False)),
                         stems=[str(s) for s in stems_arg] if stems_arg is not None else None,
                         old_folder=str(body.get("old_folder") or ""),
                         new_folder=str(body.get("new_folder") or ""),
+                        renames=renames_arg,
                         rename_table_media=bool(body.get("rename_table_media", True)),
                         rename_popper_media=bool(body.get("rename_popper_media", True)),
                         update_info=bool(body.get("update_info", True)),
@@ -1047,12 +1058,23 @@ def make_handler(state: MigratorAppState, shutdown_fn: Any) -> type[BaseHTTPRequ
                     sel_arg = body.get("selected_folders")
                     if sel_arg is not None and not isinstance(sel_arg, list):
                         raise ValueError("selected_folders must be a list.")
+                    renames_arg = body.get("renames")
+                    if renames_arg is not None and not isinstance(renames_arg, list):
+                        raise ValueError("renames must be a list.")
+                    lib_sort_arg = body.get("library_sort")
                     res = state.manage109_rename_execute(
                         mode=str(body.get("mode") or "bulk"),
                         style=str(body.get("style") or "library"),
+                        library_sort=(
+                            bool(lib_sort_arg)
+                            if ("library_sort" in body and lib_sort_arg is not None)
+                            else None
+                        ),
+                        vps_only=bool(body.get("vps_only", False)),
                         stems=[str(s) for s in stems_arg] if stems_arg is not None else None,
                         old_folder=str(body.get("old_folder") or ""),
                         new_folder=str(body.get("new_folder") or ""),
+                        renames=renames_arg,
                         selected_folders=[str(s) for s in sel_arg] if sel_arg is not None else None,
                         rename_table_media=bool(body.get("rename_table_media", True)),
                         rename_popper_media=bool(body.get("rename_popper_media", True)),

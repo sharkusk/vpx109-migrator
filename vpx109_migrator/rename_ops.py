@@ -10,7 +10,12 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Sequence
 
-from .installer import sanitize_folder_name
+from .installer import (
+    extract_folder_variant_suffix,
+    sanitize_folder_name,
+    suggest_folder_name,
+    suggest_variant_tag,
+)
 from .media_sync import VPX_MEDIA_RE
 from .models import (
     _atomic_write_bytes,
@@ -23,18 +28,28 @@ from .popper import (
     _db_has_table,
     _db_table_columns,
     _find_vpx_emulators,
+    _positive_int,
     _text,
     backup_popper_db,
     is_popper_running,
     load_migration_state,
+    load_popper_games,
     save_migration_state,
 )
-from .vps import format_info_title
+from .vps import (
+    VpsCatalog,
+    _normalize_authors,
+    default_vps_cache_dir,
+    format_info_title,
+    read_info_vps_fields,
+)
 
 _MEDIA_PREFIX_RE = re.compile(r"^(\([^)]+\)\s+)(.+)$")
 _NIX_IMAGE_LINE_RE = re.compile(r"^(\s*Image:\s*)(.+?)(\r?\n?)$", re.IGNORECASE)
 _NIX_MEDIA_REF_RE = re.compile(r"^((?:\.[\\/])?medias[\\/])(.+)$", re.IGNORECASE)
 _TRAILING_TAGS_RE = re.compile(r"^(.*?\S)((?:\s*(?:\([^()]+\)|\[[^\[\]]+\]))+)$")
+_TRAILING_BRACKET_ONLY_RE = re.compile(r"\s*\[[^\[\]]+\]\s*$")
+_TRAILING_PAREN_YEAR_RE = re.compile(r"\s*\([^)]*\b(?:19\d{2}|20\d{2})\b[^)]*\)\s*$")
 
 
 def suggest_library_sort_folder(folder_name: str, style: str = "library") -> str:
@@ -811,6 +826,338 @@ def plan_bulk_sort_renames(
     )
 
 
+def _clean_source_title(raw_title: str, manufacturer: str = "") -> str:
+    """Strip duplicated trailing ``(Mfg Year)`` / ``[...]`` suffixes from a metadata title."""
+
+    clean = (raw_title or "").strip()
+    if not clean:
+        return ""
+    mfg_cf = (manufacturer or "").strip().casefold()
+    while True:
+        prev = clean
+        clean = _TRAILING_BRACKET_ONLY_RE.sub("", clean).strip()
+        clean = _TRAILING_PAREN_YEAR_RE.sub("", clean).strip()
+        if mfg_cf and clean.casefold().endswith(f"({mfg_cf})"):
+            clean = clean[: -(len(mfg_cf) + 2)].strip()
+        if clean == prev:
+            break
+    return clean
+
+
+def _lookup_popper_record_for_table(
+    popper_games: dict[str, Any],
+    popper_by_game_name: dict[str, Any],
+    folder_name: str,
+    vpx_name: str,
+    vpx_stem: str,
+) -> Any:
+    if not popper_games:
+        return None
+    candidates: list[str] = []
+    if folder_name and vpx_name:
+        candidates.append(f"{folder_name}\\{vpx_name}".casefold())
+        candidates.append(f"{folder_name}/{vpx_name}".casefold())
+    if vpx_name:
+        candidates.append(vpx_name.casefold())
+    if folder_name:
+        candidates.append(f"{folder_name}.vpx".casefold())
+        candidates.append(folder_name.casefold())
+    if vpx_stem:
+        candidates.append(f"{vpx_stem}.vpx".casefold())
+        candidates.append(vpx_stem.casefold())
+    for key in candidates:
+        rec = popper_games.get(key)
+        if rec is not None:
+            return rec
+    for key in (folder_name.casefold(), vpx_stem.casefold()):
+        if key and key in popper_by_game_name:
+            return popper_by_game_name[key]
+    return None
+
+
+def plan_bulk_normalize_renames(
+    dest_tables: Path,
+    *,
+    library_sort: bool = False,
+    vps_only: bool = False,
+    stems: Sequence[str] = (),
+    vps_catalog: Any = None,
+    popper_db: Path | None = None,
+    popper_media: Path | None = None,
+    rename_table_media: bool = True,
+    rename_popper_media: bool = True,
+    update_info: bool = True,
+) -> dict[str, Any]:
+    """Plan canonical ``Title (Manufacturer Year)`` normalization across VPX 10.9 folders."""
+
+    dest_root = Path(dest_tables)
+    stem_filter = {s.strip().casefold() for s in stems if s and s.strip()}
+
+    popper_games: dict[str, Any] = {}
+    popper_by_game_name: dict[str, Any] = {}
+    if popper_db is not None and Path(popper_db).is_file():
+        popper_games = load_popper_games(Path(popper_db), prefer_109=True)
+        for rec in popper_games.values():
+            gname = (getattr(rec, "game_name", "") or "").strip()
+            if gname:
+                popper_by_game_name.setdefault(gname.casefold(), rec)
+
+    if vps_catalog is None:
+        try:
+            cache_dir = default_vps_cache_dir(dest_root)
+            if (cache_dir / "vpsdb.json").is_file():
+                vps_catalog = VpsCatalog.from_cache(cache_dir)
+        except (OSError, ValueError, TypeError):
+            vps_catalog = None
+
+    eff_style = "library" if library_sort else "strict"
+
+    children: list[Path] = []
+    if dest_root.is_dir():
+        try:
+            children = sorted(
+                (p for p in dest_root.iterdir() if p.is_dir()),
+                key=lambda p: p.name.casefold(),
+            )
+        except OSError:
+            children = []
+
+    all_existing_dir_names_cf = {p.name.casefold() for p in children}
+    static_occupants: set[str] = set()
+    candidates: list[dict[str, Any]] = []
+
+    for folder in children:
+        folder_cf = folder.name.casefold()
+        vpx_path = _find_primary_vpx(folder)
+        if vpx_path is None:
+            static_occupants.add(folder_cf)
+            continue
+
+        vpx_name = vpx_path.name
+        vpx_stem = vpx_path.stem
+        existing_variant = extract_folder_variant_suffix(folder.name)
+        _, inspect_info, cur_title = _inspect_info_file(folder, vpx_stem)
+        info_meta = read_info_vps_fields(inspect_info) if inspect_info is not None else {}
+
+        vps_id = str(info_meta.get("vps_id") or "").strip()
+        vps_file_id = str(info_meta.get("vps_file_id") or "").strip()
+        info_authors = list(info_meta.get("authors") or ())
+
+        pop_rec = _lookup_popper_record_for_table(
+            popper_games, popper_by_game_name, folder.name, vpx_name, vpx_stem
+        )
+        pop_authors = list(getattr(pop_rec, "authors", ()) or ()) if pop_rec is not None else []
+
+        title = ""
+        manufacturer = ""
+        year: int | None = None
+        source = ""
+        vps_file_obj: Any = None
+
+        # 1. VPS-DB
+        if vps_id and vps_catalog is not None and hasattr(vps_catalog, "get_game"):
+            game = vps_catalog.get_game(vps_id)
+            if game is not None:
+                g_name = str(
+                    (game.get("name") if isinstance(game, dict) else getattr(game, "name", ""))
+                    or ""
+                ).strip()
+                if g_name:
+                    g_mfg = str(
+                        (
+                            game.get("manufacturer")
+                            if isinstance(game, dict)
+                            else getattr(game, "manufacturer", "")
+                        )
+                        or ""
+                    ).strip()
+                    g_year = _positive_int(
+                        game.get("year") if isinstance(game, dict) else getattr(game, "year", None)
+                    )
+                    matched_file: Any = None
+                    if vps_file_id and hasattr(vps_catalog, "get_table_file"):
+                        tf_res = vps_catalog.get_table_file(vps_file_id)
+                        if (
+                            isinstance(tf_res, tuple)
+                            and len(tf_res) == 2
+                            and isinstance(tf_res[1], dict)
+                        ):
+                            tf_game, tf_obj = tf_res
+                            tf_gid = (
+                                str(tf_game.get("id") or "")
+                                if isinstance(tf_game, dict)
+                                else str(getattr(tf_game, "id", "") or "")
+                            )
+                            if not tf_gid or tf_gid.casefold() == vps_id.casefold():
+                                matched_file = tf_obj
+                    title = g_name
+                    manufacturer = g_mfg
+                    year = g_year
+                    source = "vps"
+                    vps_file_obj = matched_file
+
+        # 2. .info metadata (only when not vps_only)
+        if not source and not vps_only:
+            i_title = str(info_meta.get("title") or "").strip()
+            i_mfg = str(info_meta.get("manufacturer") or "").strip()
+            i_year = _positive_int(info_meta.get("year"))
+            if i_title and i_mfg and i_year:
+                clean_i = _clean_source_title(i_title, i_mfg)
+                if clean_i:
+                    if not library_sort:
+                        clean_i = format_info_title(clean_i, "strict") or clean_i
+                    title = clean_i
+                    manufacturer = i_mfg
+                    year = i_year
+                    source = "info"
+
+        # 3. Popper DB (only when not vps_only)
+        if not source and not vps_only and pop_rec is not None:
+            p_title = (
+                getattr(pop_rec, "display", "") or getattr(pop_rec, "title", "") or ""
+            ).strip()
+            p_mfg = (getattr(pop_rec, "manufacturer", "") or "").strip()
+            p_year = _positive_int(getattr(pop_rec, "year", None))
+            if p_title and p_mfg and p_year:
+                clean_p = _clean_source_title(p_title, p_mfg)
+                if clean_p:
+                    if not library_sort:
+                        clean_p = format_info_title(clean_p, "strict") or clean_p
+                    title = clean_p
+                    manufacturer = p_mfg
+                    year = p_year
+                    source = "popper"
+
+        # 4. Otherwise skip (do NOT auto-guess from raw filename)
+        if not source:
+            static_occupants.add(folder_cf)
+            continue
+
+        base_cand = suggest_folder_name(
+            title=title,
+            manufacturer=manufacturer,
+            year=year,
+            library_sort=bool(library_sort),
+        )
+        if existing_variant:
+            if not base_cand.casefold().endswith(existing_variant.casefold()):
+                target = sanitize_folder_name(f"{base_cand} {existing_variant}")
+            else:
+                target = base_cand
+        else:
+            target = base_cand
+
+        in_filter = not stem_filter or folder_cf in stem_filter
+        if not in_filter:
+            static_occupants.add(folder_cf)
+
+        candidates.append(
+            {
+                "folder_name": folder.name,
+                "folder_cf": folder_cf,
+                "vpx_stem": vpx_stem,
+                "cur_title": cur_title,
+                "title": title,
+                "source": source,
+                "vps_file_obj": vps_file_obj,
+                "info_authors": info_authors,
+                "pop_authors": pop_authors,
+                "existing_variant": existing_variant,
+                "base_cand": base_cand,
+                "target": target,
+                "auto_variant": False,
+                "in_filter": in_filter,
+            }
+        )
+
+    # Duplicate-game collision disambiguation across ALL tables in dest_tables
+    groups: dict[str, list[dict[str, Any]]] = {}
+    for cand in candidates:
+        groups.setdefault(cand["target"].casefold(), []).append(cand)
+
+    colliding_keys: set[str] = set()
+    for key, grp in groups.items():
+        if len(grp) >= 2:
+            colliding_keys.add(key)
+        elif key in static_occupants and any(c["folder_cf"] != key for c in grp):
+            colliding_keys.add(key)
+
+    claimed_targets: set[str] = set(static_occupants)
+    for key, grp in groups.items():
+        for cand in grp:
+            if not cand["in_filter"]:
+                continue
+            if key not in colliding_keys or cand["existing_variant"]:
+                claimed_targets.add(cand["target"].casefold())
+
+    for key in sorted(colliding_keys):
+        for cand in groups[key]:
+            if not cand["in_filter"] or cand["existing_variant"]:
+                continue
+            tf_obj = cand["vps_file_obj"]
+            tf_comment = str(tf_obj.get("comment") or "") if isinstance(tf_obj, dict) else ""
+            tf_authors = _normalize_authors(tf_obj.get("authors")) if isinstance(tf_obj, dict) else []
+            tf_features = (
+                [str(f) for f in (tf_obj.get("features") or ()) if f]
+                if isinstance(tf_obj, dict)
+                else []
+            )
+            eff_authors = tf_authors or cand["info_authors"] or cand["pop_authors"]
+            tag = suggest_variant_tag(
+                comment=tf_comment,
+                authors=eff_authors,
+                features=tf_features,
+                vpx_stem=cand["vpx_stem"],
+                base_title=cand["title"],
+            )
+            occupied_other = claimed_targets | (all_existing_dir_names_cf - {cand["folder_cf"]})
+            idx = 1
+            while True:
+                suffix = f"[{tag}]" if idx == 1 else f"[{tag} {idx}]"
+                attempt = sanitize_folder_name(f"{cand['base_cand']} {suffix}")
+                if attempt.casefold() not in occupied_other:
+                    cand["target"] = attempt
+                    cand["auto_variant"] = True
+                    claimed_targets.add(attempt.casefold())
+                    break
+                idx += 1
+
+    pairs: list[tuple[str, str]] = []
+    source_by_old: dict[str, str] = {}
+    auto_variant_by_old: dict[str, bool] = {}
+    for cand in candidates:
+        if not cand["in_filter"]:
+            continue
+        folder_name = cand["folder_name"]
+        target = cand["target"]
+        include = target != folder_name
+        cur_title = cand["cur_title"]
+        if not include and update_info and cur_title:
+            if format_info_title(cur_title, eff_style) != cur_title:
+                include = True
+        if include:
+            pairs.append((folder_name, target))
+            cf = folder_name.casefold()
+            source_by_old[cf] = cand["source"]
+            auto_variant_by_old[cf] = bool(cand["auto_variant"])
+
+    plan = plan_table_renames(
+        dest_root,
+        pairs,
+        popper_db=popper_db,
+        popper_media=popper_media,
+        rename_table_media=rename_table_media,
+        rename_popper_media=rename_popper_media,
+        update_info=update_info,
+        title_sort_style=eff_style,
+    )
+    for item in plan.get("items") or []:
+        old_cf = str(item.get("old_folder") or "").strip().casefold()
+        item["source"] = source_by_old.get(old_cf, "")
+        item["auto_variant"] = bool(auto_variant_by_old.get(old_cf, False))
+    return plan
+
+
 def execute_table_renames(
     plan: dict[str, Any],
     *,
@@ -1089,6 +1436,7 @@ def execute_table_renames(
 
 __all__ = [
     "execute_table_renames",
+    "plan_bulk_normalize_renames",
     "plan_bulk_sort_renames",
     "plan_table_renames",
     "suggest_library_sort_folder",

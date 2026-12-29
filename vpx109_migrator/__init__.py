@@ -476,6 +476,7 @@ from .media_sync import (
 )
 from .rename_ops import (
     execute_table_renames,
+    plan_bulk_normalize_renames,
     plan_bulk_sort_renames,
     plan_table_renames,
     suggest_library_sort_folder,

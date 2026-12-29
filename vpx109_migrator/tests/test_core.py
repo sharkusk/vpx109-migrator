@@ -110,6 +110,7 @@ from ..installer import (
 )
 from ..rename_ops import (
     execute_table_renames,
+    plan_bulk_normalize_renames,
     plan_bulk_sort_renames,
     plan_table_renames,
     suggest_library_sort_folder,
@@ -6690,5 +6691,213 @@ def run_self_test() -> int:
         assert single_exec["failed_count"] == 0 and single_exec["renamed_dirs"] == 1
         assert (ren_dest / taf_old_name / "TAF_VPW_v2.vpx").is_file()
         assert json.loads((ren_dest / taf_old_name / f"{taf_old_name}.info").read_text(encoding="utf-8"))["Info"]["Title"] == "The Addams Family"
+
+        # Bulk canonical Title (Manufacturer Year) normalization (VPS -> .info -> Popper cascade + duplicate disambiguation)
+        norm_root = exe_root / "normalize_e2e"
+        norm_dest = norm_root / "VP109" / "Tables"
+        norm_dest.mkdir(parents=True, exist_ok=True)
+        norm_vps_catalog = VpsCatalog(
+            [
+                {
+                    "id": "tommy1994",
+                    "name": "The Who's Tommy Pinball Wizard",
+                    "manufacturer": "Data East",
+                    "year": 1994,
+                    "tableFiles": [
+                        {
+                            "id": "tf_tommy_vpw",
+                            "authors": ["VPW"],
+                            "version": "1.2.1",
+                            "tableFormat": "VPX",
+                            "comment": "VPW Mod",
+                        }
+                    ],
+                },
+                {
+                    "id": "cc1998",
+                    "name": "Cactus Canyon",
+                    "manufacturer": "Bally",
+                    "year": 1998,
+                    "tableFiles": [
+                        {
+                            "id": "tf_cc_vpw",
+                            "authors": ["VPW"],
+                            "version": "1.0",
+                            "tableFormat": "VPX",
+                            "comment": "VPW release",
+                        },
+                        {
+                            "id": "tf_cc_vr",
+                            "authors": ["Sixtoe"],
+                            "version": "1.1",
+                            "tableFormat": "VPX",
+                            "features": ["VR"],
+                            "comment": "VR Room",
+                        },
+                    ],
+                },
+            ]
+        )
+
+        # 1. VPS-linked messy folder -> library-sorted canonical name
+        t_tommy = norm_dest / "The Who's Tommy Pinball Wizard (Data East 1994) VPWMod 1.2.1"
+        t_tommy.mkdir(parents=True, exist_ok=True)
+        (t_tommy / "Tommy_VPW.vpx").write_bytes(build_compound_file({"GameStg": {"GameData": b""}}))
+        (t_tommy / f"{t_tommy.name}.info").write_text(
+            json.dumps(
+                {
+                    "Info": {
+                        "Title": "The Who's Tommy Pinball Wizard",
+                        "VPSId": "tommy1994",
+                        "VPSFileId": "tf_tommy_vpw",
+                    }
+                },
+                indent=2,
+            ),
+            encoding="utf-8",
+        )
+
+        # 1b. VPS-linked messy folder preserving existing [B&W Mod] variant suffix
+        t_tommy_bw = norm_dest / "Tommy_BW_1994 [B&W Mod]"
+        t_tommy_bw.mkdir(parents=True, exist_ok=True)
+        (t_tommy_bw / "Tommy_BW.vpx").write_bytes(build_compound_file({"GameStg": {"GameData": b""}}))
+        (t_tommy_bw / f"{t_tommy_bw.name}.info").write_text(
+            json.dumps(
+                {
+                    "Info": {
+                        "Title": "The Who's Tommy Pinball Wizard",
+                        "VPSId": "tommy1994",
+                    }
+                },
+                indent=2,
+            ),
+            encoding="utf-8",
+        )
+
+        # 2. Unlinked table with complete .info (with duplicated trailing Mfg Year in Title)
+        t_info = norm_dest / "Funhouse_Messy_v3"
+        t_info.mkdir(parents=True, exist_ok=True)
+        (t_info / "Funhouse.vpx").write_bytes(build_compound_file({"GameStg": {"GameData": b""}}))
+        (t_info / f"{t_info.name}.info").write_text(
+            json.dumps(
+                {
+                    "Info": {
+                        "Title": "Funhouse (Williams 1990) [VPW]",
+                        "Manufacturer": "Williams",
+                        "Year": 1990,
+                    }
+                },
+                indent=2,
+            ),
+            encoding="utf-8",
+        )
+
+        # 3. Unlinked table with incomplete .info (missing year & manufacturer) -> must be skipped
+        t_incomplete = norm_dest / "Raw_Messy_Filename_v1"
+        t_incomplete.mkdir(parents=True, exist_ok=True)
+        (t_incomplete / "Raw_Messy_Filename_v1.vpx").write_bytes(build_compound_file({"GameStg": {"GameData": b""}}))
+        (t_incomplete / f"{t_incomplete.name}.info").write_text(
+            json.dumps({"Info": {"Title": "Raw Messy Filename"}}, indent=2),
+            encoding="utf-8",
+        )
+
+        # 4. Unlinked table with no .info, resolved from Popper DB
+        t_pop = norm_dest / "Popper_Only_Messy"
+        t_pop.mkdir(parents=True, exist_ok=True)
+        (t_pop / "Popper_Only_Table.vpx").write_bytes(build_compound_file({"GameStg": {"GameData": b""}}))
+        norm_pop_db = norm_root / "PUPDatabase.db"
+        np_conn = sqlite3.connect(str(norm_pop_db))
+        try:
+            np_conn.executescript(
+                """
+                CREATE TABLE Emulators (EMUID INTEGER PRIMARY KEY, EmuName TEXT, DirGames TEXT, DirMedia TEXT);
+                CREATE TABLE Games (
+                    GameID INTEGER PRIMARY KEY, EMUID INTEGER, GameName TEXT,
+                    GameFileName TEXT, GameDisplay TEXT, Manufact TEXT, GameYear INTEGER,
+                    ROM TEXT, Author TEXT, IPDBNum TEXT, TAGS TEXT, DesignedBy TEXT, CUSTOM2 TEXT,
+                    NumPlayers INTEGER, GameType TEXT, GameTheme TEXT, GAMEVER TEXT, DateUpdated TEXT
+                );
+                CREATE TABLE GamesStats (GameID INTEGER, LastPlayed TEXT, NumberPlays INTEGER, TimePlayedSecs INTEGER);
+                """
+            )
+            np_conn.execute("INSERT INTO Emulators VALUES (1, 'Visual Pinball X 10.9', ?, '')", (str(norm_dest),))
+            np_conn.execute(
+                "INSERT INTO Games (GameID, EMUID, GameName, GameFileName, GameDisplay, Manufact, GameYear) VALUES (1, 1, ?, ?, ?, ?, ?)",
+                (t_pop.name, f"{t_pop.name}\\Popper_Only_Table.vpx", "The Flintstones (Williams 1994)", "Williams", 1994),
+            )
+            np_conn.commit()
+        finally:
+            np_conn.close()
+
+        # 5. Duplicate VPS game: two tables linked to cc1998 -> auto-disambiguated [Variant]
+        t_cc_1 = norm_dest / "Cactus Canyon Old 1"
+        t_cc_1.mkdir(parents=True, exist_ok=True)
+        (t_cc_1 / "CC_VPW.vpx").write_bytes(build_compound_file({"GameStg": {"GameData": b""}}))
+        (t_cc_1 / f"{t_cc_1.name}.info").write_text(
+            json.dumps({"Info": {"Title": "Cactus Canyon", "VPSId": "cc1998", "VPSFileId": "tf_cc_vpw"}}, indent=2),
+            encoding="utf-8",
+        )
+        t_cc_2 = norm_dest / "Cactus Canyon Old 2"
+        t_cc_2.mkdir(parents=True, exist_ok=True)
+        (t_cc_2 / "CC_VR.vpx").write_bytes(build_compound_file({"GameStg": {"GameData": b""}}))
+        (t_cc_2 / f"{t_cc_2.name}.info").write_text(
+            json.dumps({"Info": {"Title": "Cactus Canyon", "VPSId": "cc1998", "VPSFileId": "tf_cc_vr"}}, indent=2),
+            encoding="utf-8",
+        )
+
+        # vps_only=True skips .info-only, Popper-only, and incomplete tables
+        norm_vps_only_plan = plan_bulk_normalize_renames(
+            norm_dest,
+            library_sort=True,
+            vps_only=True,
+            vps_catalog=norm_vps_catalog,
+            popper_db=norm_pop_db,
+        )
+        vps_only_by_old = {it["old_folder"]: it for it in norm_vps_only_plan["items"]}
+        assert t_info.name not in vps_only_by_old
+        assert t_pop.name not in vps_only_by_old
+        assert t_incomplete.name not in vps_only_by_old
+        assert vps_only_by_old[t_tommy.name]["new_folder"] == "Who's Tommy Pinball Wizard, The (Data East 1994)"
+        assert vps_only_by_old[t_tommy.name]["source"] == "vps"
+        assert vps_only_by_old[t_tommy_bw.name]["new_folder"] == "Who's Tommy Pinball Wizard, The (Data East 1994) [B&W Mod]"
+        assert vps_only_by_old[t_tommy_bw.name]["source"] == "vps"
+
+        # vps_only=False includes VPS + complete .info + Popper, skips incomplete, disambiguates duplicates
+        norm_full_plan = plan_bulk_normalize_renames(
+            norm_dest,
+            library_sort=True,
+            vps_only=False,
+            vps_catalog=norm_vps_catalog,
+            popper_db=norm_pop_db,
+        )
+        assert norm_full_plan["summary"]["conflicts"] == 0, norm_full_plan
+        full_by_old = {it["old_folder"]: it for it in norm_full_plan["items"]}
+        assert t_incomplete.name not in full_by_old
+        assert full_by_old[t_tommy.name]["new_folder"] == "Who's Tommy Pinball Wizard, The (Data East 1994)"
+        assert full_by_old[t_tommy.name]["source"] == "vps"
+        assert full_by_old[t_tommy.name]["auto_variant"] is False
+        assert full_by_old[t_tommy_bw.name]["new_folder"] == "Who's Tommy Pinball Wizard, The (Data East 1994) [B&W Mod]"
+        assert full_by_old[t_info.name]["new_folder"] == "Funhouse (Williams 1990)"
+        assert full_by_old[t_info.name]["source"] == "info"
+        assert full_by_old[t_pop.name]["new_folder"] == "Flintstones, The (Williams 1994)"
+        assert full_by_old[t_pop.name]["source"] == "popper"
+
+        cc1_target = full_by_old[t_cc_1.name]["new_folder"]
+        cc2_target = full_by_old[t_cc_2.name]["new_folder"]
+        assert cc1_target != cc2_target, (cc1_target, cc2_target)
+        assert cc1_target.startswith("Cactus Canyon (Bally 1998) [")
+        assert cc2_target == "Cactus Canyon (Bally 1998) [VR]"
+        assert full_by_old[t_cc_1.name]["auto_variant"] is True
+        assert full_by_old[t_cc_2.name]["auto_variant"] is True
+
+        norm_exec = execute_table_renames(norm_full_plan, dest_tables=norm_dest, popper_db=norm_pop_db, dry_run=False)
+        assert norm_exec["failed_count"] == 0, norm_exec
+        assert (norm_dest / "Who's Tommy Pinball Wizard, The (Data East 1994)" / "Tommy_VPW.vpx").is_file()
+        assert (norm_dest / "Who's Tommy Pinball Wizard, The (Data East 1994) [B&W Mod]" / "Tommy_BW.vpx").is_file()
+        assert (norm_dest / "Funhouse (Williams 1990)" / "Funhouse.vpx").is_file()
+        assert (norm_dest / "Flintstones, The (Williams 1994)" / "Popper_Only_Table.vpx").is_file()
+        assert (norm_dest / t_incomplete.name / "Raw_Messy_Filename_v1.vpx").is_file()
+        assert (norm_dest / cc1_target / "CC_VPW.vpx").is_file()
+        assert (norm_dest / cc2_target / "CC_VR.vpx").is_file()
     print("self-test passed")
     return 0

@@ -1283,6 +1283,75 @@ def run_ui_self_test() -> int:
             except urllib.error.HTTPError as err:
                 assert err.code == 400, err.code
 
+            # Manage 10.9 Normalize Rename Preview (vps_only=True/False) + Custom per-row execute override
+            norm_vps_old = "MM_Messy_VPW_1.0"
+            norm_vps_dir = dest_dir / norm_vps_old
+            norm_vps_dir.mkdir(parents=True, exist_ok=True)
+            (norm_vps_dir / "MM_VPW.vpx").write_bytes(
+                core.build_compound_file({"GameStg": {"GameData": b'Const cGameName = "mm_109c"\n'}})
+            )
+            (norm_vps_dir / f"{norm_vps_old}.info").write_text(
+                json.dumps({"Info": {"Title": "Medieval Madness", "VPSId": "mm1997", "VPSFileId": "tf_mm_1"}}, indent=2),
+                encoding="utf-8",
+            )
+
+            norm_info_old = "The Shadow Unlinked Messy"
+            norm_info_dir = dest_dir / norm_info_old
+            norm_info_dir.mkdir(parents=True, exist_ok=True)
+            (norm_info_dir / "Shadow.vpx").write_bytes(
+                core.build_compound_file({"GameStg": {"GameData": b'Const cGameName = "ts_lx6"\n'}})
+            )
+            (norm_info_dir / f"{norm_info_old}.info").write_text(
+                json.dumps({"Info": {"Title": "The Shadow", "Manufacturer": "Bally", "Year": 1994}}, indent=2),
+                encoding="utf-8",
+            )
+
+            norm_prev_vps_only = post_json(
+                "/api/manage109/rename/preview",
+                {
+                    "mode": "normalize",
+                    "library_sort": True,
+                    "vps_only": True,
+                    "stems": [norm_vps_old, norm_info_old],
+                },
+            )
+            vps_only_items = {it["old_folder"]: it for it in norm_prev_vps_only["plan"]["items"]}
+            assert norm_vps_old in vps_only_items
+            assert norm_info_old not in vps_only_items
+            # Medieval Madness (Williams 1997) already exists in dest_dir, so normalize auto-disambiguates with [VPW]
+            assert vps_only_items[norm_vps_old]["new_folder"] == "Medieval Madness (Williams 1997) [VPW]"
+            assert vps_only_items[norm_vps_old]["source"] == "vps"
+            assert vps_only_items[norm_vps_old]["auto_variant"] is True
+
+            norm_prev_all = post_json(
+                "/api/manage109/rename/preview",
+                {
+                    "mode": "normalize",
+                    "library_sort": True,
+                    "vps_only": False,
+                    "stems": [norm_vps_old, norm_info_old],
+                },
+            )
+            all_items = {it["old_folder"]: it for it in norm_prev_all["plan"]["items"]}
+            assert norm_vps_old in all_items and norm_info_old in all_items
+            assert all_items[norm_info_old]["new_folder"] == "Shadow, The (Bally 1994)"
+            assert all_items[norm_info_old]["source"] == "info"
+
+            # Execute with explicit per-row renames override (honors inline edit & selective row list)
+            custom_mm_target = "Medieval Madness (Williams 1997) [My Custom Edit]"
+            norm_exec = post_json(
+                "/api/manage109/rename/execute",
+                {
+                    "mode": "normalize",
+                    "library_sort": True,
+                    "renames": [{"old_folder": norm_vps_old, "new_folder": custom_mm_target}],
+                },
+            )
+            assert norm_exec["result"]["failed_count"] == 0, norm_exec
+            assert norm_exec["result"]["renamed_dirs"] == 1, norm_exec
+            assert (dest_dir / custom_mm_target / "MM_VPW.vpx").is_file()
+            assert (dest_dir / norm_info_old / "Shadow.vpx").is_file(), "Unchecked row must remain untouched"
+
             # 9d. Direct table launch via POST /api/manage109/play (normal, PuP-Off, missing exe, path traversal)
             play_stem = "Attack from Mars (Bally 1995)"
             play_vpx = dest_dir / play_stem / f"{play_stem}.vpx"

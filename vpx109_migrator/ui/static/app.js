@@ -8490,6 +8490,8 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
     singleStyle: 'preserve',
     lastPlan: null,
     previewSeq: 0,
+    checkedOld: new Set(),
+    editedTargets: {},
   };
 
   function inferSingleRenameTitleStyle(oldStem, newName) {
@@ -8498,6 +8500,20 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
     if (newName === lib && newName !== oldStem) return 'library';
     if (newName === strict && newName !== oldStem) return 'strict';
     return collectOptions().library_sort_tables ? 'library' : getTitleSortStyle();
+  }
+
+  function syncRenameNormalizeOpts() {
+    const style = (document.getElementById('rename-bulk-style')?.value || 'library');
+    const normOpts = document.getElementById('rename-normalize-opts');
+    const bulkScope = document.getElementById('rename-bulk-scope');
+    const isNorm = style === 'normalize';
+    if (normOpts) normOpts.style.display = isNorm ? 'flex' : 'none';
+    if (bulkScope && renameModalCtx.mode !== 'single') {
+      const cnt = renameModalCtx.stems.length;
+      bulkScope.textContent = isNorm
+        ? `Scope: ${cnt} targeted table(s). Normalizes folders to "Title (Manufacturer Year)".`
+        : `Scope: ${cnt} targeted table(s). Tables already matching the selected style will show as Unchanged.`;
+    }
   }
 
   function buildRenamePayload() {
@@ -8517,6 +8533,20 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
       };
     }
     const style = (document.getElementById('rename-bulk-style')?.value || 'library');
+    if (style === 'normalize') {
+      const librarySort = Boolean(document.getElementById('rename-opt-norm-library')?.checked);
+      const vpsOnly = Boolean(document.getElementById('rename-opt-vps-only')?.checked);
+      return {
+        mode: 'normalize',
+        library_sort: librarySort,
+        vps_only: vpsOnly,
+        stems: renameModalCtx.stems,
+        rename_table_media: renameTableMedia,
+        rename_popper_media: renamePopperMedia,
+        update_info: updateInfo,
+        title_sort_style: librarySort ? 'library' : 'strict',
+      };
+    }
     return {
       mode: 'bulk',
       style,
@@ -8524,19 +8554,45 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
       rename_table_media: renameTableMedia,
       rename_popper_media: renamePopperMedia,
       update_info: updateInfo,
+      title_sort_style: style === 'library' ? 'library' : 'strict',
     };
+  }
+
+  function updateRenameSelectionUi() {
+    const applyBtn = document.getElementById('btn-rename-apply');
+    if (renameModalCtx.mode === 'single') {
+      const actionable = Number(renameModalCtx.lastPlan?.summary?.actionable || 0);
+      if (applyBtn) {
+        applyBtn.textContent = 'Apply Rename';
+        applyBtn.disabled = actionable <= 0;
+      }
+      return;
+    }
+    const items = Array.isArray(renameModalCtx.lastPlan?.items) ? renameModalCtx.lastPlan.items : [];
+    const readyItems = items.filter((it) => String(it.status || '') === 'ready' && it.old_folder);
+    const checkedCount = readyItems.filter((it) => renameModalCtx.checkedOld.has(it.old_folder)).length;
+    if (applyBtn) {
+      applyBtn.textContent = `Apply Rename (${checkedCount})`;
+      applyBtn.disabled = checkedCount === 0;
+    }
+    const cntEl = document.getElementById('rename-sel-count');
+    if (cntEl) cntEl.textContent = `${checkedCount} of ${readyItems.length} ready selected`;
+    const toggleBtn = document.getElementById('btn-rename-sel-toggle');
+    if (toggleBtn) {
+      const allChecked = readyItems.length > 0 && checkedCount === readyItems.length;
+      toggleBtn.textContent = allChecked ? 'Select None' : 'Select All';
+    }
   }
 
   function renderRenamePreview(plan) {
     const box = document.getElementById('rename-preview-box');
-    const applyBtn = document.getElementById('btn-rename-apply');
     if (!box) return;
     const p = plan || {};
     const sum = p.summary || {};
     const items = Array.isArray(p.items) ? p.items : [];
     const warns = Array.isArray(p.warnings) ? p.warnings : [];
-    const actionable = Number(sum.actionable || 0);
     const conflicts = Number(sum.conflicts || 0);
+    const isBulkLike = renameModalCtx.mode !== 'single';
 
     const badgesHtml = `
       <div class="row" style="gap:6px; flex-wrap:wrap; margin-bottom:8px;">
@@ -8555,13 +8611,43 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
 
     const rank = (st) => (st === 'conflict' ? 0 : (st === 'ready' ? 1 : 2));
     const ordered = [...items].sort((a, b) => rank(a.status) - rank(b.status));
+    const readyItems = ordered.filter((it) => String(it.status || '') === 'ready' && it.old_folder);
+
+    renameModalCtx.checkedOld = new Set();
+    renameModalCtx.editedTargets = {};
+    if (isBulkLike) {
+      readyItems.forEach((it) => {
+        renameModalCtx.checkedOld.add(it.old_folder);
+        renameModalCtx.editedTargets[it.old_folder] = String(it.new_folder || '');
+      });
+    }
+
+    const selBarHtml = (isBulkLike && readyItems.length > 1)
+      ? `<div class="modal-asset-bar" style="margin:4px 0 6px;">
+           <span id="rename-sel-count" class="muted" style="font-size:12px;">${readyItems.length} of ${readyItems.length} ready selected</span>
+           <button id="btn-rename-sel-toggle" type="button" class="btn-sm">Select None</button>
+         </div>`
+      : '';
+
     const itemsHtml = ordered.length
       ? `<div class="modal-asset-list" style="max-height:none;">${ordered.map((it) => {
           const st = String(it.status || 'unchanged');
+          const oldFolder = String(it.old_folder || '');
+          const newFolder = String(it.new_folder || '');
           const stBadge = st === 'ready'
             ? '<span class="badge b-ok">Ready</span>'
             : (st === 'conflict' ? '<span class="badge b-warn">Conflict</span>' : '<span class="badge b-empty">Unchanged</span>');
-          const openAttr = (renameModalCtx.mode === 'single' || st === 'conflict' || (ordered.length <= 3 && st === 'ready')) ? ' open' : '';
+          const src = String(it.source || '').toLowerCase();
+          const srcBadge = src === 'vps'
+            ? '<span class="badge b-ok">VPS-DB</span>'
+            : (src === 'info'
+              ? '<span class="badge b-empty">.info</span>'
+              : (src === 'popper' ? '<span class="badge b-popper">Popper</span>' : ''));
+          const variantBadge = it.auto_variant
+            ? '<span class="badge b-warn">auto [Variant]</span>'
+            : '';
+          const badgeCluster = [stBadge, srcBadge, variantBadge].filter(Boolean).join(' ');
+          const openAttr = (!isBulkLike || st === 'conflict' || (ordered.length <= 3 && st === 'ready')) ? ' open' : '';
           const titleChange = (Array.isArray(it.info_title_change) && it.info_title_change.length >= 2)
             ? `<li><span class="act act-update">INFO</span> Title: <code>${esc(it.info_title_change[0] || '')}</code> &rarr; <code>${esc(it.info_title_change[1] || '')}</code></li>`
             : '';
@@ -8569,9 +8655,10 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
             ? `<li><span class="act act-move">RENAME</span> <code>${esc(it.info_rename[0] || '')}</code> &rarr; <code>${esc(it.info_rename[1] || '')}</code></li>`
             : '';
           const dirLine = it.dir_rename
-            ? `<li><span class="act act-move">DIR</span> <code>${esc(it.old_folder || '')}</code> &rarr; <code>${esc(it.new_folder || '')}</code></li>`
+            ? `<li><span class="act act-move">DIR</span> <code>${esc(oldFolder)}</code> &rarr; <code>${esc(newFolder)}</code></li>`
             : '';
-          const tmLines = (Array.isArray(it.table_media_renames) ? it.table_media_renames : []).map((pair) => {
+          const tmList = Array.isArray(it.table_media_renames) ? it.table_media_renames : [];
+          const tmLines = tmList.map((pair) => {
             const o = Array.isArray(pair) ? pair[0] : (pair.old || '');
             const n = Array.isArray(pair) ? pair[1] : (pair.new || '');
             return `<li><span class="act act-move">MEDIA</span> <code>${esc(o)}</code> &rarr; <code>${esc(n)}</code></li>`;
@@ -8579,12 +8666,14 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
           const nixLines = (Array.isArray(it.nix_updates) ? it.nix_updates : []).map((nx) =>
             `<li><span class="act act-update">NIX</span> <code>${esc(typeof nx === 'string' ? nx : JSON.stringify(nx))}</code></li>`
           ).join('');
-          const pmLines = (Array.isArray(it.popper_media_renames) ? it.popper_media_renames : []).map((pair) => {
+          const pmList = Array.isArray(it.popper_media_renames) ? it.popper_media_renames : [];
+          const pmLines = pmList.map((pair) => {
             const o = Array.isArray(pair) ? pair[0] : (pair.old || '');
             const n = Array.isArray(pair) ? pair[1] : (pair.new || '');
             return `<li><span class="act act-move">POPMEDIA</span> <code>${esc(o)}</code> &rarr; <code>${esc(n)}</code></li>`;
           }).join('');
-          const dbLines = (Array.isArray(it.popper_db_updates) ? it.popper_db_updates : []).map((dbu) =>
+          const dbList = Array.isArray(it.popper_db_updates) ? it.popper_db_updates : [];
+          const dbLines = dbList.map((dbu) =>
             `<li><span class="act act-update">POPDB</span> <code>${esc(typeof dbu === 'string' ? dbu : JSON.stringify(dbu))}</code></li>`
           ).join('');
           const warnLine = it.warning
@@ -8593,12 +8682,38 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
           const vpxNote = it.vpx_name
             ? `<div class="muted" style="font-size:11.5px; margin:3px 0 2px;">Untouched <code>.vpx</code>: <code>${esc(it.vpx_name)}</code></div>`
             : '';
-          const headerTxt = it.new_folder && it.new_folder !== it.old_folder
-            ? `<strong>${esc(it.old_folder || '')}</strong> &rarr; <strong>${esc(it.new_folder)}</strong>`
-            : `<strong>${esc(it.old_folder || '')}</strong>`;
+
+          if (isBulkLike && st === 'ready') {
+            const mediaCnt = tmList.length + pmList.length;
+            const detailParts = [];
+            if (it.vpx_name) detailParts.push(`.vpx: ${esc(it.vpx_name)}`);
+            if (mediaCnt > 0) detailParts.push(`${mediaCnt} media rename(s)`);
+            if (Array.isArray(it.info_title_change) && it.info_title_change.length >= 2) detailParts.push('.info title');
+            if (dbList.length > 0) detailParts.push(`${dbList.length} Popper DB`);
+            const detailSummary = detailParts.length ? detailParts.join(' &middot; ') : 'Details';
+            return `
+              <div class="modal-asset-item">
+                <div class="row" style="gap:6px; align-items:center; flex-wrap:wrap;">
+                  <input type="checkbox" class="rename-row-chk" data-old="${esc(oldFolder)}" checked style="accent-color:var(--accent); cursor:pointer;">
+                  ${badgeCluster}
+                  <code>${esc(oldFolder)}</code> &rarr;
+                  <input type="text" class="rename-row-target" data-old="${esc(oldFolder)}" value="${esc(newFolder)}" autocomplete="off" spellcheck="false" style="width:auto; min-width:210px; flex:1 1 230px; padding:3px 7px; font-size:12px;">
+                </div>
+                <details style="margin-top:4px;"${openAttr}>
+                  <summary class="muted" style="font-size:11.5px; cursor:pointer; user-select:none;">${detailSummary}</summary>
+                  ${vpxNote}
+                  <ul class="xfer-list">${warnLine}${dirLine}${infoRename}${titleChange}${tmLines}${nixLines}${pmLines}${dbLines}</ul>
+                </details>
+              </div>
+            `;
+          }
+
+          const headerTxt = newFolder && newFolder !== oldFolder
+            ? `<strong>${esc(oldFolder)}</strong> &rarr; <strong>${esc(newFolder)}</strong>`
+            : `<strong>${esc(oldFolder)}</strong>`;
           return `
             <details class="modal-asset-item"${openAttr}>
-              <summary>${stBadge} ${headerTxt}${it.vpx_name ? ` <span class="muted" style="font-size:11.5px;">(.vpx: ${esc(it.vpx_name)})</span>` : ''}</summary>
+              <summary>${badgeCluster} ${headerTxt}${it.vpx_name ? ` <span class="muted" style="font-size:11.5px;">(.vpx: ${esc(it.vpx_name)})</span>` : ''}</summary>
               ${vpxNote}
               <ul class="xfer-list">${warnLine}${dirLine}${infoRename}${titleChange}${tmLines}${nixLines}${pmLines}${dbLines}</ul>
             </details>
@@ -8606,8 +8721,39 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
         }).join('')}</div>`
       : '<div class="muted">No tables matched the rename criteria.</div>';
 
-    box.innerHTML = `${badgesHtml}${warnsHtml}${itemsHtml}`;
-    if (applyBtn) applyBtn.disabled = actionable <= 0;
+    box.innerHTML = `${badgesHtml}${warnsHtml}${selBarHtml}${itemsHtml}`;
+
+    if (isBulkLike) {
+      box.querySelectorAll('.rename-row-chk').forEach((chk) => {
+        chk.addEventListener('change', () => {
+          const oldF = chk.dataset.old || '';
+          if (!oldF) return;
+          if (chk.checked) renameModalCtx.checkedOld.add(oldF);
+          else renameModalCtx.checkedOld.delete(oldF);
+          updateRenameSelectionUi();
+        });
+      });
+      box.querySelectorAll('.rename-row-target').forEach((inp) => {
+        inp.addEventListener('input', () => {
+          const oldF = inp.dataset.old || '';
+          if (oldF) renameModalCtx.editedTargets[oldF] = inp.value;
+        });
+      });
+      document.getElementById('btn-rename-sel-toggle')?.addEventListener('click', () => {
+        const allChecked = readyItems.length > 0 && readyItems.every((it) => renameModalCtx.checkedOld.has(it.old_folder));
+        if (allChecked) {
+          renameModalCtx.checkedOld.clear();
+        } else {
+          readyItems.forEach((it) => renameModalCtx.checkedOld.add(it.old_folder));
+        }
+        box.querySelectorAll('.rename-row-chk').forEach((chk) => {
+          chk.checked = !allChecked;
+        });
+        updateRenameSelectionUi();
+      });
+    }
+
+    updateRenameSelectionUi();
   }
 
   async function previewTableRename() {
@@ -8615,6 +8761,8 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
     const applyBtn = document.getElementById('btn-rename-apply');
     const payload = buildRenamePayload();
     renameModalCtx.lastPlan = null;
+    renameModalCtx.checkedOld = new Set();
+    renameModalCtx.editedTargets = {};
     if (applyBtn) applyBtn.disabled = true;
     if (payload.mode === 'single' && !payload.new_folder) {
       if (box) box.innerHTML = '<div style="color:var(--warn);">Enter a non-empty destination folder name.</div>';
@@ -8643,6 +8791,8 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
     renameModalCtx.mode = mode === 'bulk' ? 'bulk' : 'single';
     renameModalCtx.lastPlan = null;
     renameModalCtx.previewSeq += 1;
+    renameModalCtx.checkedOld = new Set();
+    renameModalCtx.editedTargets = {};
 
     const modal = document.getElementById('table-rename-modal');
     const titleEl = document.getElementById('rename-modal-title');
@@ -8652,14 +8802,15 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
     const folderInp = document.getElementById('rename-folder-input');
     const chipsWrap = document.getElementById('rename-suggest-chips');
     const bulkSel = document.getElementById('rename-bulk-style');
-    const bulkScope = document.getElementById('rename-bulk-scope');
     const box = document.getElementById('rename-preview-box');
     const applyBtn = document.getElementById('btn-rename-apply');
 
-    ['rename-opt-table-media', 'rename-opt-popper', 'rename-opt-info'].forEach((id) => {
+    ['rename-opt-table-media', 'rename-opt-popper', 'rename-opt-info', 'rename-opt-vps-only'].forEach((id) => {
       const cb = document.getElementById(id);
       if (cb) cb.checked = true;
     });
+    const normLibCb = document.getElementById('rename-opt-norm-library');
+    if (normLibCb) normLibCb.checked = Boolean(collectOptions().library_sort_tables);
     if (applyBtn) {
       applyBtn.disabled = true;
       applyBtn.textContent = 'Apply Rename';
@@ -8708,16 +8859,16 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
       }
     } else {
       const stems = Array.isArray(o.stems) ? o.stems : [];
-      const style = o.style === 'strict' ? 'strict' : 'library';
+      const style = (o.style === 'strict' || o.style === 'normalize') ? o.style : 'library';
       renameModalCtx.oldFolder = '';
       renameModalCtx.vpxName = '';
       renameModalCtx.stems = stems;
-      if (titleEl) titleEl.textContent = `Bulk Rename Tables (${stems.length})`;
+      if (titleEl) titleEl.textContent = `Bulk Rename / Normalize Tables (${stems.length})`;
       if (subEl) subEl.textContent = 'Renames folders, table medias/, Popper POPMedia & DB paths, and .info titles. Original .vpx filenames stay unchanged.';
       if (singleWrap) singleWrap.style.display = 'none';
       if (bulkWrap) bulkWrap.style.display = '';
       if (bulkSel) bulkSel.value = style;
-      if (bulkScope) bulkScope.textContent = `Scope: ${stems.length} targeted table(s). Tables already matching the selected style will show as Unchanged.`;
+      syncRenameNormalizeOpts();
       modal?.classList.add('open');
       previewTableRename();
     }
@@ -8744,8 +8895,9 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
       previewTableRename();
     }
   });
-  ['rename-bulk-style', 'rename-opt-table-media', 'rename-opt-popper', 'rename-opt-info'].forEach((id) => {
+  ['rename-bulk-style', 'rename-opt-vps-only', 'rename-opt-norm-library', 'rename-opt-table-media', 'rename-opt-popper', 'rename-opt-info'].forEach((id) => {
     document.getElementById(id)?.addEventListener('change', () => {
+      if (id === 'rename-bulk-style') syncRenameNormalizeOpts();
       if (renameModalCtx.mode === 'bulk' || renameModalCtx.lastPlan) {
         previewTableRename();
       }
@@ -8755,10 +8907,31 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
     const applyBtn = document.getElementById('btn-rename-apply');
     if (!applyBtn) return;
     const payload = buildRenamePayload();
-    if (renameModalCtx.mode === 'bulk' && renameModalCtx.lastPlan && Array.isArray(renameModalCtx.lastPlan.items)) {
-      payload.selected_folders = renameModalCtx.lastPlan.items
-        .filter((it) => it.status === 'ready')
-        .map((it) => it.old_folder);
+    if (renameModalCtx.mode !== 'single') {
+      const items = Array.isArray(renameModalCtx.lastPlan?.items) ? renameModalCtx.lastPlan.items : [];
+      const inputMap = {};
+      document.querySelectorAll('#rename-preview-box .rename-row-target').forEach((inp) => {
+        const k = inp.dataset.old || '';
+        if (k) inputMap[k] = (inp.value || '').trim();
+      });
+      const renames = [];
+      for (const it of items) {
+        if (!it || String(it.status || '') !== 'ready' || !it.old_folder) continue;
+        if (!renameModalCtx.checkedOld.has(it.old_folder)) continue;
+        const target = (it.old_folder in inputMap)
+          ? inputMap[it.old_folder]
+          : String(renameModalCtx.editedTargets[it.old_folder] ?? it.new_folder ?? '').trim();
+        if (!target) {
+          showBanner(`Target folder name cannot be empty for "${it.old_folder}".`, 'warn');
+          return;
+        }
+        renames.push({ old_folder: it.old_folder, new_folder: target });
+      }
+      if (!renames.length) {
+        showBanner('Select at least one table to rename.', 'warn');
+        return;
+      }
+      payload.renames = renames;
     }
     applyBtn.disabled = true;
     applyBtn.textContent = 'Renaming\u2026';
@@ -8794,8 +8967,7 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
       showBanner(summaryMsg, failed > 0 ? 'warn' : 'ok');
     } catch (err) {
       showBanner(err.message, 'err');
-      applyBtn.disabled = false;
-      applyBtn.textContent = 'Apply Rename';
+      updateRenameSelectionUi();
     }
   });
 

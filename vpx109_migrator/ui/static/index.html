@@ -379,7 +379,7 @@
           <div class="m109-bulk-sep"></div>
           <button type="button" class="m109-bulk-item" data-bulk="media-sync-2way" id="btn-m109-media-sync-2way" role="menuitem">Two-Way Media Sync&hellip;</button>
           <button type="button" class="m109-bulk-item" data-bulk="sync-media" role="menuitem">Sync Popper Media &amp; .info&hellip;</button>
-          <button type="button" class="m109-bulk-item" data-bulk="bulk-rename-tables" role="menuitem">Bulk Rename Tables (Library Sort / A&ndash;Z)&hellip;</button>
+          <button type="button" class="m109-bulk-item" data-bulk="bulk-rename-tables" role="menuitem">Bulk Rename / Normalize Folders&hellip;</button>
           <button type="button" class="m109-bulk-item" data-bulk="popper-add" role="menuitem">Add to Popper 10.9&hellip; <span class="muted" id="m109-bulk-cnt-pop"></span></button>
           <button type="button" class="m109-bulk-item" data-bulk="popper-launch-script" role="menuitem">Popper 10.9 Launch Script (PuP Off)&hellip;</button>
           <button type="button" class="m109-bulk-item" data-bulk="convert-pac" role="menuitem">Convert Encrypted .pac&hellip; <span class="muted" id="m109-bulk-cnt-pac"></span></button>
@@ -1349,7 +1349,12 @@
         <select id="rename-bulk-style">
           <option value="library">Library Sort (&quot;The X&quot; &rarr; &quot;X, The&quot;)</option>
           <option value="strict">Strict A&ndash;Z (&quot;X, The&quot; &rarr; &quot;The X&quot;)</option>
+          <option value="normalize">Normalize to &quot;Title (Manufacturer Year)&quot;</option>
         </select>
+      </div>
+      <div id="rename-normalize-opts" class="row" style="display:none; margin-top:6px; gap:12px; flex-wrap:wrap;">
+        <label class="toggle" style="font-size:12px;"><input id="rename-opt-vps-only" type="checkbox" checked><span>Only normalize VPS-linked tables (recommended)</span></label>
+        <label class="toggle" style="font-size:12px;"><input id="rename-opt-norm-library" type="checkbox"><span>Use Library Sort (&quot;The X&quot; &rarr; &quot;X, The&quot;)</span></label>
       </div>
       <div id="rename-bulk-scope" class="muted" style="font-size:12px; margin-top:6px;"></div>
     </div>
