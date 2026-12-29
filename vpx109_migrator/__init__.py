@@ -408,6 +408,7 @@ from .manage109 import (
     manage_109_convert_pac_action,
     manage_109_save_global_defaults_action,
     manage_109_save_vps_link_action,
+    manage_109_set_rom_alias_action,
     manage_109_update_dmd_position_action,
     plan_109_display_actions,
     plan_109_pac_conversion,
@@ -444,6 +445,7 @@ from .installer import (
     DownloadsWatcher,
     execute_table_install,
     find_7zip,
+    list_rom_variant_candidates,
     plan_table_install,
 )
 from .media_sync import (

@@ -913,6 +913,60 @@ def run_ui_self_test() -> int:
             assert ms_exec["copied_to_109"] >= 1 and ms_exec["copied_to_popper"] >= 1, ms_exec
             assert (afm_medias_dir / "(Backglass) Attack from Mars (Bally 1995).mp4").read_bytes() == b"bg-mp4-ui"
             assert (pop_media / "Topper" / "AFM.png").read_bytes() == b"topper-png-ui"
+
+            # Manage 10.9 ROM Alias endpoint (/api/manage109/rom-alias)
+            (mb_dest_dir / "serum" / "mb_106").mkdir(parents=True, exist_ok=True)
+            (mb_dest_dir / "serum" / "mb_106" / "mb_106.cRZ").write_bytes(b"serum-mb")
+            (roms_dir / "mb_106.zip").write_bytes(b"PK\x05\x06" + b"\x00" * 18)
+            state.paths["source_roms"] = str(roms_dir)
+            alias_set_res = post_json(
+                "/api/manage109/rom-alias",
+                {
+                    "stem": "Monster Bash (Williams 1998)",
+                    "target_rom": "mb_106",
+                    "script_rom": "",
+                },
+            )
+            assert alias_set_res["ok"] is True and alias_set_res["target_rom"] == "mb_106", alias_set_res
+            assert alias_set_res["table"]["rom_alias_lhs"] == "mb_10", alias_set_res["table"]
+            assert alias_set_res["table"]["rom_alias_target"] == "mb_106", alias_set_res["table"]
+            assert "mb_106" in alias_set_res["table"]["rom_variant_candidates"], alias_set_res["table"]
+            assert (mb_dest_dir / "pinmame" / "roms" / "mb_106.zip").is_file()
+            assert "mb_10,mb_106" in (mb_dest_dir / "pinmame" / "alias.txt").read_text(encoding="utf-8")
+
+            alias_clear_res = post_json(
+                "/api/manage109/rom-alias",
+                {
+                    "stem": "Monster Bash (Williams 1998)",
+                    "target_rom": "",
+                    "script_rom": "",
+                },
+            )
+            assert alias_clear_res["ok"] is True and alias_clear_res["target_rom"] == "", alias_clear_res
+            assert alias_clear_res["table"]["rom_alias_target"] == "", alias_clear_res["table"]
+            assert not (mb_dest_dir / "pinmame" / "alias.txt").exists()
+
+            # Install session ROM alias target via /api/install/session/update + preview + execute
+            post_json(
+                "/api/install/session/start",
+                {
+                    "existing_folder": "Monster Bash (Williams 1998)",
+                    "dest_tables": str(dest_dir),
+                    "central_rom_dir": str(roms_dir),
+                },
+            )
+            post_json("/api/install/session/add-files", {"paths": [str(mb_zip)]})
+            upd_alias = post_json("/api/install/session/update", {"rom_alias_target": "mb_106"})
+            assert upd_alias["script_rom"] == "mb_10", upd_alias
+            assert upd_alias["rom_alias_target"] == "mb_106", upd_alias
+            assert "mb_106" in upd_alias["rom_variant_candidates"], upd_alias
+            assert upd_alias["rom_plan"]["rom"] == "mb_106", upd_alias["rom_plan"]
+            prev_alias = post_json("/api/install/session/preview", {"update_popper": False})
+            assert prev_alias["plan"]["rom"] == "mb_106", prev_alias["plan"]
+            exec_alias = post_json("/api/install/session/execute", {"run_scoreview_setup": False, "update_popper": False})
+            assert exec_alias["result"]["ok"] is True, exec_alias
+            assert "mb_10,mb_106" in (mb_dest_dir / "pinmame" / "alias.txt").read_text(encoding="utf-8")
+            post_json("/api/install/session/stop", {})
         finally:
             httpd.shutdown()
             httpd.server_close()

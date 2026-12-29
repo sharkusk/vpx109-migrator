@@ -744,6 +744,14 @@ def make_handler(state: MigratorAppState, shutdown_fn: Any) -> type[BaseHTTPRequ
                     )
                     self._send_json(res)
                     return
+                if path == "/api/manage109/rom-alias":
+                    res = state.manage109_set_rom_alias(
+                        str(body.get("stem") or ""),
+                        target_rom=str(body.get("target_rom") or ""),
+                        script_rom=str(body.get("script_rom") or ""),
+                    )
+                    self._send_json(res)
+                    return
                 if path == "/api/install/session/start":
                     paths_arg = body.get("paths")
                     if paths_arg is not None and not isinstance(paths_arg, list):
@@ -760,6 +768,7 @@ def make_handler(state: MigratorAppState, shutdown_fn: Any) -> type[BaseHTTPRequ
                         popper_media=body.get("popper_media"),
                         watch_downloads=bool(body.get("watch_downloads", False)),
                         preserve_existing_rom=bool(body.get("preserve_existing_rom", True)),
+                        rom_alias_target=str(body.get("rom_alias_target") or ""),
                         paths=[str(p) for p in (paths_arg or [])],
                     )
                     self._send_json(res)
@@ -802,6 +811,9 @@ def make_handler(state: MigratorAppState, shutdown_fn: Any) -> type[BaseHTTPRequ
                                 if "preserve_existing_rom" in body:
                                     sess["preserve_existing_rom"] = bool(body["preserve_existing_rom"])
                                     sess["last_plan"] = None
+                                if "rom_alias_target" in body:
+                                    sess["rom_alias_target"] = str(body.get("rom_alias_target") or "").strip()
+                                    sess["last_plan"] = None
                         res = state.install_session_status()
                     self._send_json(res)
                     return
@@ -832,6 +844,7 @@ def make_handler(state: MigratorAppState, shutdown_fn: Any) -> type[BaseHTTPRequ
                         sync_media_to_popper=bool(body.get("sync_media_to_popper", True)),
                         pac_key=str(body.get("pac_key") or ""),
                         preserve_existing_rom=bool(body.get("preserve_existing_rom", True)),
+                        rom_alias_target=body.get("rom_alias_target") if "rom_alias_target" in body else None,
                         title_sort_style=(str(body.get("title_sort_style") or "").strip() or None),
                     )
                     self._send_json(res)
@@ -858,6 +871,7 @@ def make_handler(state: MigratorAppState, shutdown_fn: Any) -> type[BaseHTTPRequ
                         run_scoreview_setup=bool(body.get("run_scoreview_setup", True)),
                         replan=bool(body.get("replan", False)),
                         preserve_existing_rom=bool(body.get("preserve_existing_rom", True)),
+                        rom_alias_target=body.get("rom_alias_target") if "rom_alias_target" in body else None,
                         title_sort_style=(str(body.get("title_sort_style") or "").strip() or None),
                     )
                     self._send_json(res)

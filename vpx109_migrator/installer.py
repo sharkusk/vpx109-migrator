@@ -1024,6 +1024,41 @@ def _upsert_alias_file(alias_path: Path, lhs_rom: str, rhs_rom: str) -> bool:
     return True
 
 
+def _remove_alias_lhs(alias_path: Path, lhs_rom: str) -> bool:
+    """Remove an existing ``lhs,...`` line from ``alias.txt``, preserving other lines."""
+
+    lhs_clean = (lhs_rom or "").strip()
+    if not lhs_clean or not alias_path.is_file():
+        return False
+    lhs_cf = lhs_clean.casefold()
+    try:
+        existing_lines = read_text(alias_path).splitlines()
+    except OSError:
+        return False
+
+    new_lines: list[str] = []
+    removed = False
+    for raw in existing_lines:
+        stripped = raw.strip()
+        if stripped and not stripped.startswith("#") and "," in stripped:
+            cur_lhs, _cur_rhs = stripped.split(",", 1)
+            if cur_lhs.strip().casefold() == lhs_cf:
+                removed = True
+                continue
+        new_lines.append(raw.rstrip("\r\n"))
+
+    if not removed:
+        return False
+
+    if not any(line.strip() for line in new_lines):
+        alias_path.unlink(missing_ok=True)
+        return True
+
+    payload = ("\r\n".join(new_lines) + "\r\n").encode("ascii", errors="replace")
+    _atomic_write_bytes(alias_path, payload)
+    return True
+
+
 def _shares_rom_prefix(cand: str, script_rom: str) -> bool:
     a = cand.strip().casefold()
     b = script_rom.strip().casefold()
@@ -1045,6 +1080,115 @@ def _shares_rom_prefix(cand: str, script_rom: str) -> bool:
     if cp_len >= 3 and ("_" in a[:cp_len] or cp_len >= 4):
         return True
     return False
+
+
+def _collect_local_color_rom_names(dest_dir: Path | None) -> list[str]:
+    """Return subfolder names under ``serum/``, ``vni/``, and ``pinmame/altcolor/``."""
+
+    if dest_dir is None or not dest_dir.is_dir():
+        return []
+    roots: list[Path] = []
+    for sub_name in ("serum", "vni"):
+        sub_dir = _find_child_ci(dest_dir, sub_name, want_dir=True)
+        if sub_dir is not None:
+            roots.append(sub_dir)
+    pinmame_dir = _find_child_ci(dest_dir, "pinmame", want_dir=True)
+    if pinmame_dir is not None:
+        altcolor_dir = _find_child_ci(pinmame_dir, "altcolor", want_dir=True)
+        if altcolor_dir is not None:
+            roots.append(altcolor_dir)
+    names: list[str] = []
+    for root in roots:
+        try:
+            for entry in sorted(root.iterdir(), key=lambda p: p.name.casefold()):
+                if entry.is_dir():
+                    names.append(entry.name)
+        except OSError:
+            pass
+    return names
+
+
+def list_rom_variant_candidates(
+    dest_dir: Path | None,
+    script_rom: str,
+    existing_info: dict[str, Any] | None = None,
+    central_rom_dirs: Sequence[Path] = (),
+) -> list[str]:
+    """List related ROM variant names ordered by local colorized, local zips, then central zips."""
+
+    script_clean = (script_rom or "").strip()
+    if not script_clean:
+        return []
+    script_cf = script_clean.casefold()
+
+    color_bucket: list[str] = []
+    local_zip_bucket: list[str] = []
+    local_meta_bucket: list[str] = []
+    central_zip_bucket: list[str] = []
+
+    def _valid_cand(name: str) -> str:
+        clean = (name or "").strip()
+        if not clean or clean.casefold() == script_cf:
+            return ""
+        if not _shares_rom_prefix(clean, script_clean):
+            return ""
+        return clean
+
+    if dest_dir is not None and dest_dir.is_dir():
+        for cname in _collect_local_color_rom_names(dest_dir):
+            cand = _valid_cand(cname)
+            if cand:
+                color_bucket.append(cand)
+
+        pinmame_dir = _find_child_ci(dest_dir, "pinmame", want_dir=True)
+        roms_dir = (
+            _find_child_ci(pinmame_dir, "roms", want_dir=True)
+            if pinmame_dir is not None
+            else None
+        )
+        for _stem_cf, zpath in _scan_zip_dir(roms_dir).items():
+            cand = _valid_cand(zpath.stem)
+            if cand:
+                local_zip_bucket.append(cand)
+
+        alias_path = (
+            _find_child_ci(pinmame_dir, "alias.txt", want_dir=False)
+            if pinmame_dir is not None
+            else None
+        )
+        if alias_path is not None:
+            try:
+                for raw in read_text(alias_path).splitlines():
+                    line = raw.strip()
+                    if not line or line.startswith("#") or "," not in line:
+                        continue
+                    lhs, rhs = line.split(",", 1)
+                    if lhs.strip().casefold() == script_cf:
+                        cand = _valid_cand(rhs)
+                        if cand:
+                            local_meta_bucket.append(cand)
+            except OSError:
+                pass
+
+    info_rom = _valid_cand(str((existing_info or {}).get("rom") or ""))
+    if info_rom:
+        local_meta_bucket.append(info_rom)
+
+    for cdir in central_rom_dirs:
+        for _stem_cf, zpath in _scan_zip_dir(Path(cdir)).items():
+            cand = _valid_cand(zpath.stem)
+            if cand:
+                central_zip_bucket.append(cand)
+
+    ordered: list[str] = []
+    seen: set[str] = set()
+    for bucket in (color_bucket, local_zip_bucket, local_meta_bucket, central_zip_bucket):
+        for item in sorted(bucket, key=lambda s: s.casefold()):
+            cf = item.casefold()
+            if cf not in seen:
+                seen.add(cf)
+                ordered.append(item)
+    return ordered
 
 
 def _detect_existing_rom_variant(
@@ -1079,19 +1223,11 @@ def _detect_existing_rom_variant(
     info_rom = str((existing_info or {}).get("rom") or "").strip()
     info_rom_cf = _add_cand(info_rom)
 
-    # 2) Subfolder names under dest_dir/serum and dest_dir/vni
-    for sub_name in ("serum", "vni"):
-        sub_dir = _find_child_ci(dest_dir, sub_name, want_dir=True)
-        if sub_dir is None:
-            continue
-        try:
-            for entry in sorted(sub_dir.iterdir(), key=lambda p: p.name.casefold()):
-                if entry.is_dir():
-                    cf = _add_cand(entry.name, prefer_case=True)
-                    if cf:
-                        color_cands.add(cf)
-        except OSError:
-            pass
+    # 2) Subfolder names under dest_dir/serum, dest_dir/vni, and dest_dir/pinmame/altcolor
+    for cname in _collect_local_color_rom_names(dest_dir):
+        cf = _add_cand(cname, prefer_case=True)
+        if cf:
+            color_cands.add(cf)
 
     # 3) Zip stems under dest_dir/pinmame/roms
     pinmame_dir = _find_child_ci(dest_dir, "pinmame", want_dir=True)
@@ -1257,6 +1393,7 @@ def plan_table_install(
     pac_key: str = "",
     explicit_7z: Path | str | None = None,
     preserve_existing_rom: bool = True,
+    rom_alias_target: str = "",
     title_sort_style: str = "preserve",
 ) -> dict[str, Any]:
     """Build a dry-run install/upgrade/VPU-patch plan for a VPX 10.9 table folder."""
@@ -1409,6 +1546,17 @@ def plan_table_install(
         vpx_filename = f"{resolved_folder}.vpx"
 
     # Effective ROM & metadata
+    clean_alias_target = (rom_alias_target or "").strip()
+    if clean_alias_target.casefold().endswith(".zip"):
+        clean_alias_target = clean_alias_target[:-4].strip()
+    alias_lhs = (script_rom or str(meta.get("rom") or "")).strip()
+    rom_variant_candidates = list_rom_variant_candidates(
+        dest_dir if dest_dir.is_dir() else None,
+        alias_lhs,
+        existing_info,
+        central_rom_dirs=central_rom_dirs,
+    )
+
     rom_variant_offer: dict[str, Any] | None = None
     if is_upgrade and script_rom:
         detected_variant = _detect_existing_rom_variant(dest_dir, script_rom, existing_info)
@@ -1416,7 +1564,47 @@ def plan_table_install(
             rom_variant_offer = dict(detected_variant)
             rom_variant_offer["active"] = bool(preserve_existing_rom)
 
-    if rom_variant_offer is not None and preserve_existing_rom:
+    staged_rom_stems = {it.source_path.stem for it in active if it.kind == "rom"}
+    staged_rom_stems_cf = {
+        (s[:-4] if s.casefold().endswith(".zip") else s).strip().casefold()
+        for s in staged_rom_stems
+        if s and s.strip()
+    }
+    manual_alias_active = bool(
+        clean_alias_target
+        and alias_lhs
+        and clean_alias_target.casefold() != alias_lhs.casefold()
+    )
+    if manual_alias_active:
+        effective_rom = clean_alias_target
+        target_cf = clean_alias_target.casefold()
+        has_manual_color = any(
+            cname.casefold() == target_cf for cname in _collect_local_color_rom_names(dest_dir)
+        )
+        local_pm = _find_child_ci(dest_dir, "pinmame", want_dir=True) if dest_dir.is_dir() else None
+        local_roms = _find_child_ci(local_pm, "roms", want_dir=True) if local_pm is not None else None
+        has_manual_zip = (
+            target_cf in _scan_zip_dir(local_roms)
+            or target_cf in staged_rom_stems_cf
+            or any(target_cf in _scan_zip_dir(Path(cdir)) for cdir in central_rom_dirs)
+        )
+        if (
+            rom_variant_offer is not None
+            and str(rom_variant_offer.get("existing_rom") or "").casefold() == target_cf
+        ):
+            rom_variant_offer["active"] = True
+        else:
+            rom_variant_offer = {
+                "script_rom": alias_lhs,
+                "existing_rom": clean_alias_target,
+                "alias_line": f"{alias_lhs},{clean_alias_target}",
+                "has_colorization": bool(has_manual_color),
+                "has_rom_zip": bool(has_manual_zip),
+                "reason": f"Manual ROM alias: {alias_lhs} -> {clean_alias_target}",
+                "active": True,
+                "manual": True,
+            }
+    elif rom_variant_offer is not None and preserve_existing_rom:
         effective_rom = str(rom_variant_offer["existing_rom"])
     else:
         effective_rom = (
@@ -1429,7 +1617,6 @@ def plan_table_install(
             if len(staged_roms) == 1:
                 effective_rom = staged_roms[0].source_path.stem
 
-    staged_rom_stems = {it.source_path.stem for it in active if it.kind == "rom"}
     rom_plan = resolve_central_roms(
         effective_rom,
         central_rom_dirs,
@@ -1720,7 +1907,7 @@ def plan_table_install(
     alias_dest = existing_alias if existing_alias is not None else (dest_dir / "pinmame" / "alias.txt")
     planned_alias_lhs: set[str] = set()
 
-    if rom_variant_offer is not None and preserve_existing_rom:
+    if rom_variant_offer is not None and bool(rom_variant_offer.get("active")):
         variant_lhs = str(rom_variant_offer["script_rom"]).strip()
         variant_rhs = str(rom_variant_offer["existing_rom"]).strip()
         if variant_lhs and variant_rhs:
@@ -1815,6 +2002,9 @@ def plan_table_install(
         "is_upgrade": is_upgrade,
         "vpx_filename": vpx_filename,
         "rom": effective_rom,
+        "script_rom": alias_lhs,
+        "rom_alias_target": clean_alias_target,
+        "rom_variant_candidates": rom_variant_candidates,
         "vpu_patch_info": vpu_patch_info,
         "rom_variant_offer": rom_variant_offer,
         "rom_plan": rom_plan,
@@ -2084,6 +2274,7 @@ __all__ = [
     "extract_archive",
     "find_7zip",
     "find_archive_extractor",
+    "list_rom_variant_candidates",
     "plan_table_install",
     "resolve_central_roms",
     "sanitize_folder_name",

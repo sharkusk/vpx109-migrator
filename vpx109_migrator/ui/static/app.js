@@ -2926,6 +2926,56 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
       ? `<div class="muted" style="font-size:11.5px; line-height:1.4;">${tbl.notes.map((n) => `&bull; ${esc(n)}`).join('<br>')}</div>`
       : '';
 
+    // ROM Alias (pinmame/alias.txt) card
+    let romAliasCardHtml = '';
+    if (tbl.rom || tbl.rom_alias_lhs || tbl.rom_alias_target || tbl.rom_variant_offer) {
+      const offer = tbl.rom_variant_offer || null;
+      const lhsDefault = tbl.rom_alias_lhs || tbl.rom || '';
+      const rhsDefault = tbl.rom_alias_target || (offer ? (offer.existing_rom || '') : '');
+      const cands = Array.isArray(tbl.rom_variant_candidates) ? tbl.rom_variant_candidates : [];
+      const candOptsHtml = cands.map((c) => `<option value="${esc(c)}"></option>`).join('');
+      let aliasStatusHtml = '';
+      if (tbl.rom_alias_target) {
+        aliasStatusHtml = `<div class="row" style="gap:6px; align-items:center;"><span class="badge b-ok">Alias: ${esc(lhsDefault)} &rarr; ${esc(tbl.rom_alias_target)}</span></div>`;
+      } else if (offer && offer.existing_rom && offer.script_rom) {
+        const reasonExtra = offer.has_colorization ? ' (with colorization)' : '';
+        aliasStatusHtml = `
+          <div class="insp-rom-alias-offer">
+            <div><strong style="color:var(--accent);">Color/variant ROM ${esc(offer.existing_rom)} detected${esc(reasonExtra)}</strong></div>
+            <button type="button" class="btn-primary btn-sm" id="insp-btn-quick-rom-alias">Alias ${esc(offer.script_rom)} &rarr; ${esc(offer.existing_rom)}</button>
+          </div>
+        `;
+      } else {
+        aliasStatusHtml = '<div class="muted" style="font-size:11.5px;">No ROM alias set in <code>pinmame/alias.txt</code>.</div>';
+      }
+      romAliasCardHtml = `
+        <div class="insp-card">
+          <div class="insp-card-title">
+            <span>ROM Alias (<code>pinmame/alias.txt</code>)</span>
+            <button type="button" class="btn-sm" id="insp-btn-edit-rom-alias">Edit ROM Alias</button>
+          </div>
+          ${aliasStatusHtml}
+          <div id="insp-rom-alias-editor" class="insp-rom-alias-editor" style="display:none;">
+            <div class="grid-2" style="gap:6px;">
+              <div class="field">
+                <label style="font-size:11px;" for="insp-rom-alias-lhs"><span>Script ROM</span></label>
+                <input id="insp-rom-alias-lhs" type="text" value="${esc(lhsDefault)}" placeholder="e.g. acd_170h" autocomplete="off" spellcheck="false">
+              </div>
+              <div class="field">
+                <label style="font-size:11px;" for="insp-rom-alias-rhs"><span>Alias Target ROM</span></label>
+                <input id="insp-rom-alias-rhs" type="text" list="insp-rom-alias-list" value="${esc(rhsDefault)}" placeholder="e.g. acd_170hc" autocomplete="off" spellcheck="false">
+                <datalist id="insp-rom-alias-list">${candOptsHtml}</datalist>
+              </div>
+            </div>
+            <div class="row" style="justify-content:flex-end; gap:6px;">
+              ${tbl.rom_alias_target ? '<button type="button" class="btn-sm btn-danger" id="insp-btn-rom-alias-clear">Clear Alias</button>' : ''}
+              <button type="button" class="btn-ok btn-sm" id="insp-btn-rom-alias-save">Save Alias</button>
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
     // VPS Release Tracking Card (collapsible; collapsed to a 1-line summary by default)
     const vs = tbl.vps_status || {};
     const vpsUrl = vs.vps_id ? vpsGameUrl(vs.vps_id) : '';
@@ -3082,6 +3132,7 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
         </div>
       </div>
       ${alertHtml}
+      ${romAliasCardHtml}
       ${vpsCardHtml}
       ${svConfigCard}
       ${dmdCardHtml}
@@ -3323,6 +3374,72 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
     });
     panel.querySelector('#insp-btn-b2s-add')?.addEventListener('click', () => {
       openM109Preview(`Apply 3-Screen B2S Overlay ("${tbl.stem}")`, 'Embeds <DMD Target="ScoreView"> in 10.9 .directb2s and activates 3-Screen B2S ScoreView.', '/api/manage109/display', buildM109FixPayload([tbl]), false);
+    });
+
+    const submitM109RomAlias = async (scriptRom, targetRom, triggerBtn) => {
+      if (triggerBtn) triggerBtn.disabled = true;
+      try {
+        const res = await api('/api/manage109/rom-alias', {
+          method: 'POST',
+          body: JSON.stringify({
+            stem: tbl.stem,
+            script_rom: scriptRom,
+            target_rom: targetRom,
+          }),
+        });
+        m109ActiveStem = tbl.stem;
+        if (res.scan) {
+          renderM109Table(res.scan);
+        } else if (res.table) {
+          const idx = m109Tables.findIndex((t) => t.stem === tbl.stem);
+          if (idx >= 0) m109Tables[idx] = res.table;
+          renderM109Rows();
+        }
+        const effTarget = (res.target_rom !== undefined ? res.target_rom : targetRom) || '';
+        const effScript = (res.script_rom || scriptRom || tbl.rom || '').trim();
+        if (effTarget) {
+          const zipNote = res.copied_rom_zip ? ` (copied ${res.copied_rom_zip} from Central ROMs)` : '';
+          showBanner(`Saved ROM alias for "${tbl.stem}": ${effScript} -> ${effTarget}${zipNote}.`, 'ok');
+        } else {
+          showBanner(`Cleared ROM alias for "${tbl.stem}".`, 'ok');
+        }
+      } catch (err) {
+        showBanner(err.message, 'err');
+        if (triggerBtn) triggerBtn.disabled = false;
+      }
+    };
+    panel.querySelector('#insp-btn-quick-rom-alias')?.addEventListener('click', (ev) => {
+      const offer = tbl.rom_variant_offer;
+      if (!offer) return;
+      submitM109RomAlias(offer.script_rom || tbl.rom_alias_lhs || tbl.rom || '', offer.existing_rom || '', ev.currentTarget);
+    });
+    panel.querySelector('#insp-btn-edit-rom-alias')?.addEventListener('click', () => {
+      const ed = panel.querySelector('#insp-rom-alias-editor');
+      if (!ed) return;
+      const openNow = ed.style.display === 'none';
+      ed.style.display = openNow ? 'flex' : 'none';
+      if (openNow) panel.querySelector('#insp-rom-alias-rhs')?.focus();
+    });
+    panel.querySelector('#insp-btn-rom-alias-save')?.addEventListener('click', (ev) => {
+      const lhs = (panel.querySelector('#insp-rom-alias-lhs')?.value || '').trim();
+      const rhs = (panel.querySelector('#insp-rom-alias-rhs')?.value || '').trim();
+      if (!lhs) {
+        showBanner('Enter a Script ROM name.', 'err');
+        return;
+      }
+      submitM109RomAlias(lhs, rhs, ev.currentTarget);
+    });
+    panel.querySelector('#insp-btn-rom-alias-clear')?.addEventListener('click', (ev) => {
+      const lhs = (panel.querySelector('#insp-rom-alias-lhs')?.value || tbl.rom_alias_lhs || tbl.rom || '').trim();
+      submitM109RomAlias(lhs, '', ev.currentTarget);
+    });
+    panel.querySelectorAll('#insp-rom-alias-lhs, #insp-rom-alias-rhs').forEach((inp) => {
+      inp.addEventListener('keydown', (ev) => {
+        if (ev.key === 'Enter') {
+          ev.preventDefault();
+          panel.querySelector('#insp-btn-rom-alias-save')?.click();
+        }
+      });
     });
   }
 
@@ -5723,6 +5840,9 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
     vpu_patch_info: null,
     rom_plan: null,
     rom_variant_offer: null,
+    script_rom: '',
+    rom_alias_target: '',
+    rom_variant_candidates: [],
     preserve_rom_touched: false,
     last_completed: null,
     playlists: [],
@@ -5906,6 +6026,9 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
     instState.vpu_patch_info = null;
     instState.rom_plan = null;
     instState.rom_variant_offer = null;
+    instState.script_rom = '';
+    instState.rom_alias_target = '';
+    instState.rom_variant_candidates = [];
     instState.preserve_rom_touched = false;
     instState.last_completed = null;
     instState.folder_touched = false;
@@ -5914,6 +6037,8 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
     if (fnEl) fnEl.value = '';
     const presChk = document.getElementById('inst-preserve-rom');
     if (presChk) presChk.checked = true;
+    const aliasInp = document.getElementById('inst-rom-alias-target');
+    if (aliasInp) aliasInp.value = '';
     renderInstallCompleteCard(null);
     renderInstallModeHeader();
     renderInstallVpsDetail();
@@ -5958,6 +6083,9 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
       instState.items = [];
       instState.last_plan = null;
       instState.rom_variant_offer = null;
+      instState.script_rom = '';
+      instState.rom_alias_target = '';
+      instState.rom_variant_candidates = [];
       instState.vpu_patch_info = null;
       renderInstallCompleteCard(completedRes);
       renderInstallModeHeader();
@@ -5984,6 +6112,9 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
     if (s.vpu_patch_info !== undefined) instState.vpu_patch_info = s.vpu_patch_info;
     if (s.rom_plan !== undefined) instState.rom_plan = s.rom_plan;
     if (s.rom_variant_offer !== undefined) instState.rom_variant_offer = s.rom_variant_offer;
+    if (s.script_rom !== undefined) instState.script_rom = s.script_rom || '';
+    if (s.rom_alias_target !== undefined) instState.rom_alias_target = s.rom_alias_target || '';
+    if (Array.isArray(s.rom_variant_candidates)) instState.rom_variant_candidates = s.rom_variant_candidates;
     if (s.base_vpx_override !== undefined) instState.base_vpx_override = s.base_vpx_override || '';
     if (Array.isArray(s.available_playlists || s.popper_playlists)) {
       instState.playlists = s.available_playlists || s.popper_playlists;
@@ -6320,8 +6451,13 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
     instState.folder_touched = false;
     instState.last_completed = null;
     instState.rom_variant_offer = null;
+    instState.script_rom = '';
+    instState.rom_alias_target = '';
+    instState.rom_variant_candidates = [];
     instState.preserve_rom_touched = false;
     renderInstallCompleteCard(null);
+    const aliasInp = document.getElementById('inst-rom-alias-target');
+    if (aliasInp) aliasInp.value = '';
     const fnEl = document.getElementById('inst-folder-name');
     if (fnEl) fnEl.value = folder;
     syncInstallInputsFromState();
@@ -6427,6 +6563,70 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
     } catch (_e) {}
   }
 
+  function renderInstallRomAliasControls() {
+    const aliasInp = document.getElementById('inst-rom-alias-target');
+    const clearBtn = document.getElementById('btn-inst-rom-alias-clear');
+    const chipsWrap = document.getElementById('inst-rom-alias-chips');
+    const listEl = document.getElementById('inst-rom-alias-list');
+    const hintEl = document.getElementById('inst-rom-alias-hint');
+    const cands = Array.isArray(instState.rom_variant_candidates) ? instState.rom_variant_candidates : [];
+    const targetVal = (aliasInp && document.activeElement === aliasInp)
+      ? aliasInp.value.trim()
+      : (instState.rom_alias_target || '').trim();
+
+    if (aliasInp && document.activeElement !== aliasInp) {
+      aliasInp.value = instState.rom_alias_target || '';
+    }
+    if (clearBtn) {
+      clearBtn.style.display = targetVal ? '' : 'none';
+    }
+    if (listEl) {
+      listEl.innerHTML = cands.map((c) => `<option value="${esc(c)}"></option>`).join('');
+    }
+    if (chipsWrap) {
+      chipsWrap.innerHTML = cands.map((c) => {
+        const isAct = targetVal && c.toLowerCase() === targetVal.toLowerCase();
+        return `<button type="button" class="inst-rom-alias-chip ${isAct ? 'active' : ''}" data-alias-cand="${esc(c)}">${esc(c)}</button>`;
+      }).join('');
+      chipsWrap.querySelectorAll('.inst-rom-alias-chip').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const cand = btn.dataset.aliasCand || '';
+          commitInstallRomAlias(cand);
+        });
+      });
+    }
+    if (hintEl) {
+      if (targetVal) {
+        const lhs = instState.script_rom
+          || (instState.rom_variant_offer && instState.rom_variant_offer.script_rom)
+          || (instState.rom_plan && instState.rom_plan.rom)
+          || '<script_rom>';
+        hintEl.style.display = 'block';
+        hintEl.innerHTML = `Will write <code>${esc(lhs)},${esc(targetVal)}</code> to <code>pinmame/alias.txt</code> (leaves <code>.vpx</code> unmodified).`;
+      } else {
+        hintEl.style.display = 'none';
+        hintEl.textContent = '';
+      }
+    }
+  }
+
+  async function commitInstallRomAlias(val) {
+    const clean = (val || '').trim();
+    const aliasInp = document.getElementById('inst-rom-alias-target');
+    if (aliasInp) aliasInp.value = clean;
+    instState.rom_alias_target = clean;
+    renderInstallRomAliasControls();
+    try {
+      const res = await api('/api/install/session/update', {
+        method: 'POST',
+        body: JSON.stringify({ rom_alias_target: clean }),
+      });
+      applyInstallSessionData(res);
+    } catch (err) {
+      showBanner(err.message, 'err');
+    }
+  }
+
   function renderInstallRomAndPlaylists() {
     const varBox = document.getElementById('inst-rom-variant-box');
     const varMsg = document.getElementById('inst-rom-variant-msg');
@@ -6467,6 +6667,7 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
         romDetail.textContent = '';
       }
     }
+    renderInstallRomAliasControls();
 
     const plWrap = document.getElementById('inst-playlists-wrap');
     if (plWrap) {
@@ -6549,6 +6750,7 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
       existing_folder: instState.existing_folder || '',
       keep_original_vpx_name: Boolean(document.getElementById('inst-keep-vpx-name')?.checked),
       preserve_existing_rom: Boolean(document.getElementById('inst-preserve-rom')?.checked ?? true),
+      rom_alias_target: (document.getElementById('inst-rom-alias-target')?.value ?? instState.rom_alias_target ?? '').trim(),
       title_sort_style: getTitleSortStyle(),
       base_vpx_override: instState.base_vpx_override || '',
       vps_meta: vpsMeta,
@@ -6581,6 +6783,15 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
     const rp = p.rom_plan || null;
     if ('rom_variant_offer' in p) {
       instState.rom_variant_offer = p.rom_variant_offer || null;
+    }
+    if ('script_rom' in p) {
+      instState.script_rom = p.script_rom || '';
+    }
+    if ('rom_alias_target' in p) {
+      instState.rom_alias_target = p.rom_alias_target || '';
+    }
+    if (Array.isArray(p.rom_variant_candidates)) {
+      instState.rom_variant_candidates = p.rom_variant_candidates;
     }
     if (rp) {
       instState.rom_plan = rp;
@@ -6667,6 +6878,21 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
   document.getElementById('inst-preserve-rom')?.addEventListener('change', () => {
     instState.preserve_rom_touched = true;
   });
+  document.getElementById('inst-rom-alias-target')?.addEventListener('input', () => {
+    renderInstallRomAliasControls();
+  });
+  document.getElementById('inst-rom-alias-target')?.addEventListener('change', (ev) => {
+    commitInstallRomAlias(ev.currentTarget.value);
+  });
+  document.getElementById('inst-rom-alias-target')?.addEventListener('keydown', (ev) => {
+    if (ev.key === 'Enter') {
+      ev.preventDefault();
+      commitInstallRomAlias(ev.currentTarget.value);
+    }
+  });
+  document.getElementById('btn-inst-rom-alias-clear')?.addEventListener('click', () => {
+    commitInstallRomAlias('');
+  });
   document.getElementById('inst-folder-name')?.addEventListener('input', () => {
     instState.folder_touched = true;
   });
@@ -6739,6 +6965,9 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
       instState.items = [];
       instState.last_plan = null;
       instState.rom_variant_offer = null;
+      instState.script_rom = '';
+      instState.rom_alias_target = '';
+      instState.rom_variant_candidates = [];
       instState.vpu_patch_info = null;
       renderInstallCompleteCard(r);
       renderInstallVpuBanner();

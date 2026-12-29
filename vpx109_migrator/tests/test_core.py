@@ -81,6 +81,7 @@ from ..manage109 import (
     manage_109_b2s_overlays_action,
     manage_109_convert_pac_action,
     manage_109_save_vps_link_action,
+    manage_109_set_rom_alias_action,
     manage_109_update_dmd_position_action,
     plan_109_display_actions,
     resolve_109_dmd_preview_media,
@@ -89,6 +90,7 @@ from ..manage109 import (
 from ..installer import (
     classify_staged_paths,
     execute_table_install,
+    list_rom_variant_candidates,
     plan_table_install,
     resolve_central_roms,
 )
@@ -5286,5 +5288,79 @@ def run_self_test() -> int:
         assert (acdc_dir / "AC-DC VPW v2.0.vpx").read_bytes() == new_acdc_vpx
         acdc_info_doc = json.loads((acdc_dir / f"{acdc_folder}.info").read_text(encoding="utf-8"))
         assert acdc_info_doc["Info"]["Title"] == "AC-DC Table, The", acdc_info_doc
+
+        # 25h. Explicit rom_alias_target in plan_table_install + execute_table_install & altcolor detection
+        manual_alias_dest = v13_root / "manual_alias_tables"
+        central_roms = v13_root / "central_roms_alias"
+        central_roms.mkdir(parents=True, exist_ok=True)
+        (central_roms / "acd_170hc.zip").write_bytes(b"PK\x05\x06" + b"\x00" * 18)
+        (central_roms / "acd_170h.zip").write_bytes(b"PK\x05\x06" + b"\x00" * 18)
+        manual_plan = plan_table_install(
+            manual_alias_dest,
+            acdc_staged,
+            folder_name="AC-DC Manual (Stern 2012)",
+            central_rom_dirs=[central_roms],
+            rom_alias_target="acd_170hc",
+        )
+        assert manual_plan["script_rom"] == "acd_170h", manual_plan
+        assert manual_plan["rom_alias_target"] == "acd_170hc", manual_plan
+        assert manual_plan["rom"] == "acd_170hc", manual_plan
+        assert "acd_170hc" in manual_plan["rom_variant_candidates"], manual_plan["rom_variant_candidates"]
+        assert manual_plan["rom_variant_offer"] is not None and manual_plan["rom_variant_offer"]["active"] is True, manual_plan["rom_variant_offer"]
+        assert manual_plan["rom_variant_offer"].get("manual") is True, manual_plan["rom_variant_offer"]
+        manual_res = execute_table_install(manual_plan, run_scoreview_setup=False)
+        assert manual_res["ok"] is True, manual_res
+        manual_dir = manual_alias_dest / "AC-DC Manual (Stern 2012)"
+        assert (manual_dir / "pinmame" / "roms" / "acd_170hc.zip").is_file()
+        assert "acd_170h,acd_170hc" in (manual_dir / "pinmame" / "alias.txt").read_text(encoding="utf-8")
+
+        # 25i. manage_109_set_rom_alias_action (set + clear) & pinmame/altcolor candidate discovery
+        alt_tbl_dir = manual_alias_dest / "AC-DC AltColor (Stern 2012)"
+        (alt_tbl_dir / "pinmame" / "altcolor" / "acd_170hc").mkdir(parents=True, exist_ok=True)
+        (alt_tbl_dir / "pinmame" / "altcolor" / "acd_170hc" / "pin2dmd.pal").write_bytes(b"pal")
+        (alt_tbl_dir / "AC-DC AltColor (Stern 2012).vpx").write_bytes(new_acdc_vpx)
+        cands = list_rom_variant_candidates(alt_tbl_dir, "acd_170h", central_rom_dirs=[central_roms])
+        assert cands == ["acd_170hc"], cands
+
+        m109_alias_ctx = build_manage109_context(manual_alias_dest)
+        scanned_alias_0 = {
+            t.folder_name: t for t in scan_109_tables(manual_alias_dest, m109_alias_ctx)
+        }
+        alt_t0 = scanned_alias_0["AC-DC AltColor (Stern 2012)"]
+        assert alt_t0.rom_alias_target == "" and alt_t0.rom_variant_offer is not None, alt_t0
+        assert alt_t0.rom_variant_offer["existing_rom"] == "acd_170hc" and alt_t0.rom_variant_offer["has_colorization"] is True
+
+        set_alias_res = manage_109_set_rom_alias_action(
+            manual_alias_dest,
+            m109_alias_ctx,
+            "AC-DC AltColor (Stern 2012)",
+            target_rom="acd_170hc",
+            central_rom_dirs=[central_roms],
+        )
+        assert set_alias_res["ok"] is True and set_alias_res["target_rom"] == "acd_170hc", set_alias_res
+        assert set_alias_res["script_rom"] == "acd_170h", set_alias_res
+        assert Path(set_alias_res["copied_rom_zip"]).is_file(), set_alias_res
+        assert "acd_170h,acd_170hc" in (alt_tbl_dir / "pinmame" / "alias.txt").read_text(encoding="utf-8")
+
+        scanned_alias_1 = {
+            t.folder_name: t for t in scan_109_tables(manual_alias_dest, m109_alias_ctx)
+        }
+        alt_t1 = scanned_alias_1["AC-DC AltColor (Stern 2012)"]
+        assert alt_t1.rom_alias_lhs == "acd_170h" and alt_t1.rom_alias_target == "acd_170hc", alt_t1
+        assert alt_t1.rom_variant_offer is None, alt_t1.rom_variant_offer
+
+        clear_alias_res = manage_109_set_rom_alias_action(
+            manual_alias_dest,
+            m109_alias_ctx,
+            "AC-DC AltColor (Stern 2012)",
+            target_rom="",
+        )
+        assert clear_alias_res["ok"] is True and clear_alias_res["target_rom"] == "", clear_alias_res
+        assert not (alt_tbl_dir / "pinmame" / "alias.txt").exists()
+        scanned_alias_2 = {
+            t.folder_name: t for t in scan_109_tables(manual_alias_dest, m109_alias_ctx)
+        }
+        alt_t2 = scanned_alias_2["AC-DC AltColor (Stern 2012)"]
+        assert alt_t2.rom_alias_target == "" and alt_t2.rom_variant_offer is not None, alt_t2
     print("self-test passed")
     return 0

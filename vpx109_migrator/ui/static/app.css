@@ -682,3 +682,36 @@
   .act-patch { background:#352550; color:#d2a8ff; }
   .act-archive { background:#4a2b17; color:#ffa657; }
   .act-info { background:#1d3a4a; color:#79c0ff; }
+
+  /* Color / Variant ROM Alias (pinmame/alias.txt) */
+  .inst-rom-alias-row {
+    margin-top:8px; padding-top:8px; border-top:1px solid #222c3c;
+  }
+  .inst-rom-alias-lbl {
+    font-size:11.5px; font-weight:600; color:var(--text);
+  }
+  .inst-rom-alias-chips {
+    display:flex; flex-wrap:wrap; gap:4px;
+  }
+  .inst-rom-alias-chip {
+    padding:2px 8px; font-size:11px; border-radius:999px;
+    background:var(--card); border:1px solid var(--border); color:var(--text); cursor:pointer;
+  }
+  .inst-rom-alias-chip:hover {
+    border-color:var(--accent); color:#ffffff;
+  }
+  .inst-rom-alias-chip.active {
+    background:rgba(88,166,255,.16); border-color:var(--accent); color:#9ecbff; font-weight:600;
+  }
+  .insp-rom-alias-offer {
+    background:rgba(88,166,255,.09); border:1px solid rgba(88,166,255,.35);
+    border-radius:7px; padding:7px 9px; font-size:12px;
+    display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;
+  }
+  .insp-rom-alias-editor {
+    background:rgba(15,19,26,.55); border:1px solid #222c3c; border-radius:6px;
+    padding:8px 9px; display:flex; flex-direction:column; gap:7px;
+  }
+  .insp-rom-alias-editor input {
+    padding:5px 8px; font-size:12px;
+  }

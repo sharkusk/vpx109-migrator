@@ -1695,6 +1695,10 @@ class MigratorAppState:
             "vpx_mtime": int(t.vpx_mtime),
             "vpx_size": int(t.vpx_size),
             "rom": t.rom or "",
+            "rom_alias_lhs": t.rom_alias_lhs or "",
+            "rom_alias_target": t.rom_alias_target or "",
+            "rom_variant_candidates": list(t.rom_variant_candidates),
+            "rom_variant_offer": dict(t.rom_variant_offer) if t.rom_variant_offer else None,
             "uses_vpinmame": bool(t.uses_vpinmame),
             "is_native_pupdmd": bool(t.is_native_pupdmd),
             "has_dmd": bool(t.has_dmd),
@@ -3038,6 +3042,43 @@ class MigratorAppState:
             ),
         }
 
+    def manage109_set_rom_alias(
+        self,
+        stem: str,
+        *,
+        target_rom: str = "",
+        script_rom: str = "",
+    ) -> dict[str, Any]:
+        """Set or clear a 10.9 table's ``pinmame/alias.txt`` ROM mapping and refresh status."""
+        with self.lock:
+            ctx = self.manage109_ctx
+            ini_check = self.last_vpx109_ini_check
+        if ctx is None:
+            raise ValueError("Scan your 10.9 Tables folder first.")
+        rom_dir = self._resolve_central_rom_dir()
+        central_dirs = [rom_dir] if (rom_dir is not None and rom_dir.is_dir()) else ()
+        res = core.manage_109_set_rom_alias_action(
+            ctx.dest_tables,
+            ctx,
+            stem,
+            target_rom=target_rom,
+            script_rom=script_rom,
+            central_rom_dirs=central_dirs,
+        )
+        fresh = self._refresh_manage109_tables(ctx, stems=[res["stem"]])
+        tbl_obj = next(
+            (
+                t
+                for t in fresh
+                if t.stem.casefold() == res["stem"].casefold()
+                or (t.folder_name and t.folder_name.casefold() == res["folder_name"].casefold())
+            ),
+            None,
+        )
+        serialized_tbl = self._serialize_manage109_table(tbl_obj) if tbl_obj is not None else None
+        full_summary = self._manage109_summary(ctx.dest_tables, fresh, ctx, ini_check)
+        return {**res, "table": serialized_tbl, "scan": full_summary}
+
     def _build_vps_meta_from_catalog(
         self,
         cat: core.VpsCatalog | None,
@@ -3166,6 +3207,7 @@ class MigratorAppState:
         popper_media: str | None = None,
         watch_downloads: bool = False,
         preserve_existing_rom: bool = True,
+        rom_alias_target: str = "",
         paths: Sequence[str] = (),
     ) -> dict[str, Any]:
         """Start a new guided table install/upgrade session (stopping any prior session)."""
@@ -3208,6 +3250,7 @@ class MigratorAppState:
                 "popper_db": p_db,
                 "popper_media": p_media,
                 "preserve_existing_rom": bool(preserve_existing_rom),
+                "rom_alias_target": (rom_alias_target or "").strip(),
                 "last_plan": None,
                 "completed": False,
                 "last_completed": None,
@@ -3240,6 +3283,9 @@ class MigratorAppState:
             popper_db = sess.get("popper_db")
             popper_media = sess.get("popper_media")
             preserve_existing_rom = bool(sess.get("preserve_existing_rom", True))
+            rom_alias_target = str(sess.get("rom_alias_target") or "").strip()
+            if rom_alias_target.casefold().endswith(".zip"):
+                rom_alias_target = rom_alias_target[:-4].strip()
             last_plan = sess.get("last_plan")
             completed = bool(sess.get("completed"))
             last_completed = sess.get("last_completed")
@@ -3318,6 +3364,7 @@ class MigratorAppState:
 
         rom_plan: dict[str, Any] | None = None
         rom_variant_offer: dict[str, Any] | None = None
+        script_rom = ""
         inspect_vpx: Path | None = None
         if staged_vpx is not None and staged_vpx.source_path.is_file():
             inspect_vpx = staged_vpx.source_path
@@ -3332,8 +3379,24 @@ class MigratorAppState:
             )
         if inspect_vpx is not None:
             script_rom, _pups, _vpx_info = _installer._extract_vpx_inspection(inspect_vpx)
+
+        central_dirs = (
+            [Path(central_rom_dir)]
+            if (central_rom_dir is not None and Path(central_rom_dir).is_dir())
+            else ()
+        )
+        alias_lhs = (script_rom or str(vps_meta.get("rom") or "")).strip()
+        rom_variant_candidates = _installer.list_rom_variant_candidates(
+            dest_dir if (dest_dir is not None and dest_dir.is_dir()) else None,
+            alias_lhs,
+            existing_info,
+            central_rom_dirs=central_dirs,
+        )
+
+        if inspect_vpx is not None or rom_alias_target:
             if (
-                dest_dir is not None
+                inspect_vpx is not None
+                and dest_dir is not None
                 and dest_dir.is_dir()
                 and existing_vpx_list
                 and script_rom
@@ -3344,25 +3407,69 @@ class MigratorAppState:
                 if detected_variant is not None:
                     rom_variant_offer = dict(detected_variant)
                     rom_variant_offer["active"] = bool(preserve_existing_rom)
-            eff_rom = (
-                str(rom_variant_offer["existing_rom"])
-                if (rom_variant_offer is not None and preserve_existing_rom)
-                else (
-                    str(vps_meta.get("rom") or "").strip()
+
+            staged_rom_stems = {it.source_path.stem for it in active_items if it.kind == "rom"}
+            staged_rom_stems_cf = {
+                (s[:-4] if s.casefold().endswith(".zip") else s).strip().casefold()
+                for s in staged_rom_stems
+                if s and s.strip()
+            }
+            manual_alias_active = bool(
+                rom_alias_target
+                and alias_lhs
+                and rom_alias_target.casefold() != alias_lhs.casefold()
+            )
+            if manual_alias_active:
+                eff_rom = rom_alias_target
+                target_cf = rom_alias_target.casefold()
+                has_manual_color = any(
+                    cname.casefold() == target_cf
+                    for cname in _installer._collect_local_color_rom_names(dest_dir)
+                )
+                local_pm = (
+                    _installer._find_child_ci(dest_dir, "pinmame", want_dir=True)
+                    if (dest_dir is not None and dest_dir.is_dir())
+                    else None
+                )
+                local_roms = (
+                    _installer._find_child_ci(local_pm, "roms", want_dir=True)
+                    if local_pm is not None
+                    else None
+                )
+                has_manual_zip = (
+                    target_cf in _installer._scan_zip_dir(local_roms)
+                    or target_cf in staged_rom_stems_cf
+                    or any(target_cf in _installer._scan_zip_dir(Path(cdir)) for cdir in central_dirs)
+                )
+                if (
+                    rom_variant_offer is not None
+                    and str(rom_variant_offer.get("existing_rom") or "").casefold() == target_cf
+                ):
+                    rom_variant_offer["active"] = True
+                else:
+                    rom_variant_offer = {
+                        "script_rom": alias_lhs,
+                        "existing_rom": rom_alias_target,
+                        "alias_line": f"{alias_lhs},{rom_alias_target}",
+                        "has_colorization": bool(has_manual_color),
+                        "has_rom_zip": bool(has_manual_zip),
+                        "reason": f"Manual ROM alias: {alias_lhs} -> {rom_alias_target}",
+                        "active": True,
+                        "manual": True,
+                    }
+            elif rom_variant_offer is not None and preserve_existing_rom:
+                eff_rom = str(rom_variant_offer["existing_rom"])
+            else:
+                eff_rom = (
+                    rom_alias_target
+                    or str(vps_meta.get("rom") or "").strip()
                     or script_rom
                     or str(existing_info.get("rom") or "").strip()
                 )
-            )
             if not eff_rom:
                 staged_roms = [it for it in active_items if it.kind == "rom"]
                 if len(staged_roms) == 1:
                     eff_rom = staged_roms[0].source_path.stem
-            central_dirs = (
-                [Path(central_rom_dir)]
-                if (central_rom_dir is not None and Path(central_rom_dir).is_dir())
-                else ()
-            )
-            staged_rom_stems = {it.source_path.stem for it in active_items if it.kind == "rom"}
             rom_plan = _installer.resolve_central_roms(
                 eff_rom,
                 central_dirs,
@@ -3385,6 +3492,9 @@ class MigratorAppState:
             "suggested_folder_name": suggested_folder,
             "vpu_parent": vpu_parent,
             "base_vpx_detected": base_vpx_detected,
+            "script_rom": alias_lhs,
+            "rom_alias_target": rom_alias_target,
+            "rom_variant_candidates": rom_variant_candidates,
             "rom_plan": rom_plan,
             "rom_variant_offer": rom_variant_offer,
             "staged_items": [it.to_dict() for it in items],
@@ -3520,6 +3630,7 @@ class MigratorAppState:
         sync_media_to_popper: bool = True,
         pac_key: str = "",
         preserve_existing_rom: bool = True,
+        rom_alias_target: str | None = None,
         title_sort_style: str | None = None,
     ) -> dict[str, Any]:
         """Compute a dry-run install/upgrade/VPU-patch plan for the active install session."""
@@ -3534,6 +3645,9 @@ class MigratorAppState:
             if existing_folder is not None:
                 sess["existing_folder"] = existing_folder.strip()
             sess["preserve_existing_rom"] = bool(preserve_existing_rom)
+            if rom_alias_target is not None:
+                sess["rom_alias_target"] = rom_alias_target.strip()
+            eff_rom_alias_target = str(sess.get("rom_alias_target") or "").strip()
             eff_title_style = (
                 title_sort_style
                 or str(self.options.get("title_sort_style", "preserve") or "preserve")
@@ -3587,6 +3701,7 @@ class MigratorAppState:
             sync_media_to_popper=bool(sync_media_to_popper),
             pac_key=resolved_pk,
             preserve_existing_rom=bool(preserve_existing_rom),
+            rom_alias_target=eff_rom_alias_target,
             title_sort_style=eff_title_style,
         )
         with self.lock:
@@ -3611,6 +3726,7 @@ class MigratorAppState:
         run_scoreview_setup: bool = True,
         replan: bool = False,
         preserve_existing_rom: bool = True,
+        rom_alias_target: str | None = None,
         title_sort_style: str | None = None,
     ) -> dict[str, Any]:
         """Execute the staged table install/upgrade/VPU-patch plan."""
@@ -3622,6 +3738,7 @@ class MigratorAppState:
             plan = sess.get("last_plan")
             dest_tables = Path(sess["dest_tables"])
             prev_preserve = bool(sess.get("preserve_existing_rom", True))
+            prev_alias_target = str(sess.get("rom_alias_target") or "").strip()
             eff_title_style = (
                 title_sort_style
                 or str(self.options.get("title_sort_style", "preserve") or "preserve")
@@ -3631,6 +3748,7 @@ class MigratorAppState:
             or ((plan or {}).get("vps_meta") or {}).get("title_sort_style")
             or "preserve"
         )
+        plan_alias_target = str((plan or {}).get("rom_alias_target") or "").strip()
         need_replan = bool(
             replan
             or folder_name
@@ -3641,6 +3759,8 @@ class MigratorAppState:
             or vps_meta is not None
             or popper_playlists
             or bool(preserve_existing_rom) != prev_preserve
+            or (rom_alias_target is not None and rom_alias_target.strip() != prev_alias_target)
+            or (plan is not None and prev_alias_target != plan_alias_target)
             or (plan is not None and eff_title_style.strip().lower() != plan_title_style.strip().lower())
         )
         if plan is None or need_replan:
@@ -3657,6 +3777,7 @@ class MigratorAppState:
                 sync_media_to_popper=sync_media_to_popper,
                 pac_key=pac_key,
                 preserve_existing_rom=bool(preserve_existing_rom),
+                rom_alias_target=rom_alias_target,
                 title_sort_style=eff_title_style,
             )
             plan = prev["plan"]
@@ -3688,6 +3809,7 @@ class MigratorAppState:
                     watcher_to_stop = cur_sess.get("watcher")
                     cur_sess["watcher"] = None
                     cur_sess["staged_items"] = []
+                    cur_sess["rom_alias_target"] = ""
                     cur_sess["last_plan"] = None
                     cur_sess["completed"] = True
                     cur_sess["last_completed"] = res

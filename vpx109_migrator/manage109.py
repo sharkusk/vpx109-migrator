@@ -482,6 +482,12 @@ def _compute_table_fingerprint(
                 pm_fp.append(["roms", int(roms_p.stat().st_mtime_ns)])
         except OSError:
             pass
+        alt_p = pm_dir / "altcolor"
+        try:
+            if alt_p.is_dir():
+                pm_fp.append(["altcolor", int(alt_p.stat().st_mtime_ns)])
+        except OSError:
+            pass
 
     scripts_fp: list[Any] = []
     sc_dir = dir_subdirs.get("scripts")
@@ -562,6 +568,10 @@ def _table_status_to_cache_dict(tbl: Table109Status) -> dict[str, Any]:
         "vpx_name": tbl.vpx.name,
         "companion_stem": tbl.companion_stem,
         "rom": tbl.rom,
+        "rom_alias_lhs": tbl.rom_alias_lhs,
+        "rom_alias_target": tbl.rom_alias_target,
+        "rom_variant_candidates": list(tbl.rom_variant_candidates),
+        "rom_variant_offer": tbl.rom_variant_offer,
         "uses_vpinmame": bool(tbl.uses_vpinmame),
         "is_native_pupdmd": bool(tbl.is_native_pupdmd),
         "has_dmd": bool(tbl.has_dmd),
@@ -643,6 +653,14 @@ def _table_status_from_cache_dict(
     sv_prev = raw_prev if isinstance(raw_prev, dict) else None
     raw_info = data.get("info_meta")
     info_meta = raw_info if isinstance(raw_info, dict) else {}
+    raw_var_cands = data.get("rom_variant_candidates")
+    rom_variant_candidates = (
+        [str(x) for x in raw_var_cands if str(x).strip()]
+        if isinstance(raw_var_cands, list)
+        else []
+    )
+    raw_var_offer = data.get("rom_variant_offer")
+    rom_variant_offer = raw_var_offer if isinstance(raw_var_offer, dict) else None
     raw_nix_dmd = data.get("nix_has_dmd")
     nix_has_dmd = bool(raw_nix_dmd) if raw_nix_dmd is not None else None
     return Table109Status(
@@ -652,6 +670,10 @@ def _table_status_from_cache_dict(
         folder_name=folder_name,
         companion_stem=str(data.get("companion_stem") or stem),
         rom=str(data.get("rom") or ""),
+        rom_alias_lhs=str(data.get("rom_alias_lhs") or ""),
+        rom_alias_target=str(data.get("rom_alias_target") or ""),
+        rom_variant_candidates=rom_variant_candidates,
+        rom_variant_offer=rom_variant_offer,
         uses_vpinmame=bool(data.get("uses_vpinmame")),
         is_native_pupdmd=bool(data.get("is_native_pupdmd")),
         has_dmd=bool(data.get("has_dmd", True)),
@@ -698,6 +720,64 @@ def _table_status_from_cache_dict(
         vpx_mtime=int(data.get("vpx_mtime") or 0),
         vpx_size=int(data.get("vpx_size") or 0),
     )
+
+
+def _inspect_table_rom_alias(
+    table_dir: Path,
+    rom: str,
+    info_meta: dict[str, Any],
+) -> tuple[str, str, list[str], dict[str, Any] | None]:
+    """Inspect ``pinmame/alias.txt`` and related variant ROMs for one 10.9 table."""
+    from .installer import _detect_existing_rom_variant, list_rom_variant_candidates
+
+    rom_clean = (rom or "").strip()
+    info_rom = str((info_meta or {}).get("rom") or "").strip()
+    alias_lhs = ""
+    alias_target = ""
+
+    if table_dir.is_dir():
+        pm_dir = _find_child_ci(table_dir, "pinmame", want_dir=True)
+        alias_path = _find_child_ci(pm_dir, "alias.txt", want_dir=False) if pm_dir is not None else None
+        if alias_path is not None and alias_path.is_file():
+            entries: list[tuple[str, str]] = []
+            try:
+                for raw in read_text(alias_path).splitlines():
+                    line = raw.strip()
+                    if not line or line.startswith("#") or "," not in line:
+                        continue
+                    cur_lhs, cur_rhs = line.split(",", 1)
+                    l_clean = cur_lhs.strip()
+                    r_clean = cur_rhs.strip()
+                    if l_clean and r_clean:
+                        entries.append((l_clean, r_clean))
+            except OSError:
+                entries = []
+
+            lookup_rom = rom_clean or info_rom
+            if lookup_rom:
+                lookup_cf = lookup_rom.casefold()
+                for l_val, r_val in entries:
+                    if l_val.casefold() == lookup_cf:
+                        alias_lhs, alias_target = l_val, r_val
+                        break
+                if not alias_target:
+                    for l_val, r_val in entries:
+                        if r_val.casefold() == lookup_cf:
+                            alias_lhs, alias_target = l_val, r_val
+                            break
+            elif len(entries) == 1:
+                alias_lhs, alias_target = entries[0]
+
+    base_rom = alias_lhs or rom_clean or info_rom
+    candidates = list_rom_variant_candidates(
+        table_dir if table_dir.is_dir() else None,
+        base_rom,
+        info_meta,
+    )
+    offer: dict[str, Any] | None = None
+    if not alias_target and base_rom and table_dir.is_dir():
+        offer = _detect_existing_rom_variant(table_dir, base_rom, info_meta or {})
+    return alias_lhs, alias_target, candidates, offer
 
 
 def _refresh_live_status_fields(tbl: Table109Status, ctx: Manage109Context) -> None:
@@ -749,6 +829,13 @@ def _refresh_live_status_fields(tbl: Table109Status, ctx: Manage109Context) -> N
         )
     else:
         tbl.in_popper_109 = None
+    alias_lhs, alias_target, var_cands, var_offer = _inspect_table_rom_alias(
+        tbl.table_dir, tbl.rom, info_meta
+    )
+    tbl.rom_alias_lhs = alias_lhs
+    tbl.rom_alias_target = alias_target
+    tbl.rom_variant_candidates = var_cands
+    tbl.rom_variant_offer = var_offer
 
 
 def load_cached_109_tables(
@@ -858,6 +945,10 @@ class Table109Status:
     folder_name: str = ""
     companion_stem: str = ""
     rom: str = ""
+    rom_alias_lhs: str = ""
+    rom_alias_target: str = ""
+    rom_variant_candidates: list[str] = field(default_factory=list)
+    rom_variant_offer: dict[str, Any] | None = None
     uses_vpinmame: bool = False
     is_native_pupdmd: bool = False
     has_dmd: bool = True
@@ -2081,6 +2172,9 @@ def scan_109_tables(
                     "rect": [pup_rect[0], pup_rect[1], pup_rect[2], pup_rect[3]],
                 }
 
+        rom_alias_lhs, rom_alias_target, rom_variant_candidates, rom_variant_offer = _inspect_table_rom_alias(
+            table_dir, rom, info_meta
+        )
         tbl_obj = Table109Status(
             stem=stem,
             table_dir=table_dir,
@@ -2088,6 +2182,10 @@ def scan_109_tables(
             folder_name=folder_name,
             companion_stem=comp_stem,
             rom=rom,
+            rom_alias_lhs=rom_alias_lhs,
+            rom_alias_target=rom_alias_target,
+            rom_variant_candidates=rom_variant_candidates,
+            rom_variant_offer=rom_variant_offer,
             uses_vpinmame=uses_vpinmame,
             is_native_pupdmd=is_native_pupdmd,
             has_dmd=has_dmd,
@@ -3638,4 +3736,74 @@ def manage_109_save_vps_link_action(
         "info_path": str(info_path),
         "vps_status": new_status,
         "popper": popper_res,
+    }
+
+
+def manage_109_set_rom_alias_action(
+    dest_tables: Path,
+    ctx: Manage109Context,
+    stem: str,
+    *,
+    target_rom: str = "",
+    script_rom: str = "",
+    central_rom_dirs: Sequence[Path] = (),
+) -> dict[str, Any]:
+    """Set or clear a table's ``pinmame/alias.txt`` ROM mapping and copy central ROM if needed."""
+    from .installer import _atomic_copy_file, _remove_alias_lhs, _scan_zip_dir, _upsert_alias_file
+
+    scanned = scan_109_tables(dest_tables, ctx, only=[stem])
+    tbl = next(
+        (
+            t
+            for t in scanned
+            if t.stem.casefold() == stem.casefold() or t.folder_name.casefold() == stem.casefold()
+        ),
+        None,
+    )
+    if tbl is None:
+        raise ValueError(f"Table '{stem}' was not found in {dest_tables}.")
+
+    lhs = (script_rom or tbl.rom_alias_lhs or tbl.rom or "").strip()
+    if not lhs:
+        raise ValueError("No base ROM found for this table; specify a script ROM name first.")
+
+    target_clean = (target_rom or "").strip()
+    if target_clean.casefold().endswith(".zip"):
+        target_clean = target_clean[:-4].strip()
+
+    pm_dir = _find_child_ci(tbl.table_dir, "pinmame", want_dir=True)
+    existing_alias = _find_child_ci(pm_dir, "alias.txt", want_dir=False) if pm_dir is not None else None
+    alias_path = existing_alias if existing_alias is not None else (tbl.table_dir / "pinmame" / "alias.txt")
+
+    if target_clean and target_clean.casefold() != lhs.casefold():
+        _upsert_alias_file(alias_path, lhs, target_clean)
+        effective_target = target_clean
+    else:
+        _remove_alias_lhs(alias_path, lhs)
+        effective_target = ""
+
+    copied_zip_str = ""
+    if effective_target:
+        pm_dir = _find_child_ci(tbl.table_dir, "pinmame", want_dir=True)
+        roms_dir = _find_child_ci(pm_dir, "roms", want_dir=True) if pm_dir is not None else None
+        local_zips = _scan_zip_dir(roms_dir)
+        target_cf = effective_target.casefold()
+        if target_cf not in local_zips:
+            for cdir in central_rom_dirs:
+                hit = _scan_zip_dir(Path(cdir)).get(target_cf)
+                if hit is not None and hit.is_file():
+                    dest_roms_dir = roms_dir if roms_dir is not None else (tbl.table_dir / "pinmame" / "roms")
+                    dest_zip = dest_roms_dir / f"{effective_target}.zip"
+                    _atomic_copy_file(hit, dest_zip)
+                    copied_zip_str = str(dest_zip)
+                    break
+
+    return {
+        "ok": True,
+        "stem": tbl.stem,
+        "folder_name": tbl.folder_name,
+        "alias_path": str(alias_path),
+        "script_rom": lhs,
+        "target_rom": effective_target,
+        "copied_rom_zip": copied_zip_str,
     }
