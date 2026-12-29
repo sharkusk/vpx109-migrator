@@ -1275,7 +1275,8 @@
         execBadge += ` <span class="badge b-popper" title="Present in PinUP Popper VPX 10.9 emulator">Popper 10.9</span>`;
       }
       if (t.plays_109 > 0) {
-        const lpTitle = t.last_played_109 ? `Last played in 10.9: ${t.last_played_109}` : 'Played in VPX 10.9';
+        const addedNote = t.date_added_109 ? ` (added ${t.date_added_109})` : '';
+        const lpTitle = t.last_played_109 ? `Last played in 10.9: ${t.last_played_109}${addedNote}` : `Played in VPX 10.9${addedNote}`;
         execBadge += ` <span class="badge b-split" title="${esc(lpTitle)}">Played 10.9 (${t.plays_109}&times;)</span>`;
       }
 

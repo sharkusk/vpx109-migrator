@@ -1353,7 +1353,7 @@ class MigratorAppState:
                     self.manage109_ctx.popper_109_stems = {
                         k.casefold()
                         for k in core.load_popper_109_status(
-                            db, dest, emu109_name=emu_name.strip() or core.DEFAULT_POPPER_109_EMU_NAME
+                            db, dest, emu_name=emu_name.strip() or core.DEFAULT_POPPER_109_EMU_NAME
                         ).games_109
                     }
                     self.manage109_tables = core.scan_109_tables(dest, self.manage109_ctx)

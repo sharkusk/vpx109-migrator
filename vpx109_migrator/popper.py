@@ -99,15 +99,19 @@ def _parse_popper_datetime(value: object) -> datetime | None:
         norm = norm[:-1].strip()
     if "." in norm:
         head, tail = norm.split(".", 1)
-        if tail.isdigit():
-            norm = head
+        tail_parts = tail.split(" ", 1)
+        if tail_parts[0].isdigit():
+            norm = f"{head} {tail_parts[1]}" if len(tail_parts) > 1 else head
     for fmt in (
         "%Y-%m-%d %H:%M:%S",
         "%Y-%m-%d %H:%M",
         "%Y-%m-%d",
         "%m/%d/%Y %H:%M:%S",
         "%m/%d/%Y %I:%M:%S %p",
+        "%m/%d/%Y %I:%M %p",
         "%m/%d/%Y",
+        "%d.%m.%Y %H:%M:%S",
+        "%d.%m.%Y",
     ):
         try:
             return datetime.strptime(norm, fmt)
@@ -120,18 +124,18 @@ def _is_played_after_added(plays: int, last_played: str, date_added: str) -> boo
     """Return True when a 10.9 Popper entry has actually been played after being added.
 
     Distinguishes real 10.9 play sessions from historical 10.8 play counts carried
-    over during retirement or metadata sync. When ``date_added`` is absent (e.g.
-    minimal test databases), falls back to ``plays > 0``.
+    over during retirement or metadata sync. Requires a valid ``last_played``
+    timestamp, and when ``date_added`` is present requires ``last_played > date_added``.
     """
 
     if plays <= 0:
         return False
-    added_dt = _parse_popper_datetime(date_added)
-    if added_dt is None:
-        return True
     played_dt = _parse_popper_datetime(last_played)
     if played_dt is None:
         return False
+    added_dt = _parse_popper_datetime(date_added)
+    if added_dt is None:
+        return True
     return played_dt > added_dt
 
 
@@ -622,12 +626,15 @@ def load_popper_109_status(
     database: Path | None,
     dest_tables: Path | None = None,
     emu_name: str = DEFAULT_POPPER_109_EMU_NAME,
+    *,
+    emu109_name: str | None = None,
 ) -> PopperTransitionSnapshot:
     """Read-only snapshot of 10.8 vs 10.9 games and play stats in ``PUPDatabase.db``."""
 
     snap = PopperTransitionSnapshot()
     if database is None or not database.is_file():
         return snap
+    eff_emu_name = (emu109_name or "").strip() or emu_name
     try:
         conn = sqlite3.connect(database.as_uri() + "?mode=ro", uri=True)
     except sqlite3.Error:
@@ -638,7 +645,7 @@ def load_popper_109_status(
     try:
         if not _db_has_table(conn, "Emulators") or not _db_has_table(conn, "Games"):
             return snap
-        emu109, legacy = _find_vpx_emulators(conn, dest_tables, emu_name=emu_name)
+        emu109, legacy = _find_vpx_emulators(conn, dest_tables, emu_name=eff_emu_name)
         if emu109 is not None:
             snap.emu109_id, snap.emu109_name = emu109
         snap.legacy_emu_ids = [eid for eid, _ in legacy]
@@ -691,6 +698,19 @@ def load_popper_109_status(
             snap.games_109 = _load_for_emus([snap.emu109_id])
         if snap.legacy_emu_ids:
             snap.games_108 = _load_for_emus(snap.legacy_emu_ids)
+        # Also ignore any 10.9 entry whose LastPlayed is not strictly newer than its 10.8 counterpart
+        if snap.games_109 and snap.games_108:
+            seen_ids: set[int] = set()
+            for key, g109 in snap.games_109.items():
+                if g109.game_id in seen_ids or not g109.played_in_109:
+                    continue
+                g108 = snap.games_108.get(key)
+                if g108 is not None and g108.last_played:
+                    dt_109 = _parse_popper_datetime(g109.last_played)
+                    dt_108 = _parse_popper_datetime(g108.last_played)
+                    if dt_109 is not None and dt_108 is not None and dt_109 <= dt_108:
+                        g109.played_in_109 = False
+                seen_ids.add(g109.game_id)
     except sqlite3.Error:
         return snap
     finally:

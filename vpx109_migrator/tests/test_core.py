@@ -6255,18 +6255,28 @@ def run_self_test() -> int:
                 INSERT INTO GamesStats VALUES (2, 11, '2026-12-28 18:30:00', 16, 4000);
                 -- Never played -> played_in_109 = False
                 INSERT INTO Games VALUES (12, 2, 'ZeroPlay', 'ZeroPlay\\ZeroPlay.vpx', '2026-12-27 12:00:00');
+                -- Blank DateAdded + blank LastPlayed -> NOT played_in_109
+                INSERT INTO Games VALUES (13, 2, 'BlankTs', 'BlankTs\\BlankTs.vpx', '');
+                INSERT INTO GamesStats VALUES (3, 13, '', 5, 100);
+                -- Blank DateAdded + LastPlayed identical to 10.8 counterpart -> NOT played_in_109
+                INSERT INTO Games VALUES (101, 1, 'SameAs108', 'SameAs108.vpx', '');
+                INSERT INTO GamesStats VALUES (4, 101, '2026-06-15 10:00:00', 9, 500);
+                INSERT INTO Games VALUES (14, 2, 'SameAs108', 'SameAs108\\SameAs108.vpx', '');
+                INSERT INTO GamesStats VALUES (5, 14, '2026-06-15 10:00:00', 9, 500);
                 """
             )
             lp_conn.commit()
         finally:
             lp_conn.close()
         from ..popper import load_popper_109_status
-        lp_snap = load_popper_109_status(lp_db)
+        lp_snap = load_popper_109_status(lp_db, emu109_name="Visual Pinball X 10.9")
         assert lp_snap.games_109["oldplay"].plays == 15
         assert lp_snap.games_109["oldplay"].played_in_109 is False, lp_snap.games_109["oldplay"]
         assert lp_snap.games_109["newplay"].plays == 16
         assert lp_snap.games_109["newplay"].played_in_109 is True, lp_snap.games_109["newplay"]
         assert lp_snap.games_109["zeroplay"].played_in_109 is False, lp_snap.games_109["zeroplay"]
+        assert lp_snap.games_109["blankts"].played_in_109 is False, lp_snap.games_109["blankts"]
+        assert lp_snap.games_109["sameas108"].played_in_109 is False, lp_snap.games_109["sameas108"]
 
         # 32. VPX 10.9 executable auto-detection (find_vpx109_exe) & vpx109_exe config INI round-trip
         exe_root = hlm_root / "exe_detect"

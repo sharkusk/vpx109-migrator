@@ -382,16 +382,18 @@ def _serialize_plan(
     in_popper_109 = g109 is not None
     plays_109 = g109.plays if (g109 is not None and g109.played_in_109) else 0
     last_played_109 = g109.last_played if (g109 is not None and g109.played_in_109) else ""
+    date_added_109 = g109.date_added if g109 is not None else ""
     loc_plays, loc_last = local_activity
     if plays_109 == 0 and (migrated or partial_new > 0) and loc_plays > 0:
         prev_plays = g108.plays if g108 is not None else 0
         prev_last = g108.last_played if g108 is not None else ""
-        added_109 = g109.date_added if g109 is not None else ""
-        if added_109:
-            if core._is_played_after_added(loc_plays, loc_last, added_109):
+        if date_added_109:
+            if core._is_played_after_added(loc_plays, loc_last, date_added_109):
                 plays_109 = loc_plays - prev_plays if loc_plays > prev_plays else 1
                 last_played_109 = loc_last
-        elif loc_plays > prev_plays or (loc_last and prev_last and loc_last > prev_last):
+        elif g108 is not None and (
+            loc_plays > prev_plays or (loc_last and prev_last and loc_last > prev_last)
+        ):
             plays_109 = loc_plays - prev_plays if loc_plays > prev_plays else 1
             last_played_109 = loc_last
     verify_status = str((verify_entry or {}).get("status") or "")
@@ -472,6 +474,7 @@ def _serialize_plan(
         "in_popper_109": in_popper_109,
         "plays_109": int(plays_109),
         "last_played_109": last_played_109,
+        "date_added_109": date_added_109,
         "verify_status": verify_status,
         "verify_note": verify_note,
     }

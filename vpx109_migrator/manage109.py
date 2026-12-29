@@ -1172,7 +1172,7 @@ def build_manage109_context(
             snap = load_popper_109_status(
                 popper_db,
                 dest_tables,
-                emu109_name=popper_emu_name,
+                emu_name=popper_emu_name,
             )
             ctx.popper_109_stems = {k.casefold() for k in snap.games_109}
         except Exception:
