@@ -933,11 +933,38 @@ def run_ui_self_test() -> int:
                     "dest_tables": str(dest_dir),
                     "hardlink_media": True,
                     "dedup_identical_hardlinks": True,
+                    "verify_same_size_crc": True,
                 },
             )
             assert ms_prev["summary"]["to_109"] >= 1 and ms_prev["summary"]["to_popper"] >= 1, ms_prev
             assert ms_prev["hardlink_media"] is True and ms_prev["dedup_identical_hardlinks"] is True, ms_prev
+            assert ms_prev["verify_same_size_crc"] is True, ms_prev
             assert "hardlink_dedup" in ms_prev["summary"] and "reclaimable_bytes" in ms_prev["summary"], ms_prev
+
+            # Async Two-Way Media Sync preview via /api/manage109/media-sync/preview (async=True) + /api/job
+            ms_async = post_json(
+                "/api/manage109/media-sync/preview",
+                {
+                    "async": True,
+                    "stems": ["Attack from Mars (Bally 1995)"],
+                    "popper_media": str(pop_media),
+                    "popper_db": str(popper_db),
+                    "dest_tables": str(dest_dir),
+                    "verify_same_size_crc": True,
+                },
+            )
+            assert ms_async["job"]["kind"] == "media_sync_scan", ms_async
+            ms_job: dict[str, Any] = ms_async["job"]
+            for _ in range(80):
+                with urllib.request.urlopen(base + "/api/job") as jr:
+                    ms_job = json.loads(jr.read().decode("utf-8"))["job"]
+                if ms_job["status"] != "running":
+                    break
+                time.sleep(0.025)
+            assert ms_job["kind"] == "media_sync_scan" and ms_job["status"] == "done", ms_job
+            assert ms_job["result"] and ms_job["result"]["plan"]["tables_scanned"] >= 1, ms_job
+            assert ms_job["result"]["plan"]["verify_same_size_crc"] is True, ms_job["result"]["plan"]
+            assert ms_job["result"]["plan"]["summary"]["to_109"] >= 1, ms_job["result"]["plan"]
 
             ms_exec = post_json(
                 "/api/manage109/media-sync/execute",

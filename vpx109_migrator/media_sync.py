@@ -9,10 +9,11 @@ import re
 import shutil
 import sqlite3
 import sys
+import zlib
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Sequence
+from typing import Any, Callable, Sequence
 
 from .executor import hardlink_execution_issue
 
@@ -179,11 +180,13 @@ class MediaSyncPlan:
     title_sort_style: str = "preserve"
     hardlink_media: bool = False
     dedup_identical_hardlinks: bool = False
+    verify_same_size_crc: bool = False
     hardlink_active: bool = False
     hardlink_fallback_reason: str = ""
     _allow_posix_hardlink: bool = False
     items: list[MediaSyncItem] = field(default_factory=list)
     tables_scanned: int = 0
+    cancelled: bool = False
     warnings: list[str] = field(default_factory=list)
 
     @property
@@ -234,9 +237,11 @@ class MediaSyncPlan:
             "archive_superseded": self.archive_superseded,
             "hardlink_media": self.hardlink_media,
             "dedup_identical_hardlinks": self.dedup_identical_hardlinks,
+            "verify_same_size_crc": self.verify_same_size_crc,
             "hardlink_active": self.hardlink_active,
             "hardlink_fallback_reason": self.hardlink_fallback_reason,
             "tables_scanned": self.tables_scanned,
+            "cancelled": self.cancelled,
             "summary": {
                 "total_items": len(self.items),
                 "to_109": self.to_109_count,
@@ -304,6 +309,33 @@ def _sha256_file(path: Path) -> str:
     return digest.hexdigest()
 
 
+def _crc32_file(path: Path) -> int:
+    """Compute unsigned 32-bit CRC over ``path`` in 256 KiB streaming chunks."""
+
+    crc = 0
+    with path.open("rb") as handle:
+        while True:
+            chunk = handle.read(262144)
+            if not chunk:
+                break
+            crc = zlib.crc32(chunk, crc)
+    return crc & 0xFFFFFFFF
+
+
+_EXT_ALIASES: dict[str, str] = {
+    ".jpeg": ".jpg",
+    ".mpeg": ".mpg",
+    ".tiff": ".tif",
+}
+
+
+def _canonical_media_ext(path: Path) -> str:
+    """Normalize equivalent media extension aliases (e.g. ``.jpeg`` -> ``.jpg``)."""
+
+    suf = path.suffix.casefold()
+    return _EXT_ALIASES.get(suf, suf)
+
+
 def _media_richness_rank(ext: str) -> int:
     """Rank media formats so animated/video wins over static images on mtime ties."""
 
@@ -315,15 +347,37 @@ def _media_richness_rank(ext: str) -> int:
     return 1
 
 
-def _files_have_identical_content(path_a: Path, stat_a: os.stat_result, path_b: Path, stat_b: os.stat_result) -> bool:
-    """Compare size + extension first, then SHA-256 hash when equal."""
+_SMALL_HASH_LIMIT = 524288  # 512 KB
+_SAMPLE_CHUNK_SIZE = 65536  # 64 KB
 
-    if path_a.suffix.casefold() != path_b.suffix.casefold():
+
+def _file_edge_samples(path: Path, size: int) -> tuple[bytes, bytes, bytes]:
+    """Read 64 KB chunks from the start, middle, and end of a large file."""
+
+    chunk = _SAMPLE_CHUNK_SIZE
+    mid_offset = max(0, size // 2 - 32768)
+    end_offset = max(0, size - chunk)
+    with path.open("rb") as handle:
+        head = handle.read(chunk)
+        handle.seek(mid_offset)
+        mid = handle.read(chunk)
+        handle.seek(end_offset)
+        tail = handle.read(chunk)
+    return head, mid, tail
+
+
+def _files_have_identical_content(path_a: Path, stat_a: os.stat_result, path_b: Path, stat_b: os.stat_result) -> bool:
+    """Compare canonical extension + size first, full SHA-256 <= 512 KB, or 3x64 KB edge samples for large files."""
+
+    if _canonical_media_ext(path_a) != _canonical_media_ext(path_b):
         return False
     if stat_a.st_size != stat_b.st_size:
         return False
+    size = stat_a.st_size
     try:
-        return _sha256_file(path_a) == _sha256_file(path_b)
+        if size <= _SMALL_HASH_LIMIT:
+            return _sha256_file(path_a) == _sha256_file(path_b)
+        return _file_edge_samples(path_a, size) == _file_edge_samples(path_b, size)
     except OSError:
         return False
 
@@ -886,7 +940,10 @@ def plan_two_way_media_sync(
     title_sort_style: str = "preserve",
     hardlink_media: bool = False,
     dedup_identical_hardlinks: bool = False,
+    verify_same_size_crc: bool = False,
     _allow_posix_hardlink: bool = False,
+    progress_cb: Callable[[int, int, str], None] | None = None,
+    cancel_check: Callable[[], bool] | None = None,
 ) -> MediaSyncPlan:
     """Plan bidirectional media (and optional ``.info`` metadata) sync between Popper and VPX 10.9.
 
@@ -911,12 +968,25 @@ def plan_two_way_media_sync(
     popper_db_path = Path(popper_db) if popper_db is not None else None
 
     only_filter = {str(s).strip().casefold() for s in only_stems if str(s).strip()}
-    popper_games = (
-        load_popper_games(popper_db_path, prefer_109=True)
-        if popper_db_path is not None and popper_db_path.is_file()
-        else {}
-    )
-    popper_folder_cache: dict[str, tuple[Path | None, dict[str, list[Path]]]] = {}
+    filtered_entries: list[tuple[str, str, Path, dict[str, Any]]] = []
+    for entry in table_entries:
+        raw_table_dir = entry.get("table_dir")
+        folder_name = str(
+            entry.get("folder_name") or (Path(raw_table_dir).name if raw_table_dir else "")
+        ).strip()
+        table_dir = (
+            Path(raw_table_dir) if raw_table_dir is not None else (dest_tables / folder_name)
+        )
+        vpx_stem = str(entry.get("stem") or folder_name or table_dir.name).strip()
+        if not folder_name:
+            folder_name = table_dir.name or vpx_stem
+        if only_filter and (
+            vpx_stem.casefold() not in only_filter
+            and folder_name.casefold() not in only_filter
+        ):
+            continue
+        filtered_entries.append((folder_name, vpx_stem, table_dir, entry))
+    total_tables = len(filtered_entries)
 
     norm_title_style = (title_sort_style or "preserve").strip().casefold()
     if norm_title_style not in {"preserve", "library", "strict"}:
@@ -940,31 +1010,34 @@ def plan_two_way_media_sync(
         title_sort_style=norm_title_style,
         hardlink_media=bool(hardlink_media),
         dedup_identical_hardlinks=bool(dedup_identical_hardlinks),
+        verify_same_size_crc=bool(verify_same_size_crc),
         hardlink_active=hardlink_active,
         hardlink_fallback_reason=hardlink_fallback_reason,
         _allow_posix_hardlink=bool(_allow_posix_hardlink),
     )
 
+    if progress_cb is not None:
+        progress_cb(0, total_tables, "Indexing Popper media folders...")
+    if cancel_check is not None and cancel_check():
+        plan.cancelled = True
+        return plan
+
+    popper_games = (
+        load_popper_games(popper_db_path, prefer_109=True)
+        if popper_db_path is not None and popper_db_path.is_file()
+        else {}
+    )
+    popper_folder_cache: dict[str, tuple[Path | None, dict[str, list[Path]]]] = {}
+
     used_ids: set[str] = set()
     slot_order = tuple(SYNC_SLOTS.keys())
 
-    for entry in table_entries:
-        raw_table_dir = entry.get("table_dir")
-        folder_name = str(
-            entry.get("folder_name") or (Path(raw_table_dir).name if raw_table_dir else "")
-        ).strip()
-        table_dir = (
-            Path(raw_table_dir) if raw_table_dir is not None else (dest_tables / folder_name)
-        )
-        vpx_stem = str(entry.get("stem") or folder_name or table_dir.name).strip()
-        if not folder_name:
-            folder_name = table_dir.name or vpx_stem
-
-        if only_filter and (
-            vpx_stem.casefold() not in only_filter
-            and folder_name.casefold() not in only_filter
-        ):
-            continue
+    for idx, (folder_name, vpx_stem, table_dir, entry) in enumerate(filtered_entries, start=1):
+        if cancel_check is not None and cancel_check():
+            plan.cancelled = True
+            return plan
+        if progress_cb is not None:
+            progress_cb(idx, total_tables, folder_name or vpx_stem)
 
         plan.tables_scanned += 1
         record = _lookup_popper_record(popper_games, table_dir, folder_name, vpx_stem)
@@ -1166,7 +1239,33 @@ def plan_two_way_media_sync(
                 )
                 continue
 
-            if _files_have_identical_content(popper_file, popper_stat, vpx_file, vpx_stat):
+            same_size_and_ext = (
+                popper_stat.st_size == vpx_stat.st_size
+                and _canonical_media_ext(popper_file) == _canonical_media_ext(vpx_file)
+            )
+            identical_content = False
+            in_sync_reason = ""
+            same_size_diff_note = ""
+            if same_size_and_ext:
+                if verify_same_size_crc:
+                    try:
+                        c_p = _crc32_file(popper_file)
+                        c_v = _crc32_file(vpx_file)
+                        if c_p == c_v:
+                            identical_content = True
+                            in_sync_reason = "identical content (CRC32 match)"
+                        else:
+                            same_size_diff_note = f" (same size, CRC32 differs: {c_p:08x} vs {c_v:08x})"
+                    except OSError:
+                        pass
+                else:
+                    if _files_have_identical_content(popper_file, popper_stat, vpx_file, vpx_stat):
+                        identical_content = True
+                        in_sync_reason = "identical size & sampled content"
+                    else:
+                        same_size_diff_note = " (same size, content differs)"
+
+            if identical_content:
                 if hardlink_active and dedup_identical_hardlinks:
                     plan.items.append(
                         MediaSyncItem(
@@ -1206,7 +1305,7 @@ def plan_two_way_media_sync(
                         popper_folder=slot.popper_folder,
                         popper_source_folder=popper_source_folder,
                         action="in_sync",
-                        reason="identical content (SHA-256 match)",
+                        reason=in_sync_reason,
                         popper_path=popper_file,
                         vpx_path=vpx_file,
                         popper_size=popper_stat.st_size,
@@ -1226,6 +1325,8 @@ def plan_two_way_media_sync(
                 conflict_policy=norm_policy,
                 popper_source_folder=popper_source_folder,
             )
+            if same_size_diff_note:
+                reason += same_size_diff_note
 
             if action == "copy_to_109":
                 dest_path = (
@@ -1652,6 +1753,13 @@ def execute_two_way_media_sync(
                     continue
                 if not (sys.platform == "win32" or allow_posix):
                     raise OSError("Hardlink deduplication requires Windows NTFS (same drive)")
+                if (
+                    item.source_path.stat().st_size != item.dest_path.stat().st_size
+                    or _sha256_file(item.source_path) != _sha256_file(item.dest_path)
+                ):
+                    result.skipped_count += 1
+                    item.reason = "skipped hardlink dedup: full SHA-256 verification failed (files differ)"
+                    continue
                 item.dest_path.parent.mkdir(parents=True, exist_ok=True)
                 tmp = _temp_sibling_path(item.dest_path)
                 try:

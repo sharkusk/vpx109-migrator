@@ -621,6 +621,36 @@ def _add(
     return True
 
 
+def _existing_dest_vpx_files(dest_dir: Path) -> list[Path]:
+    """Return sorted ``.vpx`` files directly inside ``dest_dir`` (empty list if missing)."""
+
+    if not dest_dir.is_dir():
+        return []
+    try:
+        return sorted(
+            (
+                p
+                for p in dest_dir.iterdir()
+                if p.is_file() and p.suffix.casefold() == ".vpx"
+            ),
+            key=lambda p: p.name.casefold(),
+        )
+    except OSError:
+        return []
+
+
+def _dir_has_suffix(dest_dir: Path, suffix: str) -> bool:
+    """Return True when ``dest_dir`` directly contains at least one file with ``suffix``."""
+
+    if not dest_dir.is_dir():
+        return False
+    suf_cf = suffix.casefold()
+    try:
+        return any(p.is_file() and p.suffix.casefold() == suf_cf for p in dest_dir.iterdir())
+    except OSError:
+        return False
+
+
 def _table_file_transfers(
     plan: TablePlan,
     cabinet: "Cabinet",
@@ -632,24 +662,46 @@ def _table_file_transfers(
     """Record the files this table needs. MOVE/LINK vs COPY is decided after the scan."""
 
     dest = plan.dest_dir
-    _add(plan, "COPY", plan.vpx, dest / plan.vpx.name, "vpx")
+    existing_dest_vpx = _existing_dest_vpx_files(dest)
+    already_migrated_dest = bool(existing_dest_vpx)
+    vpx_in_dest = plan.vpx.name.casefold() in {p.name.casefold() for p in existing_dest_vpx}
+    upgraded_in_109 = already_migrated_dest and not vpx_in_dest
+    dest_has_info = already_migrated_dest and _dir_has_suffix(dest, ".info")
+    dest_has_ini = already_migrated_dest and _dir_has_suffix(dest, ".ini")
+    dest_has_b2s = already_migrated_dest and _dir_has_suffix(dest, ".directb2s")
+    protect_109_display = already_migrated_dest and (upgraded_in_109 or not cabinet.force_dmd_ini)
+    protect_109_ini = dest_has_ini and (upgraded_in_109 or not cabinet.force_dmd_ini)
+
+    if upgraded_in_109:
+        plan.warnings.append(
+            f"Already migrated and upgraded in 10.9 ({existing_dest_vpx[0].name}); keeping 10.9 .vpx and customizations"
+        )
+    else:
+        _add(plan, "COPY", plan.vpx, dest / plan.vpx.name, "vpx")
 
     for name, path in cabinet.cache.list(plan.vpx.parent).items():
         if not path.is_file():
             continue
         if Path(name).stem.casefold() != plan.stem.casefold():
             continue
-        if path.suffix.casefold() not in SIDECAR_SUFFIXES:
+        suf_cf = path.suffix.casefold()
+        if suf_cf not in SIDECAR_SUFFIXES:
             continue
-        if path.suffix.casefold() == ".vbs" and path.stem.casefold() == plan.stem.casefold():
+        if suf_cf == ".info" and dest_has_info:
+            continue
+        if suf_cf == ".ini" and protect_109_ini:
+            continue
+        if suf_cf == ".directb2s" and upgraded_in_109 and dest_has_b2s:
+            continue
+        if suf_cf == ".vbs" and path.stem.casefold() == plan.stem.casefold():
             _add(plan, "COPY", path, dest / path.name, "sidecar-vbs")
             continue
-        if path.suffix.casefold() == ".vbs":
+        if suf_cf == ".vbs":
             continue
-        _add(plan, "COPY", path, dest / path.name, path.suffix.casefold().lstrip(".") or "sidecar")
+        _add(plan, "COPY", path, dest / path.name, suf_cf.lstrip(".") or "sidecar")
 
     # Parked backglasses (renamed so a PuP-Pack could run, e.g. .directb2s.bak, .BG, .directb2s.disabled).
-    parked_hits = _find_parked_backglasses(plan, cabinet)
+    parked_hits = [] if (upgraded_in_109 and dest_has_b2s) else _find_parked_backglasses(plan, cabinet)
     for parked, suffix_label in parked_hits:
         has_b2s = any(item.kind == "directb2s" for item in plan.transfers)
         if has_b2s:
@@ -670,7 +722,7 @@ def _table_file_transfers(
                 f"parked backglass {parked.name} was restored as {plan.stem}.directb2s"
             )
 
-    if not any(item.kind == "directb2s" for item in plan.transfers):
+    if not any(item.kind == "directb2s" for item in plan.transfers) and not (upgraded_in_109 and dest_has_b2s):
         plan.missing.append("directb2s")
 
     pov = cabinet.povs.get(plan.stem.casefold())
@@ -684,6 +736,7 @@ def _table_file_transfers(
             info.alternate_roms,
             uses_vpinmame=info.uses_vpinmame,
             uses_vpinspa=info.uses_vpinspa,
+            already_migrated_dest=already_migrated_dest,
         )
         _plan_color_and_sound(plan, cabinet)
         _plan_pup(plan, cabinet)
@@ -828,6 +881,8 @@ def _table_file_transfers(
         ini_filename: str | None = None,
         force_update: bool = False,
     ) -> None:
+        if protect_109_ini:
+            return
         target_name = ini_filename or f"{plan.stem}.ini"
         ini_dest = dest / target_name
         existing_idx = next(
@@ -1049,7 +1104,7 @@ def _table_file_transfers(
     pup_video_planned = False
     nix_planned = False
 
-    if not is_desktop:
+    if not is_desktop and not protect_109_display:
         # Guard against overwriting an existing user-installed PuP-Pack under dest/pupvideos/<rom>
         eff_mode_for_sv = effective_fulldmd
         if eff_mode_for_sv == "pup-video" and plan.pup_dir is None and plan.rom:
@@ -1079,7 +1134,7 @@ def _table_file_transfers(
             has_global_dmd_default=has_global_dmd_default,
             has_global_nodmd_default=has_global_nodmd_default,
             default_nodmd_image_path=default_nodmd_img_dest,
-            dest_b2s=b2s_tr.dest if b2s_tr is not None else None,
+            dest_b2s=None if dest_has_b2s else (b2s_tr.dest if b2s_tr is not None else None),
             b2s_img_size=b2s_dmd_img_size,
             canvas=(cw, ch),
             cutout=cutout_rect,
@@ -1232,7 +1287,7 @@ def _table_file_transfers(
                     force_update=True,
                 )
 
-    if not is_desktop and not use_pup_scoreview and not b2s_type_b_fullframe and (
+    if not is_desktop and not protect_109_display and not use_pup_scoreview and not b2s_type_b_fullframe and (
         matched_dmd_ov is not None
         or (
             cabinet.dmddevice_settings
@@ -1353,7 +1408,7 @@ def _table_file_transfers(
                 f"DmdDevice.ini has per-ROM override ({summary}); review 10.9 ScoreView settings"
             )
 
-    if cabinet.migrate_dmd_positions and use_b2s_scoreview and not dmd_ini_handled:
+    if cabinet.migrate_dmd_positions and use_b2s_scoreview and not dmd_ini_handled and not protect_109_display:
         _apply_scoreview_ini(
             {"Priority.B2S": "40"},
             "Priority.B2S=40 (3-screen B2S DMD)",
@@ -1452,7 +1507,12 @@ def _table_file_transfers(
     _plan_user_files(plan, cabinet, info)
     if cabinet.copy_media:
         _plan_media(plan, cabinet, popper)
-    _plan_info(plan, popper, title_sort_style=cabinet.title_sort_style)
+    _plan_info(
+        plan,
+        popper,
+        title_sort_style=cabinet.title_sort_style,
+        already_migrated_dest=already_migrated_dest,
+    )
     _plan_vpreg(plan, cabinet, info, popper)
     return plan.transfers
 
@@ -1585,9 +1645,12 @@ def _plan_info(
     popper: PopperRecord | None,
     *,
     title_sort_style: str = "preserve",
+    already_migrated_dest: bool = False,
 ) -> None:
     """Write ``<TableName>.info`` unless the table already ships one."""
 
+    if already_migrated_dest and _dir_has_suffix(plan.dest_dir, ".info"):
+        return
     dest = plan.dest_dir / f"{plan.stem}.info"
     dest_key = str(dest).casefold()
     for transfer in plan.transfers:
@@ -1603,6 +1666,7 @@ def _plan_rom(
     alternate_names: Sequence[str],
     uses_vpinmame: bool = True,
     uses_vpinspa: bool = False,
+    already_migrated_dest: bool = False,
 ) -> None:
     assert plan.rom is not None
     alias_lines: list[str] = []
@@ -1636,18 +1700,20 @@ def _plan_rom(
             )
         )
     if alias_lines:
-        # One alias file per table. Later lines override earlier ones in PinMAME.
-        unique_lines = list(dict.fromkeys(alias_lines))
-        alias_text = "\r\n".join(unique_lines) + "\r\n"
-        plan.transfers.append(
-            Transfer(
-                "CREATE",
-                None,
-                plan.dest_dir / "pinmame" / "alias.txt",
-                "alias",
-                alias_text,
+        alias_dest = plan.dest_dir / "pinmame" / "alias.txt"
+        if not (already_migrated_dest and alias_dest.is_file()):
+            # One alias file per table. Later lines override earlier ones in PinMAME.
+            unique_lines = list(dict.fromkeys(alias_lines))
+            alias_text = "\r\n".join(unique_lines) + "\r\n"
+            plan.transfers.append(
+                Transfer(
+                    "CREATE",
+                    None,
+                    alias_dest,
+                    "alias",
+                    alias_text,
+                )
             )
-        )
 
 
 def _attach_rom(

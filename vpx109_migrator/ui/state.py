@@ -4162,6 +4162,9 @@ class MigratorAppState:
         title_sort_style: str | None = None,
         hardlink_media: bool | None = None,
         dedup_identical_hardlinks: bool = False,
+        verify_same_size_crc: bool = False,
+        progress_cb: Any = None,
+        cancel_check: Any = None,
     ) -> dict[str, Any]:
         """Plan two-way media (and optional .info metadata) sync between Popper and 10.9."""
         dest = self._resolve_active_dest_tables(dest_tables)
@@ -4192,6 +4195,7 @@ class MigratorAppState:
                 else bool(self.options.get("hardlink_media", False))
             )
             eff_dedup = bool(dedup_identical_hardlinks)
+            eff_verify_crc = bool(verify_same_size_crc)
         if tables and (ctx is None or Path(ctx.dest_tables) == dest):
             table_entries = [
                 {
@@ -4231,6 +4235,12 @@ class MigratorAppState:
                 plan_kwargs["hardlink_media"] = eff_hardlink_media
             if "dedup_identical_hardlinks" in sig.parameters or has_varkw:
                 plan_kwargs["dedup_identical_hardlinks"] = eff_dedup
+            if "verify_same_size_crc" in sig.parameters or has_varkw:
+                plan_kwargs["verify_same_size_crc"] = eff_verify_crc
+            if progress_cb is not None and ("progress_cb" in sig.parameters or has_varkw):
+                plan_kwargs["progress_cb"] = progress_cb
+            if cancel_check is not None and ("cancel_check" in sig.parameters or has_varkw):
+                plan_kwargs["cancel_check"] = cancel_check
         except (TypeError, ValueError):
             pass
         plan = core.plan_two_way_media_sync(dest, p_media, **plan_kwargs)
@@ -4246,11 +4256,119 @@ class MigratorAppState:
             eff_title_style,
             eff_hardlink_media,
             eff_dedup,
+            eff_verify_crc,
         )
-        with self.lock:
-            self.last_media_sync_plan = plan
-            self._last_media_sync_key = plan_key
+        if not getattr(plan, "cancelled", False):
+            with self.lock:
+                self.last_media_sync_plan = plan
+                self._last_media_sync_key = plan_key
         return plan.to_dict()
+
+    def start_media_sync_preview(
+        self,
+        *,
+        stems: Sequence[str] | None = None,
+        direction: str = "both",
+        conflict_policy: str = "newest",
+        archive_superseded: bool = True,
+        include_metadata: bool = False,
+        popper_media: str | None = None,
+        popper_db: str | None = None,
+        dest_tables: str | None = None,
+        title_sort_style: str | None = None,
+        hardlink_media: bool | None = None,
+        dedup_identical_hardlinks: bool = False,
+        verify_same_size_crc: bool = False,
+    ) -> dict[str, Any]:
+        """Start an asynchronous Two-Way Media Sync scan with live progress & cancellation."""
+        dest = self._resolve_active_dest_tables(dest_tables)
+        if not dest.is_dir():
+            raise ValueError(f"VPX 10.9 Tables folder does not exist: {dest}")
+        p_media = (
+            Path(popper_media.strip())
+            if (popper_media is not None and popper_media.strip())
+            else self._resolved_popper_media()
+        )
+        if p_media is None or not p_media.is_dir():
+            raise ValueError("Set a valid PinUP Popper POPMedia folder before syncing media.")
+        with self.lock:
+            if self.job["status"] == "running":
+                raise ValueError("Another scan or migration job is already running.")
+            self.cancel_event.clear()
+            self._job_counter += 1
+            job_id = self._job_counter
+            self.job = {
+                "id": job_id,
+                "kind": "media_sync_scan",
+                "status": "running",
+                "current": 0,
+                "total": 0,
+                "current_item": "Indexing Popper media folders...",
+                "message": "Scanning Popper & VPX 10.9 media...",
+                "error": "",
+                "result": None,
+            }
+
+        kwargs: dict[str, Any] = {
+            "stems": list(stems) if stems is not None else None,
+            "direction": direction,
+            "conflict_policy": conflict_policy,
+            "archive_superseded": bool(archive_superseded),
+            "include_metadata": bool(include_metadata),
+            "popper_media": popper_media,
+            "popper_db": popper_db,
+            "dest_tables": dest_tables,
+            "title_sort_style": title_sort_style,
+            "hardlink_media": hardlink_media,
+            "dedup_identical_hardlinks": bool(dedup_identical_hardlinks),
+            "verify_same_size_crc": bool(verify_same_size_crc),
+        }
+        thread = threading.Thread(
+            target=self._run_media_sync_preview_worker,
+            args=(job_id, kwargs),
+            daemon=True,
+        )
+        thread.start()
+        return {"job": dict(self.job)}
+
+    def _run_media_sync_preview_worker(self, job_id: int, kwargs: dict[str, Any]) -> None:
+        def _on_progress(idx: int, total: int, label: str) -> None:
+            with self.lock:
+                self.job["current"] = idx
+                self.job["total"] = total
+                self.job["current_item"] = label
+                if idx <= 0:
+                    self.job["message"] = label or "Indexing Popper media folders..."
+                else:
+                    self.job["message"] = f"Scanning media for table {idx} of {total}..."
+
+        try:
+            plan_dict = self.media_sync_preview(
+                **kwargs,
+                progress_cb=_on_progress,
+                cancel_check=self.cancel_event.is_set,
+            )
+            if self.cancel_event.is_set() or plan_dict.get("cancelled"):
+                with self.lock:
+                    self.job["status"] = "cancelled"
+                    self.job["current_item"] = ""
+                    self.job["message"] = "Media sync scan cancelled."
+                return
+            total = int(plan_dict.get("tables_scanned", 0))
+            with self.lock:
+                self.job["status"] = "done"
+                self.job["current"] = total
+                self.job["total"] = total
+                self.job["current_item"] = ""
+                self.job["result"] = {"plan": plan_dict}
+                self.job["message"] = f"Media scan complete ({total} table(s))."
+        except Exception as exc:
+            traceback.print_exc()
+            with self.lock:
+                self.job["status"] = "error"
+                self.job["current_item"] = ""
+                self.job["error"] = str(exc)
+                self.job["message"] = f"Media sync scan failed: {exc}"
 
     def media_sync_execute(
         self,
@@ -4267,6 +4385,7 @@ class MigratorAppState:
         title_sort_style: str | None = None,
         hardlink_media: bool | None = None,
         dedup_identical_hardlinks: bool | None = None,
+        verify_same_size_crc: bool | None = None,
     ) -> dict[str, Any]:
         """Execute all or selected items from the planned two-way media sync."""
         with self.lock:
@@ -4289,6 +4408,7 @@ class MigratorAppState:
                 prev_title_style,
                 prev_hl_media,
                 prev_dedup,
+                prev_verify_crc,
             ) = prev_key
             if dest_tables is not None and str(self._resolve_active_dest_tables(dest_tables)) != prev_dest:
                 need_replan = True
@@ -4309,6 +4429,8 @@ class MigratorAppState:
             elif hardlink_media is not None and bool(hardlink_media) != prev_hl_media:
                 need_replan = True
             elif dedup_identical_hardlinks is not None and bool(dedup_identical_hardlinks) != prev_dedup:
+                need_replan = True
+            elif verify_same_size_crc is not None and bool(verify_same_size_crc) != prev_verify_crc:
                 need_replan = True
             elif stems is not None:
                 cand_stems = tuple(str(s).strip().casefold() for s in stems if str(s).strip())
@@ -4339,6 +4461,11 @@ class MigratorAppState:
                 if dedup_identical_hardlinks is not None
                 else (prev_key[10] if prev_key else False)
             )
+            eff_verify_crc = (
+                bool(verify_same_size_crc)
+                if verify_same_size_crc is not None
+                else (prev_key[11] if prev_key else False)
+            )
             self.media_sync_preview(
                 stems=eff_stems,
                 direction=eff_dir,
@@ -4351,6 +4478,7 @@ class MigratorAppState:
                 title_sort_style=eff_title_style,
                 hardlink_media=eff_hl_media,
                 dedup_identical_hardlinks=eff_dedup,
+                verify_same_size_crc=eff_verify_crc,
             )
             with self.lock:
                 plan = self.last_media_sync_plan

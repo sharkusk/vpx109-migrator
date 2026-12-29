@@ -2547,8 +2547,12 @@ def run_self_test() -> int:
         bm_disp = p2_dest / "BloodTest" / "pupvideos" / "bloodmach" / "displays.pup"
         assert not bm_disp.exists()
         assert read_ini_values(p2_dest / "BloodTest" / "BloodTest.ini").get("scoreview", {}).get("priority.pup") == "40"
-        # Simulate stale rc5 displays.pup from an earlier run -> rescan schedules REMOVE and cleans it up
+        # Simulate stale rc5 displays.pup from an earlier run -> protected when force_dmd_ini=False,
+        # and scheduled REMOVE when force_dmd_ini=True
         bm_disp.write_text(render_pup_displays_json((72, 588, 1776, 444)), encoding="utf-8")
+        p_bm_prot = analyze_table(bm_vpx, p2_cab3, {})
+        assert not any(tr.kind == "pup_displays_cleanup" for tr in p_bm_prot.transfers), p_bm_prot.transfers
+        p2_cab3.force_dmd_ini = True
         p_bm2 = analyze_table(bm_vpx, p2_cab3, {})
         rm_disp_trs = [tr for tr in p_bm2.transfers if tr.kind == "pup_displays_cleanup" and tr.action == "REMOVE"]
         assert len(rm_disp_trs) == 1, p_bm2.transfers
@@ -2562,9 +2566,13 @@ def run_self_test() -> int:
             "[ScoreView]\nScoreViewWidth = 1692\nScoreViewHeight = 423\n\n[Plugin.PinMAME]\nCheat = 1\n",
             encoding="utf-8",
         )
+        t24_dest_vpx = p2_dest / "24Test" / "24Test.vpx"
+        t24_vpx_bak = t24_dest_vpx.with_suffix(".vpx.bak")
+        t24_dest_vpx.rename(t24_vpx_bak)
         p2_cab2.force_dmd_ini = False
         p2_cab2.vpm_rom_registry = {"twenty4_150": VpmRegistryOverride(rom="twenty4_150", cheat=True)}
         p_t24_cheat = analyze_table(t24_vpx, p2_cab2, {})
+        t24_vpx_bak.rename(t24_dest_vpx)
         t24_ini_tr = next(tr for tr in p_t24_cheat.transfers if tr.kind == "ini")
         assert t24_ini_tr.action == "UPDATE", t24_ini_tr
         assert execute_transfer(t24_ini_tr, dry_run=False) == "updated"
@@ -2573,12 +2581,13 @@ def run_self_test() -> int:
         assert "scoreviewwidth" not in t24_ini_after.get("scoreview", {}), t24_ini_after
         assert t24_ini_after.get("plugin.pinmame", {}).get("cheat") == "1", t24_ini_after
 
-        # Regression: PuP-Pack ScoreView clears stale windowed ScoreView geometry from older rc runs (Scared Stiff)
+        # Regression: PuP-Pack ScoreView clears stale windowed ScoreView geometry when force_dmd_ini=True (Scared Stiff)
         bm_ini_path = p2_dest / "BloodTest" / "BloodTest.ini"
         bm_ini_path.write_text(
             "[ScoreView]\nScoreViewWndX = 269\nScoreViewWndY = 815\nScoreViewWidth = 1385\nScoreViewHeight = 269\nPriority.PUP = 40\n",
             encoding="utf-8",
         )
+        p2_cab3.force_dmd_ini = True
         p_bm_stale = analyze_table(bm_vpx, p2_cab3, {})
         bm_ini_tr = next(tr for tr in p_bm_stale.transfers if tr.kind == "ini")
         assert bm_ini_tr.action == "UPDATE", bm_ini_tr
@@ -5970,5 +5979,197 @@ def run_self_test() -> int:
         # Original folder remains completely untouched
         assert (orig_dir / f"{orig_folder}.vpx").read_bytes() == orig_vpx_bytes
         assert json.loads((orig_dir / f"{orig_folder}.info").read_text(encoding="utf-8"))["Info"]["Title"] == "Addams Family, The"
+
+        # 28. 10.9-aware Migrate protection for upgraded & customized 10.9 tables
+        up_root = hlm_root / "upgrade_protect_test"
+        up_vpx_root = up_root / "Visual Pinball"
+        up_tables = up_vpx_root / "Tables"
+        up_vpm = up_vpx_root / "VPinMAME"
+        up_roms = up_vpm / "roms"
+        up_pop_media = up_root / "PinUPSystem" / "POPMedia" / "Visual Pinball X"
+        up_dest = up_root / "VisualPinball109" / "Tables"
+        for d in (up_tables, up_roms, up_pop_media / "FullDMD", up_dest):
+            d.mkdir(parents=True, exist_ok=True)
+        (up_vpm / "VPMAlias.txt").write_text("acd_168,acd_168h\n", encoding="utf-8")
+        (up_vpm / "DmdDevice.ini").write_text(
+            "[virtualdmd]\nleft = 6472\ntop = 588\nwidth = 1776\nheight = 444\n"
+            "[acd_168]\nvirtualdmd left = 6500\nvirtualdmd top = 600\nvirtualdmd width = 1600\nvirtualdmd height = 400\n",
+            encoding="utf-8",
+        )
+        (up_roms / "acd_168h.zip").write_bytes(b"PK\x05\x06" + b"\x00" * 18)
+        acdc_src_vpx = up_tables / "ACDC.vpx"
+        acdc_src_vpx.write_bytes(
+            build_compound_file({"GameStg": {"GameData": b'Const cGameName = "acd_168"\nLoadVPM "01560000", "WPC.VBS", 3.26\n'}})
+        )
+        (up_tables / "ACDC.directb2s").write_text("<DirectB2SData><Images><DMDImage Value=\"AAAA\"/></Images></DirectB2SData>", encoding="utf-8")
+        (up_tables / "ACDC.ini").write_text("[ScoreView]\nPriority.PUP = 40\n", encoding="utf-8")
+        (up_tables / "ACDC.info").write_text('{"Info": {"Title": "Old 10.8 ACDC"}}', encoding="utf-8")
+        (up_pop_media / "FullDMD" / "ACDC.mp4").write_bytes(b"acdc-fulldmd-mp4")
+
+        # Populate migrated & upgraded 10.9 table folder (ACDC_v2.vpx + customized .ini/.nix/.info/alias.txt)
+        acdc_109_dir = up_dest / "ACDC"
+        (acdc_109_dir / "pinmame" / "roms").mkdir(parents=True, exist_ok=True)
+        (acdc_109_dir / "user").mkdir(parents=True, exist_ok=True)
+        (acdc_109_dir / "medias").mkdir(parents=True, exist_ok=True)
+        (acdc_109_dir / "ACDC_v2.vpx").write_bytes(b"upgraded-10.9-vpx")
+        (acdc_109_dir / "ACDC_v2.ini").write_text("[ScoreView]\nScoreViewWndX = 120\n", encoding="utf-8")
+        (acdc_109_dir / "ACDC.nix").write_text("# custom 10.9 nix\n", encoding="utf-8")
+        (acdc_109_dir / "ACDC_v2.info").write_text('{"Info": {"Title": "AC/DC LUCI (Upgraded)"}}', encoding="utf-8")
+        (acdc_109_dir / "ACDC_v2.directb2s").write_text("<DirectB2SData/>", encoding="utf-8")
+        (acdc_109_dir / "pinmame" / "alias.txt").write_text("acd_168,acd_170\r\n", encoding="utf-8")
+        (acdc_109_dir / "pinmame" / "roms" / "acd_168h.zip").write_bytes(b"PK\x05\x06" + b"\x00" * 18)
+        (acdc_109_dir / "user" / "VPReg.stg").write_bytes(empty_compound_file())
+        (acdc_109_dir / "medias" / "(ScoreView) ACDC.mp4").write_bytes(b"acdc-fulldmd-mp4")
+
+        up_args = build_parser().parse_args(
+            [
+                "--no-config",
+                "--fulldmd-mode", "pup-video",
+                "--migrate-dmd-positions",
+                "--dmd-origin", "6400,0",
+                "--source-vpx", str(up_vpx_root),
+                "--source-tables", str(up_tables),
+                "--source-vpinmame", str(up_vpm),
+                "--source-roms", str(up_roms),
+                "--source-popper-media", str(up_pop_media),
+                "--dest-tables", str(up_dest),
+            ]
+        )
+        up_cab = Cabinet.open(up_args)
+        p_acdc = analyze_table(acdc_src_vpx, up_cab, {})
+        assert not any(tr.kind == "vpx" or tr.dest.name.casefold() == "acdc.vpx" for tr in p_acdc.transfers), p_acdc.transfers
+        assert (
+            "Already migrated and upgraded in 10.9 (ACDC_v2.vpx); keeping 10.9 .vpx and customizations"
+            in p_acdc.warnings
+        ), p_acdc.warnings
+        assert classify_warning(
+            "Already migrated and upgraded in 10.9 (ACDC_v2.vpx); keeping 10.9 .vpx and customizations"
+        ) == "info"
+        protected_kinds = {"ini", "nix", "nix_bg", "pup_fulldmd", "pup_fulldmd_cfg", "info", "alias", "directb2s_overlay", "directb2s_strip_overlay"}
+        assert not any(
+            tr.kind in protected_kinds and tr.action in {"CREATE", "UPDATE", "COPY", "EXTRACT", "REMOVE"}
+            for tr in p_acdc.transfers
+        ), [tr for tr in p_acdc.transfers if tr.kind in protected_kinds]
+        up_mig, up_part = detect_existing_migrations([p_acdc])
+        assert "ACDC" in up_mig and "ACDC" not in up_part, (up_mig, up_part)
+        # Empty transfers with any .vpx in dest_dir also counts as already_migrated
+        empty_up_plan = TablePlan(stem="ACDC", vpx=acdc_src_vpx, dest_dir=acdc_109_dir, transfers=[])
+        empty_mig, empty_part = detect_existing_migrations([empty_up_plan])
+        assert "ACDC" in empty_mig and "ACDC" not in empty_part, (empty_mig, empty_part)
+
+        # 29. Fast Two-Way Media Sync (>512 KB edge sampling, progress_cb, cancel_check, hardlink_dedup full SHA-256)
+        fast_root = hlm_root / "ms_fast_test"
+        fast_dest = fast_root / "VPX109" / "Tables"
+        fast_dir = fast_dest / "BigTbl"
+        fast_medias = fast_dir / "medias"
+        fast_pop = fast_root / "POPMedia"
+        for d in (fast_medias, fast_pop / "BackGlass", fast_pop / "PlayField", fast_pop / "Wheel"):
+            d.mkdir(parents=True, exist_ok=True)
+        (fast_dir / "BigTbl.vpx").write_bytes(b"vpx")
+
+        big_size = 700_000
+        big_base = bytearray(b"\x01" * big_size)
+        # 1) Identical >512 KB file -> hardlink_dedup & executes safely
+        pop_big_same = fast_pop / "BackGlass" / "BigTbl.mp4"
+        vpx_big_same = fast_medias / "(Backglass) BigTbl.mp4"
+        pop_big_same.write_bytes(big_base)
+        vpx_big_same.write_bytes(big_base)
+
+        # 2) Same-size >512 KB file differing ONLY in the middle 64 KB window -> detected as conflict/update, NOT in_sync
+        pop_big_mid = fast_pop / "PlayField" / "BigTbl.mp4"
+        vpx_big_mid = fast_medias / "(Playfield) BigTbl.mp4"
+        vpx_big_mid.write_bytes(big_base)
+        mid_diff = bytearray(big_base)
+        mid_diff[big_size // 2] = 0x99
+        pop_big_mid.write_bytes(mid_diff)
+        os.utime(vpx_big_mid, (now_ts - 60.0, now_ts - 60.0))
+        os.utime(pop_big_mid, (now_ts, now_ts))
+
+        # 3) Same-size >512 KB file with identical head/middle/tail 64 KB samples, differing ONLY at byte 100_000:
+        # fast scan proposes hardlink_dedup, and execute_two_way_media_sync catches mismatch via full SHA-256!
+        pop_big_sneaky = fast_pop / "Wheel" / "BigTbl.mp4"
+        vpx_big_sneaky = fast_medias / "(Wheel) BigTbl.mp4"
+        pop_big_sneaky.write_bytes(big_base)
+        sneaky_diff = bytearray(big_base)
+        sneaky_diff[100_000] = 0x77
+        vpx_big_sneaky.write_bytes(sneaky_diff)
+
+        fast_entries = [{"folder_name": "BigTbl", "stem": "BigTbl", "table_dir": fast_dir}]
+        seen_cb: list[tuple[int, int, str]] = []
+        fast_plan = plan_two_way_media_sync(
+            fast_dest,
+            fast_pop,
+            table_entries=fast_entries,
+            hardlink_media=True,
+            dedup_identical_hardlinks=True,
+            _allow_posix_hardlink=True,
+            progress_cb=lambda idx, tot, lbl: seen_cb.append((idx, tot, lbl)),
+        )
+        assert fast_plan.cancelled is False
+        assert seen_cb == [
+            (0, 1, "Indexing Popper media folders..."),
+            (1, 1, "BigTbl"),
+        ], seen_cb
+        fast_by_slot = {it.slot: it for it in fast_plan.items}
+        assert fast_by_slot["backglass"].action == "hardlink_dedup", fast_by_slot["backglass"]
+        assert fast_by_slot["playfield"].action == "copy_to_109", fast_by_slot["playfield"]
+        assert "(same size, content differs)" in fast_by_slot["playfield"].reason, fast_by_slot["playfield"].reason
+        assert fast_by_slot["wheel"].action == "hardlink_dedup", fast_by_slot["wheel"]
+
+        # Same-size different-mtime files with identical bytes (including .jpg vs .jpeg alias) are in_sync in both modes,
+        # while verify_same_size_crc=True catches the sneaky byte at 100_000 (outside head/mid/tail 64 KiB samples)!
+        (fast_pop / "Topper").mkdir(parents=True, exist_ok=True)
+        pop_topper_jpg = fast_pop / "Topper" / "BigTbl.jpg"
+        vpx_topper_jpeg = fast_medias / "(Topper) BigTbl.jpeg"
+        pop_topper_jpg.write_bytes(b"identical-jpeg-bytes-xyz")
+        vpx_topper_jpeg.write_bytes(b"identical-jpeg-bytes-xyz")
+        os.utime(vpx_topper_jpeg, (now_ts - 300.0, now_ts - 300.0))
+        os.utime(pop_topper_jpg, (now_ts, now_ts))
+        os.utime(vpx_big_sneaky, (now_ts - 120.0, now_ts - 120.0))
+        os.utime(pop_big_sneaky, (now_ts, now_ts))
+
+        alias_fast_plan = plan_two_way_media_sync(
+            fast_dest,
+            fast_pop,
+            table_entries=fast_entries,
+            verify_same_size_crc=False,
+        )
+        assert alias_fast_plan.verify_same_size_crc is False
+        alias_fast_slots = {it.slot: it for it in alias_fast_plan.items}
+        assert alias_fast_slots["topper"].action == "in_sync", alias_fast_slots["topper"]
+        assert alias_fast_slots["topper"].reason == "identical size & sampled content", alias_fast_slots["topper"]
+        assert alias_fast_slots["wheel"].action == "in_sync", alias_fast_slots["wheel"]
+
+        crc_plan = plan_two_way_media_sync(
+            fast_dest,
+            fast_pop,
+            table_entries=fast_entries,
+            verify_same_size_crc=True,
+        )
+        assert crc_plan.verify_same_size_crc is True
+        assert crc_plan.to_dict()["verify_same_size_crc"] is True
+        crc_slots = {it.slot: it for it in crc_plan.items}
+        assert crc_slots["topper"].action == "in_sync", crc_slots["topper"]
+        assert crc_slots["topper"].reason == "identical content (CRC32 match)", crc_slots["topper"]
+        assert crc_slots["wheel"].action == "copy_to_109", crc_slots["wheel"]
+        assert "same size, CRC32 differs:" in crc_slots["wheel"].reason, crc_slots["wheel"].reason
+
+        fast_exec = execute_two_way_media_sync(fast_plan, dry_run=False)
+        assert fast_exec.failed_count == 0, fast_exec
+        assert fast_exec.dedup_hardlinked == 1, fast_exec
+        assert fast_exec.skipped_count == 1, fast_exec
+        assert os.path.samefile(pop_big_same, vpx_big_same)
+        assert not os.path.samefile(pop_big_sneaky, vpx_big_sneaky)
+        assert vpx_big_sneaky.read_bytes()[100_000] == 0x77
+        assert "SHA-256" in fast_by_slot["wheel"].reason
+
+        # Cancellation stops scan cleanly and sets plan.cancelled = True
+        cancelled_plan = plan_two_way_media_sync(
+            fast_dest,
+            fast_pop,
+            table_entries=fast_entries,
+            cancel_check=lambda: True,
+        )
+        assert cancelled_plan.cancelled is True and cancelled_plan.tables_scanned == 0, cancelled_plan
     print("self-test passed")
     return 0

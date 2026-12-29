@@ -1227,7 +1227,7 @@
         </label>
       </div>
       <div style="display:flex; align-items:flex-end;">
-        <button id="btn-msync-refresh" type="button" class="btn-primary btn-sm">Refresh Preview</button>
+        <button id="btn-msync-scan" type="button" class="btn-primary btn-sm">Scan Media</button>
       </div>
       <div class="msync-hardlink-row">
         <label class="toggle" style="font-size:12px;">
@@ -1238,8 +1238,26 @@
           <input id="msync-dedup-hardlinks" type="checkbox" disabled>
           <span>Convert existing identical copies to hardlinks</span>
         </label>
+        <label class="toggle" style="font-size:12px;" title="By default, same-size files are compared quickly using sampled head/middle/tail bytes. Enable this to run a full CRC32 check over every byte of same-size files.">
+          <input id="msync-verify-crc" type="checkbox">
+          <span>Full CRC32 check on same-size files (slower, byte-exact)</span>
+        </label>
       </div>
     </div>
+
+    <div id="msync-progress-wrap" class="progress-wrap">
+      <div class="progress-meta">
+        <span id="msync-progress-msg">Scanning Popper &amp; VPX 10.9 media...</span>
+        <span class="row" style="gap:8px;">
+          <span id="msync-progress-count"></span>
+          <button id="btn-msync-cancel" type="button" class="btn-danger btn-sm" style="display:none;">Cancel</button>
+        </span>
+      </div>
+      <div class="progress-bar-bg"><div id="msync-progress-fill" class="progress-bar-fill"></div></div>
+      <div id="msync-progress-item" class="sub"></div>
+    </div>
+
+    <div id="msync-stale-hint" class="msync-stale-hint" style="display:none;">Options changed &mdash; click Scan Media to refresh preview.</div>
 
     <div id="msync-summary" class="msync-summary"></div>
     <div id="msync-warnings" style="margin-bottom:8px;"></div>
@@ -1248,7 +1266,7 @@
       <table>
         <thead>
           <tr>
-            <th class="chk-col"><input id="msync-chk-all" type="checkbox" checked title="Toggle all actionable rows"></th>
+            <th class="chk-col"><input id="msync-chk-all" type="checkbox" title="Toggle all actionable rows"></th>
             <th>Table</th>
             <th>Slot</th>
             <th>Direction</th>
@@ -1256,13 +1274,13 @@
           </tr>
         </thead>
         <tbody id="msync-tbody">
-          <tr><td colspan="5" class="muted" style="text-align:center; padding:18px;">Click Refresh Preview to compare media.</td></tr>
+          <tr><td colspan="5" class="muted" style="text-align:center; padding:18px;">Choose options above and click Scan Media to compare media.</td></tr>
         </tbody>
       </table>
     </div>
 
     <div class="modal-actions">
-      <button id="btn-msync-cancel" type="button">Cancel</button>
+      <button id="btn-msync-close" type="button">Close</button>
       <button id="btn-msync-apply" type="button" class="btn-ok" disabled>Apply Selected Sync</button>
     </div>
   </div>

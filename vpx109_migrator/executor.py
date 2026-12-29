@@ -564,9 +564,22 @@ def detect_existing_migrations(
     already_migrated: set[str] = set()
     partial_new: dict[str, int] = {}
     for plan in plans:
-        if not plan.transfers or not plan.dest_dir.is_dir():
+        if not plan.dest_dir.is_dir():
             continue
-        if not media_only and not (plan.dest_dir / plan.vpx.name).is_file():
+        has_any_dest_vpx = False
+        if not media_only:
+            try:
+                has_any_dest_vpx = any(
+                    p.is_file() and p.suffix.casefold() == ".vpx"
+                    for p in plan.dest_dir.iterdir()
+                )
+            except OSError:
+                has_any_dest_vpx = False
+            if not has_any_dest_vpx:
+                continue
+        if not plan.transfers:
+            if has_any_dest_vpx:
+                already_migrated.add(plan.stem)
             continue
         missing_dest = sum(
             1

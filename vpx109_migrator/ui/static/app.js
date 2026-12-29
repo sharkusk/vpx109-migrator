@@ -695,6 +695,9 @@
     const mRescanBtn = document.getElementById('btn-m109-rescan');
     const mFullBtn = document.getElementById('btn-m109-full-rescan');
     const mCancel = document.getElementById('btn-m109-cancel');
+    const msWrap = document.getElementById('msync-progress-wrap');
+    const msScanBtn = document.getElementById('btn-msync-scan');
+    const msCancel = document.getElementById('btn-msync-cancel');
     if (!job || job.status === 'idle') {
       wrap.classList.remove('visible');
       if (mWrap) mWrap.classList.remove('visible');
@@ -702,6 +705,9 @@
       if (mRescanBtn) { mRescanBtn.disabled = false; mRescanBtn.textContent = 'Rescan'; }
       if (mFullBtn) { mFullBtn.disabled = false; mFullBtn.textContent = 'Full Rescan'; }
       if (mCancel) mCancel.style.display = 'none';
+      if (msWrap) msWrap.classList.remove('visible');
+      if (msScanBtn) { msScanBtn.disabled = false; msScanBtn.textContent = 'Scan Media'; }
+      if (msCancel) { msCancel.style.display = 'none'; msCancel.disabled = false; }
       setBusy(false);
       syncFooterDock();
       return;
@@ -712,6 +718,9 @@
     const pct = total > 0 ? Math.min(100, Math.round((cur / total) * 100)) : (running ? 15 : 100);
     if (job.kind === 'manage109_scan' && mWrap) {
       wrap.classList.remove('visible');
+      if (msWrap) msWrap.classList.remove('visible');
+      if (msScanBtn) { msScanBtn.disabled = false; msScanBtn.textContent = 'Scan Media'; }
+      if (msCancel) { msCancel.style.display = 'none'; msCancel.disabled = false; }
       mWrap.classList.add('visible');
       document.getElementById('m109-progress-fill').style.width = pct + '%';
       document.getElementById('m109-progress-msg').textContent = job.message || '';
@@ -734,11 +743,42 @@
       syncFooterDock();
       return;
     }
+    if (job.kind === 'media_sync_scan' && msWrap) {
+      wrap.classList.remove('visible');
+      if (mWrap) mWrap.classList.remove('visible');
+      if (mBtn) { mBtn.disabled = false; mBtn.textContent = 'Scan 10.9 Tables'; }
+      if (mRescanBtn) { mRescanBtn.disabled = false; mRescanBtn.textContent = 'Rescan'; }
+      if (mFullBtn) { mFullBtn.disabled = false; mFullBtn.textContent = 'Full Rescan'; }
+      if (mCancel) mCancel.style.display = 'none';
+      msWrap.classList.add('visible');
+      const msFill = document.getElementById('msync-progress-fill');
+      const msMsg = document.getElementById('msync-progress-msg');
+      const msCount = document.getElementById('msync-progress-count');
+      const msItem = document.getElementById('msync-progress-item');
+      if (msFill) msFill.style.width = pct + '%';
+      if (msMsg) msMsg.textContent = job.message || 'Scanning Popper & VPX 10.9 media...';
+      if (msCount) msCount.textContent = total > 0 ? `${cur} / ${total} (${pct}%)` : '';
+      if (msItem) msItem.textContent = job.current_item || '';
+      if (msScanBtn) {
+        msScanBtn.disabled = running;
+        msScanBtn.textContent = running ? 'Scanning...' : 'Scan Media';
+      }
+      if (msCancel) {
+        msCancel.style.display = running ? 'inline-block' : 'none';
+        if (running) msCancel.disabled = false;
+      }
+      setBusy(running);
+      syncFooterDock();
+      return;
+    }
     if (mWrap) mWrap.classList.remove('visible');
     if (mBtn) { mBtn.disabled = running; mBtn.textContent = 'Scan 10.9 Tables'; }
     if (mRescanBtn) { mRescanBtn.disabled = running; mRescanBtn.textContent = 'Rescan'; }
     if (mFullBtn) { mFullBtn.disabled = running; mFullBtn.textContent = 'Full Rescan'; }
     if (mCancel) mCancel.style.display = 'none';
+    if (msWrap) msWrap.classList.remove('visible');
+    if (msScanBtn) { msScanBtn.disabled = running; msScanBtn.textContent = 'Scan Media'; }
+    if (msCancel) { msCancel.style.display = 'none'; msCancel.disabled = false; }
     wrap.classList.add('visible');
     setBusy(running);
     document.getElementById('progress-fill').style.width = pct + '%';
@@ -1514,6 +1554,34 @@
         return;
       }
       pollTimer = null;
+      if (data.job.kind === 'media_sync_scan') {
+        const msWrap = document.getElementById('msync-progress-wrap');
+        const msScanBtn = document.getElementById('btn-msync-scan');
+        const msCancel = document.getElementById('btn-msync-cancel');
+        if (msWrap) msWrap.classList.remove('visible');
+        if (msScanBtn) { msScanBtn.disabled = false; msScanBtn.textContent = 'Scan Media'; }
+        if (msCancel) { msCancel.style.display = 'none'; msCancel.disabled = false; }
+        if (data.job.status === 'done' && data.job.result) {
+          renderMediaSyncPreview(data.job.result.plan || data.job.result);
+        } else if (data.job.status === 'cancelled') {
+          const sumEl = document.getElementById('msync-summary');
+          const tbody = document.getElementById('msync-tbody');
+          const cancelMsg = data.job.message || 'Media sync scan cancelled.';
+          if (sumEl) sumEl.innerHTML = `<span class="muted">${esc(cancelMsg)}</span>`;
+          if (tbody && !msyncCtx.plan) {
+            tbody.innerHTML = `<tr><td colspan="5" class="muted" style="text-align:center; padding:18px;">${esc(cancelMsg)}</td></tr>`;
+          }
+          updateMediaSyncApplyButton();
+        } else if (data.job.status === 'error') {
+          const sumEl = document.getElementById('msync-summary');
+          const tbody = document.getElementById('msync-tbody');
+          const errMsg = data.job.error || data.job.message || 'Media sync scan failed.';
+          if (sumEl) sumEl.innerHTML = `<span style="color:var(--err);">${esc(errMsg)}</span>`;
+          if (tbody) tbody.innerHTML = `<tr><td colspan="5" style="color:var(--err); padding:14px;">${esc(errMsg)}</td></tr>`;
+          updateMediaSyncApplyButton();
+        }
+        return;
+      }
       if (data.job.status === 'done') {
         if (data.job.kind === 'manage109_scan' && data.job.result) {
           renderM109Table(data.job.result);
@@ -2660,6 +2728,11 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
     return 'none';
   }
 
+  function m109IsVpsGameOnly(t) {
+    const vs = t && t.vps_status;
+    return Boolean(vs && vs.linked && !vs.matched_file);
+  }
+
   function m109FilteredTables() {
     const q = ((document.getElementById('m109-q') || {}).value || '').trim().toLowerCase();
     return m109Tables.filter((t) => {
@@ -2673,6 +2746,7 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
       else if (m109Filter === 'rom-alias' && !(t.rom_variant_offer && !t.rom_alias_target)) return false;
       else if (m109Filter === 'vps-update' && !(t.vps_status && t.vps_status.matched_update_available)) return false;
       else if (m109Filter === 'vps-alt' && !(t.vps_status && t.vps_status.alt_newer_available)) return false;
+      else if (m109Filter === 'vps-game-only' && !m109IsVpsGameOnly(t)) return false;
       else if (m109Filter === 'vps-unlinked' && (t.vps_status && t.vps_status.linked)) return false;
 
       if (q && !t.stem.toLowerCase().includes(q) && !(t.rom || '').toLowerCase().includes(q)) return false;
@@ -2728,13 +2802,15 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
     const aliasCnt = m109Tables.filter((t) => t.rom_variant_offer && !t.rom_alias_target).length;
     const vpsUpdCnt = m109Tables.filter((t) => t.vps_status && t.vps_status.matched_update_available).length;
     const vpsAltCnt = m109Tables.filter((t) => t.vps_status && t.vps_status.alt_newer_available).length;
+    const vpsGameOnlyCnt = m109Tables.filter(m109IsVpsGameOnly).length;
     const vpsUnlinkedCnt = m109Tables.filter((t) => !t.vps_status || !t.vps_status.linked).length;
     const pills = [
       ['all', `All (${m109Tables.length})`],
       ['attention', `Attention (${attnCnt})`],
       ['vps-update', `Updates (${vpsUpdCnt})`],
       ['vps-alt', `Newer Alt (${vpsAltCnt})`],
-      ['vps-unlinked', `Unlinked (${vpsUnlinkedCnt})`],
+      ['vps-game-only', `VPS Game Only (${vpsGameOnlyCnt})`],
+      ['vps-unlinked', `VPS Unlinked (${vpsUnlinkedCnt})`],
       ['pup', `PuP (${pupCnt})`],
       ['b2s', `B2S (${b2sCnt})`],
       ['fulldmd', `FullDMD (${fdCnt})`],
@@ -3207,7 +3283,7 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
     // VPS Release Tracking Card (collapsible; collapsed to a 1-line summary by default)
     const vs = tbl.vps_status || {};
     const vpsUrl = vs.vps_id ? vpsGameUrl(vs.vps_id) : '';
-    let vpsStatusBadge = '<span class="badge b-empty">Unlinked</span>';
+    let vpsStatusBadge = '<span class="badge b-empty">VPS Unlinked</span>';
     let vpsSummaryMeta = 'Not linked';
     if (vs.linked) {
       const sumInstVer = vs.installed_version ? formatVerBadge(vs.installed_version) : '';
@@ -3224,7 +3300,7 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
         vpsStatusBadge = '<span class="badge b-ok">Up-to-Date</span>';
         vpsSummaryMeta = sumInstVer || 'Matched';
       } else {
-        vpsStatusBadge = '<span class="badge b-empty">Game Only</span>';
+        vpsStatusBadge = '<span class="badge b-empty">VPS Game Only</span>';
         vpsSummaryMeta = sumInstVer || vs.game_name || 'Linked';
       }
     }
@@ -3715,6 +3791,9 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
       }
       if (t.vps_status && t.vps_status.alt_newer_available) {
         subBits.push('<span class="badge b-popper">Newer alt</span>');
+      }
+      if (m109IsVpsGameOnly(t)) {
+        subBits.push('<span class="badge b-empty" title="Matched to VPS game only (no specific table release linked)">VPS Game Only</span>');
       }
       if (t.needs_attention) subBits.push(`<span style="color:var(--warn);">&#9888; ${esc(t.attention_reason)}</span>`);
       return `<tr class="${activeCls}" data-stem="${esc(t.stem)}">
@@ -7564,6 +7643,8 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
     stems: [],
     plan: null,
     selectedIds: new Set(),
+    stale: false,
+    filter: 'all',
   };
 
   function msyncDirectionBadge(item) {
@@ -7581,6 +7662,23 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
     return ['copy_to_109', 'copy_to_popper', 'update_info', 'update_popper_db', 'hardlink_dedup'].includes(item.action);
   }
 
+  function msyncItemMatchesFilter(item, filterKey) {
+    if (!filterKey || filterKey === 'all') return true;
+    if (filterKey === 'to_109') return item.action === 'copy_to_109' || item.action === 'update_info';
+    if (filterKey === 'to_popper') return item.action === 'copy_to_popper' || item.action === 'update_popper_db';
+    if (filterKey === 'conflicts') return Boolean(item.is_conflict);
+    if (filterKey === 'in_sync') return item.action === 'in_sync';
+    if (filterKey === 'upgrades') return Boolean(item.superseded_paths && item.superseded_paths.length);
+    if (filterKey === 'dedup') return item.action === 'hardlink_dedup';
+    if (filterKey === 'skipped') return item.action === 'skipped' || item.action === 'conflict_skipped';
+    return true;
+  }
+
+  function msyncFilteredItems() {
+    const items = (msyncCtx.plan && msyncCtx.plan.items) || [];
+    return items.filter((it) => msyncItemMatchesFilter(it, msyncCtx.filter));
+  }
+
   function syncMsyncHardlinkControls() {
     const hlChk = document.getElementById('msync-hardlink-media');
     const dedupChk = document.getElementById('msync-dedup-hardlinks');
@@ -7593,9 +7691,11 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
   function getMsyncHardlinkParams() {
     const hardlinkMedia = Boolean(document.getElementById('msync-hardlink-media')?.checked);
     const dedupHardlinks = hardlinkMedia && Boolean(document.getElementById('msync-dedup-hardlinks')?.checked);
+    const verifyCrc = Boolean(document.getElementById('msync-verify-crc')?.checked);
     return {
       hardlink_media: hardlinkMedia,
       dedup_identical_hardlinks: dedupHardlinks,
+      verify_same_size_crc: verifyCrc,
     };
   }
 
@@ -7604,47 +7704,99 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
     if (!btn) return;
     const items = (msyncCtx.plan && msyncCtx.plan.items) || [];
     const cnt = items.filter((it) => msyncIsActionable(it) && msyncCtx.selectedIds.has(it.id)).length;
-    btn.disabled = cnt === 0;
+    btn.disabled = Boolean(msyncCtx.stale) || cnt === 0;
     btn.textContent = cnt > 0 ? `Apply Selected Sync (${cnt})` : 'Apply Selected Sync';
   }
 
-  function renderMediaSyncPreview(plan) {
-    msyncCtx.plan = plan || null;
-    const items = (plan && plan.items) || [];
-    const sum = (plan && plan.summary) || {};
-    const counts = (plan && plan.counts) || sum;
+  function syncMsyncMasterCheckbox() {
+    const allChk = document.getElementById('msync-chk-all');
+    if (!allChk) return;
+    const visAct = msyncFilteredItems().filter(msyncIsActionable);
+    const visChecked = visAct.filter((it) => msyncCtx.selectedIds.has(it.id)).length;
+    allChk.checked = visAct.length > 0 && visChecked === visAct.length;
+    allChk.indeterminate = visChecked > 0 && visChecked < visAct.length;
+  }
+
+  function markMsyncOptionsChanged() {
+    if (!msyncCtx.plan) return;
+    msyncCtx.stale = true;
+    const staleEl = document.getElementById('msync-stale-hint');
+    if (staleEl) staleEl.style.display = '';
+    updateMediaSyncApplyButton();
+  }
+
+  function formatMsyncFileSize(bytes, showExact) {
+    if (bytes == null) return '';
+    const human = fmtBytes(bytes);
+    const exact = `${Number(bytes).toLocaleString()} B`;
+    if (showExact) {
+      return ` <span title="${esc(exact)}">(${esc(human)} / ${esc(exact)})</span>`;
+    }
+    return ` <span title="${esc(exact)}">(${esc(human)})</span>`;
+  }
+
+  function renderMediaSyncSummaryPills() {
     const sumEl = document.getElementById('msync-summary');
-    const warnEl = document.getElementById('msync-warnings');
+    if (!sumEl || !msyncCtx.plan) return;
+    const plan = msyncCtx.plan;
+    const items = plan.items || [];
+    const sum = plan.summary || {};
+    const counts = plan.counts || sum;
+    const to109Cnt = items.filter((it) => msyncItemMatchesFilter(it, 'to_109')).length;
+    const toPopCnt = items.filter((it) => msyncItemMatchesFilter(it, 'to_popper')).length;
+    const conflictCnt = items.filter((it) => msyncItemMatchesFilter(it, 'conflicts')).length;
+    const inSyncCnt = items.filter((it) => msyncItemMatchesFilter(it, 'in_sync')).length;
+    const upgCnt = items.filter((it) => msyncItemMatchesFilter(it, 'upgrades')).length;
+    const dedupCnt = items.filter((it) => msyncItemMatchesFilter(it, 'dedup')).length;
+    const skipCnt = items.filter((it) => msyncItemMatchesFilter(it, 'skipped')).length;
+    const reclaimBytes = Number(counts.reclaimable_bytes || sum.reclaimable_bytes || 0);
+
+    const pills = [
+      ['all', `All (${items.length})`, ''],
+      ['to_109', `\u2192 VPX 10.9 (${to109Cnt})`, 'is-popper'],
+      ['to_popper', `\u2192 Popper (${toPopCnt})`, 'is-ok'],
+      ['conflicts', `Conflicts (${conflictCnt})`, 'is-warn'],
+      ['in_sync', `In Sync (${inSyncCnt})`, ''],
+    ];
+    if (upgCnt > 0) pills.push(['upgrades', `Upgrades (${upgCnt})`, 'is-popper']);
+    if (dedupCnt > 0) {
+      const dedupLabel = reclaimBytes > 0
+        ? `Deduplicate (${dedupCnt} \u00b7 ${fmtBytes(reclaimBytes)})`
+        : `Deduplicate (${dedupCnt})`;
+      pills.push(['dedup', dedupLabel, 'is-ok']);
+    }
+    if (skipCnt > 0) pills.push(['skipped', `Skipped (${skipCnt})`, '']);
+
+    const pillsHtml = pills.map(([key, label, tone]) => {
+      const active = msyncCtx.filter === key ? 'active' : '';
+      return `<button type="button" class="pill msync-filter-pill ${tone} ${active}" data-msync-filter="${esc(key)}">${esc(label)}</button>`;
+    }).join('');
+    sumEl.innerHTML = `${pillsHtml}<span class="muted" style="font-size:11.5px; margin-left:4px;">${Number(plan.tables_scanned || 0)} table(s) scanned</span>`;
+
+    sumEl.querySelectorAll('.msync-filter-pill').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const key = btn.dataset.msyncFilter || 'all';
+        msyncCtx.filter = (msyncCtx.filter === key && key !== 'all') ? 'all' : key;
+        renderMediaSyncSummaryPills();
+        renderMediaSyncRows();
+      });
+    });
+  }
+
+  function renderMediaSyncRows() {
     const tbody = document.getElementById('msync-tbody');
-
-    msyncCtx.selectedIds = new Set(items.filter(msyncIsActionable).map((it) => it.id));
-
-    if (sumEl) {
-      const dedupCnt = Number(counts.hardlink_dedup || 0);
-      const reclaimBytes = Number(counts.reclaimable_bytes || 0);
-      sumEl.innerHTML = `
-        <span class="badge b-popper">&rarr; VPX 10.9: ${Number(sum.to_109 || 0)}</span>
-        <span class="badge b-ok">&rarr; Popper: ${Number(sum.to_popper || 0)}</span>
-        <span class="badge b-warn">Conflicts: ${Number(sum.conflicts || 0)}</span>
-        <span class="badge b-empty">In Sync: ${Number(sum.in_sync || 0)}</span>
-        ${sum.upgrades ? `<span class="badge b-popper">Upgrades: ${Number(sum.upgrades)}</span>` : ''}
-        ${dedupCnt > 0 ? `<span class="badge b-ok">Deduplicate: ${dedupCnt} (reclaims ${esc(fmtBytes(reclaimBytes))})</span>` : ''}
-        <span class="muted" style="font-size:11.5px;">${Number(plan.tables_scanned || 0)} table(s) scanned</span>
-      `;
-    }
-    if (warnEl) {
-      const warns = (plan && plan.warnings) || [];
-      const fallbackNote = (plan && plan.hardlink_media && !plan.hardlink_active && plan.hardlink_fallback_reason)
-        ? `<div class="msync-fallback-note">Hardlink media unavailable &mdash; falling back to Copy: ${esc(plan.hardlink_fallback_reason)}</div>`
-        : '';
-      const warnsHtml = warns.length
-        ? `<div class="insp-alert">${warns.map((w) => `<div>${esc(w)}</div>`).join('')}</div>`
-        : '';
-      warnEl.innerHTML = fallbackNote + warnsHtml;
-    }
     if (!tbody) return;
-    if (!items.length) {
+    const allItems = (msyncCtx.plan && msyncCtx.plan.items) || [];
+    const items = msyncFilteredItems();
+    if (!allItems.length) {
       tbody.innerHTML = '<tr><td colspan="5" class="muted" style="text-align:center; padding:18px;">No media or metadata differences found for the selected table(s).</td></tr>';
+      syncMsyncMasterCheckbox();
+      updateMediaSyncApplyButton();
+      return;
+    }
+    if (!items.length) {
+      tbody.innerHTML = '<tr><td colspan="5" class="muted" style="text-align:center; padding:18px;">No rows match the active filter. Click <strong>All</strong> above to see every item.</td></tr>';
+      syncMsyncMasterCheckbox();
       updateMediaSyncApplyButton();
       return;
     }
@@ -7657,8 +7809,17 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
       const upgTag = (it.superseded_paths && it.superseded_paths.length) ? ' <span class="badge b-popper">Archive old</span>' : '';
       const popTime = formatEpochDateTime(it.popper_mtime);
       const vpxTime = formatEpochDateTime(it.vpx_mtime);
-      const popInfo = it.popper_path ? `Popper: <code>${esc(it.popper_path)}</code>${it.popper_size != null ? ` (${fmtBytes(it.popper_size)})` : ''}${popTime ? ` [${esc(popTime)}]` : ''}` : '';
-      const vpxInfo = it.vpx_path ? `10.9: <code>${esc(it.vpx_path)}</code>${it.vpx_size != null ? ` (${fmtBytes(it.vpx_size)})` : ''}${vpxTime ? ` [${esc(vpxTime)}]` : ''}` : '';
+      const roundedSameDiffBytes = (
+        it.popper_size != null && it.vpx_size != null
+        && it.popper_size !== it.vpx_size
+        && fmtBytes(it.popper_size) === fmtBytes(it.vpx_size)
+      );
+      const popInfo = it.popper_path
+        ? `Popper: <code>${esc(it.popper_path)}</code>${formatMsyncFileSize(it.popper_size, roundedSameDiffBytes)}${popTime ? ` [${esc(popTime)}]` : ''}`
+        : '';
+      const vpxInfo = it.vpx_path
+        ? `10.9: <code>${esc(it.vpx_path)}</code>${formatMsyncFileSize(it.vpx_size, roundedSameDiffBytes)}${vpxTime ? ` [${esc(vpxTime)}]` : ''}`
+        : '';
       const destInfo = (!popInfo || !vpxInfo) && it.dest_path ? `Dest: <code>${esc(it.dest_path)}</code>` : '';
       const sizeNote = (it.action === 'hardlink_dedup' && it.size != null && it.popper_size == null && it.vpx_size == null)
         ? `<div>Size: ${esc(fmtBytes(it.size))}</div>`
@@ -7679,27 +7840,75 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
       `;
     }).join('');
 
-    const allChk = document.getElementById('msync-chk-all');
-    if (allChk) {
-      const actCnt = items.filter(msyncIsActionable).length;
-      allChk.checked = actCnt > 0;
-      allChk.indeterminate = false;
-    }
-
     tbody.querySelectorAll('.msync-row-chk').forEach((chk) => {
       chk.addEventListener('change', () => {
         if (chk.checked) msyncCtx.selectedIds.add(chk.dataset.id);
         else msyncCtx.selectedIds.delete(chk.dataset.id);
+        syncMsyncMasterCheckbox();
         updateMediaSyncApplyButton();
       });
     });
+    syncMsyncMasterCheckbox();
     updateMediaSyncApplyButton();
   }
 
-  async function refreshMediaSyncPreview() {
+  function renderMediaSyncPreview(plan) {
+    msyncCtx.plan = plan || null;
+    msyncCtx.stale = false;
+    msyncCtx.filter = 'all';
+    const staleEl = document.getElementById('msync-stale-hint');
+    if (staleEl) staleEl.style.display = 'none';
+    const msWrap = document.getElementById('msync-progress-wrap');
+    if (msWrap) msWrap.classList.remove('visible');
+    const scanBtn = document.getElementById('btn-msync-scan');
+    if (scanBtn) {
+      scanBtn.disabled = false;
+      scanBtn.textContent = 'Scan Media';
+    }
+    const items = (plan && plan.items) || [];
+    const warnEl = document.getElementById('msync-warnings');
+
+    msyncCtx.selectedIds = new Set(items.filter(msyncIsActionable).map((it) => it.id));
+
+    renderMediaSyncSummaryPills();
+    if (warnEl) {
+      const warns = (plan && plan.warnings) || [];
+      const fallbackNote = (plan && plan.hardlink_media && !plan.hardlink_active && plan.hardlink_fallback_reason)
+        ? `<div class="msync-fallback-note">Hardlink media unavailable &mdash; falling back to Copy: ${esc(plan.hardlink_fallback_reason)}</div>`
+        : '';
+      const warnsHtml = warns.length
+        ? `<div class="insp-alert">${warns.map((w) => `<div>${esc(w)}</div>`).join('')}</div>`
+        : '';
+      warnEl.innerHTML = fallbackNote + warnsHtml;
+    }
+    renderMediaSyncRows();
+  }
+
+  async function loadMediaSyncPreview() {
     const tbody = document.getElementById('msync-tbody');
+    const sumEl = document.getElementById('msync-summary');
+    const warnEl = document.getElementById('msync-warnings');
+    const staleEl = document.getElementById('msync-stale-hint');
+    const scanBtn = document.getElementById('btn-msync-scan');
+    const applyBtn = document.getElementById('btn-msync-apply');
+    const msWrap = document.getElementById('msync-progress-wrap');
+
+    msyncCtx.plan = null;
+    msyncCtx.selectedIds = new Set();
+    msyncCtx.stale = false;
+    if (staleEl) staleEl.style.display = 'none';
+    if (warnEl) warnEl.innerHTML = '';
+    if (sumEl) sumEl.innerHTML = '<span class="muted">Scanning Popper &amp; VPX 10.9 media&hellip;</span>';
     if (tbody) tbody.innerHTML = '<tr><td colspan="5" class="muted" style="text-align:center; padding:18px;">Scanning Popper &harr; VPX 10.9 media&hellip;</td></tr>';
-    document.getElementById('btn-msync-apply').disabled = true;
+    if (scanBtn) {
+      scanBtn.disabled = true;
+      scanBtn.textContent = 'Scanning...';
+    }
+    if (applyBtn) {
+      applyBtn.disabled = true;
+      applyBtn.textContent = 'Apply Selected Sync';
+    }
+
     try {
       const hlParams = getMsyncHardlinkParams();
       const res = await api('/api/manage109/media-sync/preview', {
@@ -7712,16 +7921,36 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
           include_metadata: Boolean(document.getElementById('msync-include-meta').checked),
           title_sort_style: getTitleSortStyle(),
           ...hlParams,
+          async: true,
         }),
       });
-      renderMediaSyncPreview(res.plan || res);
+      if (res.job) {
+        if (appState) appState.job = res.job;
+        updateProgressUI(res.job);
+        if (pollTimer) clearTimeout(pollTimer);
+        pollJob();
+      } else {
+        if (msWrap) msWrap.classList.remove('visible');
+        if (scanBtn) {
+          scanBtn.disabled = false;
+          scanBtn.textContent = 'Scan Media';
+        }
+        renderMediaSyncPreview(res.plan || res);
+      }
     } catch (err) {
+      if (msWrap) msWrap.classList.remove('visible');
+      if (scanBtn) {
+        scanBtn.disabled = false;
+        scanBtn.textContent = 'Scan Media';
+      }
+      if (sumEl) sumEl.innerHTML = `<span style="color:var(--err);">${esc(err.message)}</span>`;
       if (tbody) tbody.innerHTML = `<tr><td colspan="5" style="color:var(--err); padding:14px;">${esc(err.message)}</td></tr>`;
+      updateMediaSyncApplyButton();
     }
   }
 
   function openMediaSyncModal(stems) {
-    msyncCtx = { stems: Array.isArray(stems) ? stems : [], plan: null, selectedIds: new Set() };
+    msyncCtx = { stems: Array.isArray(stems) ? stems : [], plan: null, selectedIds: new Set(), stale: false, filter: 'all' };
     const sub = document.getElementById('media-sync-sub');
     if (sub) {
       sub.textContent = msyncCtx.stems.length === 1
@@ -7733,20 +7962,56 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
     if (hlChk) hlChk.checked = Boolean(appState && appState.options && appState.options.hardlink_media);
     if (dedupChk) dedupChk.checked = false;
     syncMsyncHardlinkControls();
+
+    const msWrap = document.getElementById('msync-progress-wrap');
+    const staleEl = document.getElementById('msync-stale-hint');
+    const sumEl = document.getElementById('msync-summary');
+    const warnEl = document.getElementById('msync-warnings');
+    const tbody = document.getElementById('msync-tbody');
+    const allChk = document.getElementById('msync-chk-all');
+    const scanBtn = document.getElementById('btn-msync-scan');
+    const cancelBtn = document.getElementById('btn-msync-cancel');
+
+    if (msWrap) msWrap.classList.remove('visible');
+    if (staleEl) staleEl.style.display = 'none';
+    if (warnEl) warnEl.innerHTML = '';
+    if (sumEl) {
+      sumEl.innerHTML = '<span class="muted">Choose options above and click Scan Media to compare Popper POPMedia and VPX 10.9 medias/.</span>';
+    }
+    if (tbody) {
+      tbody.innerHTML = '<tr><td colspan="5" class="muted" style="text-align:center; padding:18px;">Choose options above and click Scan Media to compare media.</td></tr>';
+    }
+    if (allChk) {
+      allChk.checked = false;
+      allChk.indeterminate = false;
+    }
+    if (scanBtn) {
+      scanBtn.disabled = false;
+      scanBtn.textContent = 'Scan Media';
+    }
+    if (cancelBtn) {
+      cancelBtn.style.display = 'none';
+      cancelBtn.disabled = false;
+    }
+    updateMediaSyncApplyButton();
     document.getElementById('media-sync-modal').classList.add('open');
-    refreshMediaSyncPreview();
   }
 
-  document.getElementById('btn-msync-refresh')?.addEventListener('click', refreshMediaSyncPreview);
+  document.getElementById('btn-msync-scan')?.addEventListener('click', loadMediaSyncPreview);
+  document.getElementById('btn-msync-cancel')?.addEventListener('click', async () => {
+    const cancelBtn = document.getElementById('btn-msync-cancel');
+    if (cancelBtn) cancelBtn.disabled = true;
+    try { await api('/api/cancel', { method: 'POST', body: '{}' }); } catch (_e) {}
+  });
   document.getElementById('msync-hardlink-media')?.addEventListener('change', () => {
     syncMsyncHardlinkControls();
-    refreshMediaSyncPreview();
+    markMsyncOptionsChanged();
   });
-  ['msync-direction', 'msync-policy', 'msync-archive-superseded', 'msync-include-meta', 'msync-dedup-hardlinks'].forEach((id) => {
-    document.getElementById(id)?.addEventListener('change', refreshMediaSyncPreview);
+  ['msync-direction', 'msync-policy', 'msync-archive-superseded', 'msync-include-meta', 'msync-dedup-hardlinks', 'msync-verify-crc'].forEach((id) => {
+    document.getElementById(id)?.addEventListener('change', markMsyncOptionsChanged);
   });
   document.getElementById('msync-chk-all')?.addEventListener('change', (ev) => {
-    const items = (msyncCtx.plan && msyncCtx.plan.items) || [];
+    const items = msyncFilteredItems();
     items.forEach((it) => {
       if (!msyncIsActionable(it)) return;
       if (ev.target.checked) msyncCtx.selectedIds.add(it.id);
@@ -7755,9 +8020,10 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
     document.querySelectorAll('#msync-tbody .msync-row-chk:not(:disabled)').forEach((c) => {
       c.checked = ev.target.checked;
     });
+    syncMsyncMasterCheckbox();
     updateMediaSyncApplyButton();
   });
-  document.getElementById('btn-msync-cancel')?.addEventListener('click', () => {
+  document.getElementById('btn-msync-close')?.addEventListener('click', () => {
     document.getElementById('media-sync-modal').classList.remove('open');
   });
   document.getElementById('btn-msync-apply')?.addEventListener('click', async () => {

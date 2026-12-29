@@ -986,23 +986,28 @@ def make_handler(state: MigratorAppState, shutdown_fn: Any) -> type[BaseHTTPRequ
                     stems_arg = body.get("stems")
                     if stems_arg is not None and not isinstance(stems_arg, list):
                         raise ValueError("stems must be a list.")
-                    res = state.media_sync_preview(
-                        stems=[str(s) for s in stems_arg] if stems_arg is not None else None,
-                        direction=str(body.get("direction") or "both"),
-                        conflict_policy=str(body.get("conflict_policy") or "newest"),
-                        archive_superseded=bool(body.get("archive_superseded", True)),
-                        include_metadata=bool(body.get("include_metadata", False)),
-                        popper_media=body.get("popper_media"),
-                        popper_db=body.get("popper_db"),
-                        dest_tables=body.get("dest_tables"),
-                        title_sort_style=(str(body.get("title_sort_style") or "").strip() or None),
-                        hardlink_media=(
+                    preview_kwargs: dict[str, Any] = {
+                        "stems": [str(s) for s in stems_arg] if stems_arg is not None else None,
+                        "direction": str(body.get("direction") or "both"),
+                        "conflict_policy": str(body.get("conflict_policy") or "newest"),
+                        "archive_superseded": bool(body.get("archive_superseded", True)),
+                        "include_metadata": bool(body.get("include_metadata", False)),
+                        "popper_media": body.get("popper_media"),
+                        "popper_db": body.get("popper_db"),
+                        "dest_tables": body.get("dest_tables"),
+                        "title_sort_style": (str(body.get("title_sort_style") or "").strip() or None),
+                        "hardlink_media": (
                             bool(body["hardlink_media"])
                             if ("hardlink_media" in body and body["hardlink_media"] is not None)
                             else None
                         ),
-                        dedup_identical_hardlinks=bool(body.get("dedup_identical_hardlinks", False)),
-                    )
+                        "dedup_identical_hardlinks": bool(body.get("dedup_identical_hardlinks", False)),
+                        "verify_same_size_crc": bool(body.get("verify_same_size_crc", False)),
+                    }
+                    if bool(body.get("async", False)):
+                        res = state.start_media_sync_preview(**preview_kwargs)
+                    else:
+                        res = state.media_sync_preview(**preview_kwargs)
                     self._send_json(res)
                     return
                 if path == "/api/manage109/media-sync/execute":
@@ -1049,6 +1054,14 @@ def make_handler(state: MigratorAppState, shutdown_fn: Any) -> type[BaseHTTPRequ
                             if (
                                 "dedup_identical_hardlinks" in body
                                 and body["dedup_identical_hardlinks"] is not None
+                            )
+                            else None
+                        ),
+                        verify_same_size_crc=(
+                            bool(body["verify_same_size_crc"])
+                            if (
+                                "verify_same_size_crc" in body
+                                and body["verify_same_size_crc"] is not None
                             )
                             else None
                         ),
