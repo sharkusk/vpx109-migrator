@@ -141,10 +141,16 @@ def _extract_ipdb_id(game: dict[str, Any]) -> str:
     return ""
 
 
+def _release_date_ms(item: dict[str, Any]) -> int | None:
+    """Return VPS release timestamp in ms (``createdAt``, falling back to ``updatedAt``)."""
+
+    created = _int_or_none(item.get("createdAt"))
+    if created is not None:
+        return created
+    return _int_or_none(item.get("updatedAt"))
+
+
 def _is_vpu_patch(table_file: dict[str, Any]) -> bool:
-    parent_id = _str(table_file.get("parentId"))
-    if parent_id and parent_id.casefold() != "root":
-        return True
     for feat in _as_list(table_file.get("features")):
         if "vpu patch" in _str(feat).casefold():
             return True
@@ -282,11 +288,14 @@ def _summarize_table_file(
     parent_id = _str(table_file.get("parentId"))
     if parent_id.casefold() == "root":
         parent_id = ""
+    rel_ms = _release_date_ms(table_file)
     return {
         "file_id": _str(table_file.get("id")),
         "version": _str(table_file.get("version")),
-        "updated_at": _int_or_none(table_file.get("updatedAt")),
+        "release_date": rel_ms,
+        "updated_at": rel_ms,
         "created_at": _int_or_none(table_file.get("createdAt")),
+        "db_updated_at": _int_or_none(table_file.get("updatedAt")),
         "authors": _normalize_authors(table_file.get("authors")),
         "comment": _str(table_file.get("comment")),
         "features": [_str(f) for f in _as_list(table_file.get("features")) if _str(f)],
@@ -302,10 +311,14 @@ def _summarize_table_file(
 
 
 def _summarize_release_item(table_file: dict[str, Any]) -> dict[str, Any]:
+    rel_ms = _release_date_ms(table_file)
     return {
         "file_id": _str(table_file.get("id")),
         "version": _str(table_file.get("version")),
-        "updated_at": _int_or_none(table_file.get("updatedAt")),
+        "release_date": rel_ms,
+        "updated_at": rel_ms,
+        "created_at": _int_or_none(table_file.get("createdAt")),
+        "db_updated_at": _int_or_none(table_file.get("updatedAt")),
         "authors": _normalize_authors(table_file.get("authors")),
         "comment": _str(table_file.get("comment")),
         "features": [_str(f) for f in _as_list(table_file.get("features")) if _str(f)],
@@ -319,17 +332,21 @@ def _summarize_companion_items(items: Any) -> list[dict[str, Any]]:
     for item in _as_list(items):
         if not isinstance(item, dict):
             continue
+        rel_ms = _release_date_ms(item)
         out.append(
             {
                 "id": _str(item.get("id")),
                 "version": _str(item.get("version")),
                 "authors": _normalize_authors(item.get("authors")),
-                "updated_at": _int_or_none(item.get("updatedAt")),
+                "release_date": rel_ms,
+                "updated_at": rel_ms,
+                "created_at": _int_or_none(item.get("createdAt")),
+                "db_updated_at": _int_or_none(item.get("updatedAt")),
                 "comment": _str(item.get("comment")),
                 "urls": _extract_urls(item.get("urls")),
             }
         )
-    out.sort(key=lambda r: r.get("updated_at") or 0, reverse=True)
+    out.sort(key=lambda r: r.get("release_date") or r.get("updated_at") or 0, reverse=True)
     return out
 
 
@@ -495,7 +512,8 @@ class VpsCatalog:
         fmt_cf = (table_format or "").strip().casefold()
 
         vpx_count = 0
-        latest_updated = _int_or_none(game.get("updatedAt")) or 0
+        latest_updated = _release_date_ms(game) or 0
+        latest_release_at = 0
         tf_summaries: list[dict[str, Any]] = []
         for tf in _as_list(game.get("tableFiles")):
             if not isinstance(tf, dict):
@@ -503,13 +521,15 @@ class VpsCatalog:
             tf_fmt = _str(tf.get("tableFormat"))
             if tf_fmt.casefold() == "vpx":
                 vpx_count += 1
-            tf_updated = _int_or_none(tf.get("updatedAt")) or 0
-            if tf_updated > latest_updated:
-                latest_updated = tf_updated
+            tf_rel = _release_date_ms(tf) or 0
+            if tf_rel > latest_updated:
+                latest_updated = tf_rel
             if fmt_cf and tf_fmt.casefold() != fmt_cf:
                 continue
+            if tf_rel > latest_release_at:
+                latest_release_at = tf_rel
             tf_summaries.append(_summarize_table_file(tf))
-        tf_summaries.sort(key=lambda item: item.get("updated_at") or 0, reverse=True)
+        tf_summaries.sort(key=lambda item: item.get("release_date") or item.get("updated_at") or 0, reverse=True)
 
         return {
             "id": gid,
@@ -520,6 +540,7 @@ class VpsCatalog:
             "img_url": _str(game.get("imgUrl")),
             "vpx_count": vpx_count,
             "latest_updated_at": latest_updated or None,
+            "latest_release_at": latest_release_at,
             "roms": list(meta.get("roms") or _game_roms(game)),
             "table_files": tf_summaries,
         }
@@ -536,18 +557,23 @@ class VpsCatalog:
             resolved_parent = self.resolve_vpu_patch_parent(tf)
             if resolved_parent is not None:
                 p_game, p_tf = resolved_parent
+                p_rel = _release_date_ms(p_tf)
                 parent_summary = {
                     "game_id": _str(p_game.get("id")),
                     "game_name": _str(p_game.get("name")),
                     "file_id": _str(p_tf.get("id")),
                     "version": _str(p_tf.get("version")),
                     "authors": _normalize_authors(p_tf.get("authors")),
-                    "updated_at": _int_or_none(p_tf.get("updatedAt")),
+                    "release_date": p_rel,
+                    "updated_at": p_rel,
+                    "created_at": _int_or_none(p_tf.get("createdAt")),
+                    "db_updated_at": _int_or_none(p_tf.get("updatedAt")),
                     "table_format": _str(p_tf.get("tableFormat")),
                 }
             table_files_out.append(_summarize_table_file(tf, parent_summary=parent_summary))
-        table_files_out.sort(key=lambda item: item.get("updated_at") or 0, reverse=True)
+        table_files_out.sort(key=lambda item: item.get("release_date") or item.get("updated_at") or 0, reverse=True)
 
+        game_rel = _release_date_ms(game)
         return {
             "id": gid,
             "name": _str(game.get("name")),
@@ -560,7 +586,9 @@ class VpsCatalog:
             "theme": [_str(t) for t in _as_list(game.get("theme")) if _str(t)],
             "designers": _normalize_authors(game.get("designers")),
             "players": _int_or_none(game.get("players")),
-            "updated_at": _int_or_none(game.get("updatedAt")),
+            "release_date": game_rel,
+            "updated_at": game_rel,
+            "db_updated_at": _int_or_none(game.get("updatedAt")),
             "table_files": table_files_out,
             "b2s": _summarize_companion_items(game.get("b2sFiles")),
             "roms": _summarize_companion_items(game.get("romFiles")),
@@ -579,10 +607,12 @@ class VpsCatalog:
         rom: str = "",
         table_format: str = "VPX",
         limit: int = 50,
+        sort_by: str = "relevance",
     ) -> list[dict[str, Any]]:
         """Search and rank games by ROM, name prefix/tokens, manufacturer, and year."""
 
         fmt_cf = (table_format or "").strip().casefold()
+        sort_mode = (sort_by or "relevance").strip().casefold()
         rom_key = _str(rom).casefold()
         if rom_key.endswith(".zip"):
             rom_key = rom_key[:-4].strip()
@@ -594,18 +624,19 @@ class VpsCatalog:
         q_core = " ".join(q_core_tokens)
         q_cf = q_raw.casefold()
 
-        scored: list[tuple[float, int, str, dict[str, Any]]] = []
+        scored: list[tuple[float, int, int, str, dict[str, Any]]] = []
         for game in self.games:
             gid = _str(game.get("id"))
             meta = self._game_meta[gid]
             tfs = _as_list(game.get("tableFiles"))
-            if fmt_cf:
-                has_fmt = any(
-                    isinstance(tf, dict) and _str(tf.get("tableFormat")).casefold() == fmt_cf
-                    for tf in tfs
-                )
-                if not has_fmt:
-                    continue
+            matching_tfs = [
+                tf
+                for tf in tfs
+                if isinstance(tf, dict)
+                and (not fmt_cf or _str(tf.get("tableFormat")).casefold() == fmt_cf)
+            ]
+            if fmt_cf and not matching_tfs:
+                continue
 
             score = 0.0
             rom_keys: set[str] = meta["rom_keys"]
@@ -664,19 +695,24 @@ class VpsCatalog:
             if not q_raw and not rom_key:
                 score = 1.0
 
-            latest = max(
-                [_int_or_none(game.get("updatedAt")) or 0]
-                + [
-                    _int_or_none(tf.get("updatedAt")) or 0
-                    for tf in tfs
-                    if isinstance(tf, dict)
-                ]
+            latest_release_at = max(
+                (_release_date_ms(tf) or 0 for tf in matching_tfs),
+                default=0,
             )
-            scored.append((score, latest, meta["name"].casefold(), game))
+            year_val = meta["year"] or 0
+            scored.append((score, latest_release_at, year_val, meta["name"].casefold(), game))
 
-        scored.sort(key=lambda item: (-item[0], -item[1], item[2]))
+        if sort_mode == "release_date":
+            scored.sort(key=lambda item: (-item[1], -item[0], item[3]))
+        elif sort_mode == "name":
+            scored.sort(key=lambda item: (item[3], -item[0], -item[1]))
+        elif sort_mode == "year":
+            scored.sort(key=lambda item: (-item[2], item[3], -item[0]))
+        else:
+            scored.sort(key=lambda item: (-item[0], -item[1], item[3]))
+
         capped = scored[: max(0, int(limit))]
-        return [self._summarize_game(item[3], table_format=table_format) for item in capped]
+        return [self._summarize_game(item[4], table_format=table_format) for item in capped]
 
 
 def parse_vps_ref(raw: str) -> tuple[str, str]:
@@ -813,7 +849,7 @@ def _score_table_file_match(
             reasons.append("edition")
 
     # ReleaseDate year proximity
-    tf_updated = _int_or_none(table_file.get("updatedAt")) or _int_or_none(table_file.get("createdAt"))
+    tf_updated = _release_date_ms(table_file)
     if info_date and tf_updated:
         m = _YEAR_RE.search(info_date)
         if m:
@@ -999,7 +1035,7 @@ def suggest_vps_matches(
                     folder_name=folder_name,
                     table_info=info_map,
                 )
-                f_ts = _int_or_none(tf.get("updatedAt")) or 0
+                f_ts = _release_date_ms(tf) or 0
                 file_scored.append((f_score, f_ts, tf, f_reasons))
             file_scored.sort(key=lambda item: (-item[0], -item[1]))
             top_f_score, _, top_tf, top_f_reasons = file_scored[0]
@@ -1035,6 +1071,45 @@ def suggest_vps_matches(
     return results
 
 
+def format_info_title(title: str, style: str = "preserve") -> str:
+    """Format a ``.info`` title according to ``preserve``, ``library``, or ``strict`` article style."""
+
+    clean = (title or "").strip()
+    if not clean:
+        return ""
+    mode = (style or "preserve").strip().casefold()
+    if mode not in ("library", "strict"):
+        return clean
+
+    m_paren = re.match(r"^(.*\S)((?:\s*\([^()]+\))+)$", clean)
+    if m_paren:
+        base = m_paren.group(1).strip()
+        suffix = " " + re.sub(r"\s+", " ", m_paren.group(2).strip())
+    else:
+        base = clean
+        suffix = ""
+
+    if mode == "library":
+        if re.search(r",\s*(?:The|A|An)$", base, re.IGNORECASE):
+            return f"{base}{suffix}"
+        m_lead = re.match(r"^(The|A|An)\s+(.+)$", base, re.IGNORECASE)
+        if m_lead:
+            rest = m_lead.group(2).strip()
+            article = m_lead.group(1)
+            return f"{rest}, {article}{suffix}"
+        return f"{base}{suffix}"
+
+    # mode == "strict"
+    m_trail = re.match(r"^(.+?),\s*(The|A|An)$", base, re.IGNORECASE)
+    if m_trail:
+        rest = m_trail.group(1).strip()
+        article = m_trail.group(2)
+        if re.match(r"^(?:The|A|An)\s+", rest, re.IGNORECASE):
+            return f"{rest}{suffix}"
+        return f"{article} {rest}{suffix}"
+    return f"{base}{suffix}"
+
+
 def evaluate_table_vps_status(
     catalog: VpsCatalog | None,
     *,
@@ -1042,6 +1117,8 @@ def evaluate_table_vps_status(
     vps_file_id: str = "",
     installed_version: str = "",
     installed_updated_at: int | None = None,
+    installed_release_date: int | None = None,
+    installed_at: int | None = None,
     manual_version: bool = False,
     exclude_vpu_patch: bool = False,
     exclude_vr_only: bool = False,
@@ -1051,7 +1128,10 @@ def evaluate_table_vps_status(
     clean_vps_id = _str(vps_id)
     clean_file_id = _str(vps_file_id)
     clean_inst_ver = _str(installed_version)
-    inst_updated = _int_or_none(installed_updated_at)
+    eff_inst_release = _int_or_none(installed_release_date)
+    if eff_inst_release is None:
+        eff_inst_release = _int_or_none(installed_updated_at)
+    eff_installed_at = _int_or_none(installed_at)
 
     base_result: dict[str, Any] = {
         "linked": False,
@@ -1061,7 +1141,9 @@ def evaluate_table_vps_status(
         "manufacturer": "",
         "year": None,
         "installed_version": clean_inst_ver,
-        "installed_updated_at": inst_updated,
+        "release_date": eff_inst_release,
+        "installed_updated_at": eff_inst_release,
+        "installed_at": eff_installed_at,
         "manual_version": bool(manual_version),
         "matched_file": None,
         "matched_update_available": False,
@@ -1103,19 +1185,23 @@ def evaluate_table_vps_status(
         resolved_parent = catalog.resolve_vpu_patch_parent(matched_raw)
         if resolved_parent is not None:
             p_game, p_tf = resolved_parent
+            p_rel = _release_date_ms(p_tf)
             parent_summary = {
                 "game_id": _str(p_game.get("id")),
                 "game_name": _str(p_game.get("name")),
                 "file_id": _str(p_tf.get("id")),
                 "version": _str(p_tf.get("version")),
                 "authors": _normalize_authors(p_tf.get("authors")),
-                "updated_at": _int_or_none(p_tf.get("updatedAt")),
+                "release_date": p_rel,
+                "updated_at": p_rel,
+                "created_at": _int_or_none(p_tf.get("createdAt")),
+                "db_updated_at": _int_or_none(p_tf.get("updatedAt")),
                 "table_format": _str(p_tf.get("tableFormat")),
             }
         matched_summary = _summarize_table_file(matched_raw, parent_summary=parent_summary)
 
         live_ver = _str(matched_raw.get("version"))
-        live_updated = _int_or_none(matched_raw.get("updatedAt"))
+        live_release_at = _release_date_ms(matched_raw)
         same_version = bool(
             clean_inst_ver
             and live_ver
@@ -1123,11 +1209,15 @@ def evaluate_table_vps_status(
         )
         if clean_inst_ver and live_ver and not same_version:
             matched_update_available = True
-        elif inst_updated is not None and live_updated is not None and live_updated > inst_updated:
+        elif (
+            eff_inst_release is not None
+            and live_release_at is not None
+            and live_release_at > eff_inst_release
+        ):
             # When version strings already match, ignore sub-day differences caused by YYYY-MM-DD
             # manual dates truncating the timestamp to 00:00:00 UTC on the same calendar day.
-            if same_version and live_updated >= 86_400_000 and inst_updated >= 86_400_000:
-                if (live_updated // 86_400_000) > (inst_updated // 86_400_000):
+            if same_version and live_release_at >= 86_400_000 and eff_inst_release >= 86_400_000:
+                if (live_release_at // 86_400_000) > (eff_inst_release // 86_400_000):
                     matched_update_available = True
             else:
                 matched_update_available = True
@@ -1159,34 +1249,36 @@ def evaluate_table_vps_status(
         eligible_alts.append(tf)
 
     if matched_summary is not None:
-        baseline_updated_at = (
-            inst_updated if inst_updated is not None else (matched_summary.get("updated_at") or 0)
+        baseline_release_at = (
+            eff_inst_release
+            if eff_inst_release is not None
+            else (matched_summary.get("release_date") or 0)
         )
         newer = [
             tf
             for tf in eligible_alts
-            if (_int_or_none(tf.get("updatedAt")) or 0) > baseline_updated_at
+            if (_release_date_ms(tf) or 0) > baseline_release_at
         ]
-        newer.sort(key=lambda tf: _int_or_none(tf.get("updatedAt")) or 0, reverse=True)
+        newer.sort(key=lambda tf: _release_date_ms(tf) or 0, reverse=True)
         alt_newer_count = len(newer)
         alt_newer_releases = [_summarize_release_item(tf) for tf in newer[:5]]
         alt_newer_available = alt_newer_count > 0
-    elif inst_updated is not None:
+    elif eff_inst_release is not None:
         newer = [
             tf
             for tf in eligible_alts
-            if (_int_or_none(tf.get("updatedAt")) or 0) > inst_updated
+            if (_release_date_ms(tf) or 0) > eff_inst_release
         ]
-        newer.sort(key=lambda tf: _int_or_none(tf.get("updatedAt")) or 0, reverse=True)
+        newer.sort(key=lambda tf: _release_date_ms(tf) or 0, reverse=True)
         alt_newer_count = len(newer)
         alt_newer_releases = [_summarize_release_item(tf) for tf in newer[:5]]
         alt_newer_available = alt_newer_count > 0
     else:
-        # Linked game-only with no installed timestamp: show latest VPX releases as hints,
+        # Linked game-only with no installed release timestamp: show latest VPX releases as hints,
         # without marking the table as having an update over an unknown baseline.
         hints = sorted(
             eligible_alts,
-            key=lambda tf: _int_or_none(tf.get("updatedAt")) or 0,
+            key=lambda tf: _release_date_ms(tf) or 0,
             reverse=True,
         )
         alt_newer_count = 0
@@ -1217,7 +1309,9 @@ def read_info_vps_fields(info_path: Path) -> dict[str, Any]:
         "vps_id": "",
         "vps_file_id": "",
         "version": "",
+        "release_date": None,
         "updated_at": None,
+        "installed_at": None,
         "manual_version": False,
         "base_file": "",
         "authors": [],
@@ -1243,12 +1337,18 @@ def read_info_vps_fields(info_path: Path) -> dict[str, Any]:
     raw_vps_id = _str(info.get("VPSId"))
     parsed_gid, parsed_fid = parse_vps_ref(raw_vps_id)
     file_id = _str(info.get("VPSFileId")) or parsed_fid
+    rel_date = _int_or_none(info.get("VPSReleaseDate"))
+    if rel_date is None:
+        rel_date = _int_or_none(info.get("VPSUpdatedAt"))
+    installed_at = _int_or_none(info.get("VPSInstalledAt"))
 
     return {
         "vps_id": parsed_gid,
         "vps_file_id": file_id,
         "version": _str(info.get("Version")),
-        "updated_at": _int_or_none(info.get("VPSUpdatedAt")),
+        "release_date": rel_date,
+        "updated_at": rel_date,
+        "installed_at": installed_at,
         "manual_version": bool(info.get("VPSVersionManual")),
         "base_file": _str(info.get("VPSBaseFile")),
         "authors": _normalize_authors(info.get("Authors")),
@@ -1269,6 +1369,9 @@ def write_info_vps_link(
     vps_file_id: str = "",
     version: str = "",
     updated_at: int | None = None,
+    release_date: int | None = None,
+    installed_at: int | None = None,
+    title_sort_style: str = "preserve",
     manual_version: bool = False,
     authors: Sequence[str] = (),
     manufacturer: str = "",
@@ -1293,8 +1396,9 @@ def write_info_vps_link(
         info = {}
         doc["Info"] = info
 
-    if _str(title):
-        info["Title"] = _str(title)
+    clean_title = _str(title)
+    if clean_title:
+        info["Title"] = format_info_title(clean_title, title_sort_style)
     if _str(rom):
         info["ROM"] = _str(rom)
 
@@ -1316,11 +1420,21 @@ def write_info_vps_link(
     elif manual_version:
         info.pop("Version", None)
 
-    clean_updated = _int_or_none(updated_at)
-    if clean_updated is not None:
-        info["VPSUpdatedAt"] = clean_updated
+    eff_release = _int_or_none(release_date)
+    if eff_release is None:
+        eff_release = _int_or_none(updated_at)
+    if eff_release is not None:
+        info["VPSReleaseDate"] = eff_release
+        info["VPSUpdatedAt"] = eff_release
     else:
+        info.pop("VPSReleaseDate", None)
         info.pop("VPSUpdatedAt", None)
+
+    clean_installed = _int_or_none(installed_at)
+    if clean_installed is not None:
+        info["VPSInstalledAt"] = clean_installed
+    else:
+        info.pop("VPSInstalledAt", None)
 
     if manual_version:
         info["VPSVersionManual"] = True

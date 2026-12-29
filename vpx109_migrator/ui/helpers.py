@@ -266,6 +266,7 @@ def _default_options() -> dict[str, Any]:
         "dmd_origin": "",
         "save_vni_key": False,
         "html_report": True,
+        "title_sort_style": "preserve",
     }
 
 

@@ -325,6 +325,7 @@ def make_handler(state: MigratorAppState, shutdown_fn: Any) -> type[BaseHTTPRequ
                 q_val = (qs.get("q") or qs.get("query") or [""])[0]
                 rom_val = (qs.get("rom") or [""])[0]
                 fmt_val = (qs.get("format") or qs.get("table_format") or ["VPX"])[0]
+                sort_val = qs.get("sort", ["relevance"])[0]
                 lim_raw = (qs.get("limit") or ["50"])[0].strip()
                 try:
                     lim_val = max(1, min(500, int(lim_raw))) if lim_raw else 50
@@ -337,6 +338,7 @@ def make_handler(state: MigratorAppState, shutdown_fn: Any) -> type[BaseHTTPRequ
                         rom=rom_val,
                         table_format=fmt_val,
                         limit=lim_val,
+                        sort_by=sort_val,
                     )
                 )
                 return
@@ -640,6 +642,7 @@ def make_handler(state: MigratorAppState, shutdown_fn: Any) -> type[BaseHTTPRequ
                         update_media=bool(body.get("update_media", False)),
                         skip_menu_media=bool(body.get("skip_menu_media", False)),
                         dry_run=bool(body.get("dry_run", True)),
+                        title_sort_style=(str(body.get("title_sort_style") or "").strip() or None),
                     )
                     self._send_json(res)
                     return
@@ -696,6 +699,8 @@ def make_handler(state: MigratorAppState, shutdown_fn: Any) -> type[BaseHTTPRequ
                     return
                 if path == "/api/manage109/vps-link":
                     upd_raw = body.get("updated_at")
+                    rel_raw = body.get("release_date")
+                    inst_raw = body.get("installed_at")
                     year_raw = body.get("year")
                     authors_raw = body.get("authors")
                     if isinstance(authors_raw, list):
@@ -714,6 +719,16 @@ def make_handler(state: MigratorAppState, shutdown_fn: Any) -> type[BaseHTTPRequ
                             if (upd_raw is not None and upd_raw != "" and not isinstance(upd_raw, bool))
                             else None
                         ),
+                        release_date=(
+                            int(rel_raw)
+                            if (rel_raw is not None and rel_raw != "" and not isinstance(rel_raw, bool))
+                            else None
+                        ),
+                        installed_at=(
+                            int(inst_raw)
+                            if (inst_raw is not None and inst_raw != "" and not isinstance(inst_raw, bool))
+                            else None
+                        ),
                         manual_version=bool(body.get("manual_version", False)),
                         authors=authors_val,
                         title=str(body.get("title") or ""),
@@ -725,6 +740,7 @@ def make_handler(state: MigratorAppState, shutdown_fn: Any) -> type[BaseHTTPRequ
                         ),
                         ipdb_id=str(body.get("ipdb_id") or ""),
                         update_popper=bool(body.get("update_popper", False)),
+                        title_sort_style=(str(body.get("title_sort_style") or "").strip() or None),
                     )
                     self._send_json(res)
                     return
@@ -743,6 +759,7 @@ def make_handler(state: MigratorAppState, shutdown_fn: Any) -> type[BaseHTTPRequ
                         popper_db=body.get("popper_db"),
                         popper_media=body.get("popper_media"),
                         watch_downloads=bool(body.get("watch_downloads", False)),
+                        preserve_existing_rom=bool(body.get("preserve_existing_rom", True)),
                         paths=[str(p) for p in (paths_arg or [])],
                     )
                     self._send_json(res)
@@ -782,6 +799,9 @@ def make_handler(state: MigratorAppState, shutdown_fn: Any) -> type[BaseHTTPRequ
                                         it.enabled = en_val
                                 if "base_vpx_override" in body:
                                     sess["base_vpx_override"] = str(body.get("base_vpx_override") or "").strip()
+                                if "preserve_existing_rom" in body:
+                                    sess["preserve_existing_rom"] = bool(body["preserve_existing_rom"])
+                                    sess["last_plan"] = None
                         res = state.install_session_status()
                     self._send_json(res)
                     return
@@ -811,6 +831,8 @@ def make_handler(state: MigratorAppState, shutdown_fn: Any) -> type[BaseHTTPRequ
                         popper_playlists=[int(pid) for pid in pl_raw],
                         sync_media_to_popper=bool(body.get("sync_media_to_popper", True)),
                         pac_key=str(body.get("pac_key") or ""),
+                        preserve_existing_rom=bool(body.get("preserve_existing_rom", True)),
+                        title_sort_style=(str(body.get("title_sort_style") or "").strip() or None),
                     )
                     self._send_json(res)
                     return
@@ -835,6 +857,8 @@ def make_handler(state: MigratorAppState, shutdown_fn: Any) -> type[BaseHTTPRequ
                         pac_key=str(body.get("pac_key") or ""),
                         run_scoreview_setup=bool(body.get("run_scoreview_setup", True)),
                         replan=bool(body.get("replan", False)),
+                        preserve_existing_rom=bool(body.get("preserve_existing_rom", True)),
+                        title_sort_style=(str(body.get("title_sort_style") or "").strip() or None),
                     )
                     self._send_json(res)
                     return
@@ -854,6 +878,7 @@ def make_handler(state: MigratorAppState, shutdown_fn: Any) -> type[BaseHTTPRequ
                         popper_media=body.get("popper_media"),
                         popper_db=body.get("popper_db"),
                         dest_tables=body.get("dest_tables"),
+                        title_sort_style=(str(body.get("title_sort_style") or "").strip() or None),
                     )
                     self._send_json(res)
                     return
@@ -890,6 +915,7 @@ def make_handler(state: MigratorAppState, shutdown_fn: Any) -> type[BaseHTTPRequ
                         popper_media=body.get("popper_media") if "popper_media" in body else None,
                         popper_db=body.get("popper_db") if "popper_db" in body else None,
                         dest_tables=body.get("dest_tables") if "dest_tables" in body else None,
+                        title_sort_style=(str(body.get("title_sort_style") or "").strip() or None),
                     )
                     self._send_json(res)
                     return

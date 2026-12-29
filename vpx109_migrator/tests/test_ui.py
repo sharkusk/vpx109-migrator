@@ -682,6 +682,7 @@ def run_ui_self_test() -> int:
                             "id": "tf_afm_2",
                             "authors": ["VPW"],
                             "version": "1.2",
+                            "createdAt": 1500,
                             "updatedAt": 3000,
                             "tableFormat": "VPX",
                             "urls": [{"url": "https://example.com/afm-2"}],
@@ -699,6 +700,7 @@ def run_ui_self_test() -> int:
                             "id": "tf_mm_1",
                             "authors": ["VPW"],
                             "version": "1.0",
+                            "createdAt": 2000,
                             "updatedAt": 2000,
                             "tableFormat": "VPX",
                         }
@@ -716,6 +718,7 @@ def run_ui_self_test() -> int:
                             "id": "tf_mb_1",
                             "authors": ["VPW"],
                             "version": "1.0",
+                            "createdAt": 2500,
                             "updatedAt": 2500,
                             "tableFormat": "VPX",
                         }
@@ -734,12 +737,22 @@ def run_ui_self_test() -> int:
                 vps_srch = json.loads(r.read().decode("utf-8"))
             assert vps_srch["loaded"] is True and any(g["id"] == "mm1997" for g in vps_srch["results"]), vps_srch
 
+            with urllib.request.urlopen(base + "/api/vps/search?format=VPX&sort=name") as r:
+                vps_sort_name = json.loads(r.read().decode("utf-8"))
+            assert [g["id"] for g in vps_sort_name["results"]] == ["afm1995", "mm1997", "mb1998"], vps_sort_name
+
+            with urllib.request.urlopen(base + "/api/vps/search?format=VPX&sort=release_date") as r:
+                vps_sort_rel = json.loads(r.read().decode("utf-8"))
+            assert [g["id"] for g in vps_sort_rel["results"]] == ["mb1998", "mm1997", "afm1995"], vps_sort_rel
+
             with urllib.request.urlopen(base + "/api/vps/game?id=mm1997") as r:
                 vps_g = json.loads(r.read().decode("utf-8"))
             assert vps_g["game"]["name"] == "Medieval Madness", vps_g
 
             sugg_res = post_json("/api/manage109/vps-suggest", {"stem": "Attack from Mars (Bally 1995)"})
             assert isinstance(sugg_res.get("vpx_info"), dict), sugg_res
+            assert isinstance(sugg_res.get("popper_info"), dict), sugg_res
+            assert isinstance(sugg_res.get("script_versions"), list), sugg_res
             assert sugg_res["suggestions"] and sugg_res["suggestions"][0]["vps_id"] == "afm1995", sugg_res
 
             link_res = post_json(
@@ -759,7 +772,7 @@ def run_ui_self_test() -> int:
             mb_vpx_bytes = core.build_compound_file(
                 {
                     "TableInfo": {"TableName": "Monster Bash".encode("utf-16-le")},
-                    "GameStg": {"GameData": b'Const cGameName = "mb_10"\n'},
+                    "GameStg": {"GameData": b'Const cGameName = "mb_10"\nConst TableVersion = "1.0"\n'},
                 }
             )
             mb_zip = root / "mb_install.zip"
@@ -803,6 +816,14 @@ def run_ui_self_test() -> int:
             assert (mb_dest_dir / "Monster Bash (Williams 1998).directb2s").is_file()
             assert (mb_dest_dir / "pinmame" / "roms" / "mb_10.zip").is_file()
 
+            with urllib.request.urlopen(base + "/api/install/session/status") as r:
+                inst_done_status = json.loads(r.read().decode("utf-8"))
+            assert inst_done_status["completed"] is True, inst_done_status
+            assert inst_done_status["staged_items"] == [], inst_done_status
+            assert isinstance(inst_done_status.get("last_completed"), dict), inst_done_status
+            assert inst_done_status["last_completed"]["ok"] is True, inst_done_status["last_completed"]
+            assert inst_done_status["last_completed"]["folder_name"] == "Monster Bash (Williams 1998)", inst_done_status["last_completed"]
+
             inst_stop = post_json("/api/install/session/stop", {})
             assert inst_stop["active"] is False, inst_stop
 
@@ -815,6 +836,28 @@ def run_ui_self_test() -> int:
             assert len(mb_rows) == 1 and mb_rows[0].get("vpx_info") == {}, mb_rows
             mb_sugg = post_json("/api/manage109/vps-suggest", {"stem": "Monster Bash (Williams 1998)"})
             assert mb_sugg.get("vpx_info", {}).get("TableName") == "Monster Bash", mb_sugg
+            assert mb_sugg.get("popper_info", {}).get("found") is True, mb_sugg
+            assert "1.0 (Const TableVersion)" in (mb_sugg.get("script_versions") or []), mb_sugg
+
+            # Verify /api/manage109/vps-link accepts separated release_date, installed_at, and title_sort_style="library"
+            mb_link_res = post_json(
+                "/api/manage109/vps-link",
+                {
+                    "stem": "Monster Bash (Williams 1998)",
+                    "vps_id": "mb1998",
+                    "vps_file_id": "tf_mb_1",
+                    "version": "1.0",
+                    "release_date": 2500,
+                    "installed_at": 999999,
+                    "title": "The Monster Bash",
+                    "title_sort_style": "library",
+                },
+            )
+            assert mb_link_res["vps_status"]["status"] == "up-to-date", mb_link_res
+            mb_info_doc = json.loads((mb_dest_dir / "Monster Bash (Williams 1998).info").read_text(encoding="utf-8"))
+            assert mb_info_doc["Info"]["VPSReleaseDate"] == 2500, mb_info_doc
+            assert mb_info_doc["Info"]["VPSInstalledAt"] == 999999, mb_info_doc
+            assert mb_info_doc["Info"]["Title"] == "Monster Bash, The", mb_info_doc
 
             # Verify instant cached_only load, incremental rescan hit, and force_full bypass
             mb_cached_only = post_json(

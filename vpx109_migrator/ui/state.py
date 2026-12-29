@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import concurrent.futures
+import inspect
 import secrets
 import shutil
 import sqlite3
@@ -172,6 +173,7 @@ class MigratorAppState:
         args.pac_key = self.pac_key or None
         args.save_vni_key = bool(options.get("save_vni_key", False))
         args.no_html = not bool(options.get("html_report", True))
+        args.title_sort_style = str(options.get("title_sort_style") or "preserve").strip().lower()
         args.execute = bool(execute)
         args.dry_run = not execute
 
@@ -2389,6 +2391,7 @@ class MigratorAppState:
         update_media: bool = False,
         skip_menu_media: bool = False,
         dry_run: bool = True,
+        title_sort_style: str | None = None,
     ) -> dict[str, Any]:
         """Preview or apply Popper media & ``.info`` sync on selected (or all) 10.9 tables."""
         with self.lock:
@@ -2398,21 +2401,37 @@ class MigratorAppState:
         if ctx is None:
             raise ValueError("Scan your 10.9 Tables folder first.")
 
+        eff_title_style = (
+            str(title_sort_style).strip().lower()
+            if title_sort_style is not None and str(title_sort_style).strip()
+            else str(opts_copy.get("title_sort_style", "preserve") or "preserve").strip().lower()
+        ) or "preserve"
         paths_copy["dest_tables"] = str(ctx.dest_tables)
         opts_copy["copy_media"] = True
         opts_copy["update_media"] = bool(update_media)
         opts_copy["skip_menu_media"] = bool(skip_menu_media)
+        opts_copy["title_sort_style"] = eff_title_style
         args = self._build_args(paths_copy, opts_copy, media_only=True, execute=not dry_run)
         cabinet = core.Cabinet.open(args)
         popper_db_p = self._resolved_popper_db()
         popper_games = core.load_popper_games(popper_db_p, prefer_109=True) if popper_db_p else {}
+
+        plan_kwargs: dict[str, Any] = {"update_media": bool(update_media)}
+        try:
+            sig = inspect.signature(core.plan_media_only)
+            if "title_sort_style" in sig.parameters or any(
+                p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
+            ):
+                plan_kwargs["title_sort_style"] = eff_title_style
+        except (TypeError, ValueError):
+            pass
 
         stem_filter = {s.casefold() for s in (stems or []) if s}
         plans: list[core.TablePlan] = []
         for table_dir, vpx in core.discover_dest_tables(ctx.dest_tables):
             if stem_filter and vpx.stem.casefold() not in stem_filter:
                 continue
-            plan = core.plan_media_only(table_dir, vpx, cabinet, popper_games, update_media=bool(update_media))
+            plan = core.plan_media_only(table_dir, vpx, cabinet, popper_games, **plan_kwargs)
             if plan.transfers:
                 plans.append(plan)
 
@@ -2723,6 +2742,18 @@ class MigratorAppState:
                     vps_upd_val = None
             if vps_upd_val is None:
                 vps_upd_val = (t.vps_status or {}).get("installed_updated_at")
+            vps_rel_val = (
+                info_meta.get("release_date")
+                or info_meta.get("updated_at")
+                or st_rec.get("vps_release_date")
+                or st_rec.get("vps_updated_at")
+                or (t.vps_status or {}).get("release_date")
+            )
+            vps_inst_val = (
+                info_meta.get("installed_at")
+                or st_rec.get("vps_installed_at")
+                or (t.vps_status or {}).get("installed_at")
+            )
             vps_manual_val = bool(
                 info_meta.get("manual_version")
                 or st_rec.get("vps_manual_version")
@@ -2734,13 +2765,18 @@ class MigratorAppState:
                 vps_file_id=vps_fid_val,
                 installed_version=vps_ver_val,
                 installed_updated_at=vps_upd_val,
+                installed_release_date=vps_rel_val,
+                installed_at=vps_inst_val,
                 manual_version=vps_manual_val,
                 exclude_vpu_patch=excl_vpu,
                 exclude_vr_only=excl_vr,
             )
+        count = int(res.get("games") or len(cat.games))
         payload: dict[str, Any] = {
             "updated": bool(res.get("updated")),
-            "games": int(res.get("games") or len(cat.games)),
+            "loaded": True,
+            "games": count,
+            "games_count": count,
             "last_updated": res.get("last_updated"),
             "cache_path": str(res.get("cache_path") or (cache_dir / "vpsdb.json")),
         }
@@ -2757,6 +2793,7 @@ class MigratorAppState:
         rom: str = "",
         table_format: str = "VPX",
         limit: int = 50,
+        sort_by: str = "relevance",
     ) -> dict[str, Any]:
         """Search the cached VPS database."""
         cat = self._get_vps_catalog()
@@ -2767,6 +2804,7 @@ class MigratorAppState:
             rom=rom,
             table_format=table_format,
             limit=limit,
+            sort_by=sort_by,
         )
         return {"results": results, "total": len(results), "loaded": True}
 
@@ -2833,6 +2871,48 @@ class MigratorAppState:
             if vpx_info:
                 with self.lock:
                     tbl.vpx_info = dict(vpx_info)
+        script_versions: list[str] = []
+        if tbl.vpx.is_file():
+            try:
+                script, _w = core.extract_script(tbl.vpx, None)
+                script_versions = core.extract_script_version_hints(script or "")
+            except Exception:
+                script_versions = []
+        popper_db = (ctx.popper_db_path if ctx is not None else None) or self._resolved_popper_db()
+        popper_configured = bool(popper_db and popper_db.is_file())
+        popper_info: dict[str, Any] = {"found": False, "configured": popper_configured}
+        if popper_configured and popper_db is not None:
+            try:
+                popper_games = core.load_popper_games(popper_db, prefer_109=True)
+            except Exception:
+                popper_games = {}
+            rec = None
+            for cand in (
+                tbl.folder_name,
+                tbl.stem,
+                tbl.vpx.stem,
+                tbl.vpx.name,
+                f"{tbl.folder_name}.vpx" if tbl.folder_name else "",
+            ):
+                if cand:
+                    rec = popper_games.get(cand.casefold())
+                    if rec is not None:
+                        break
+            if rec is not None:
+                popper_info = {
+                    "found": True,
+                    "configured": True,
+                    "game_name": rec.game_name or "",
+                    "display": rec.display or "",
+                    "version": rec.version or "",
+                    "authors": list(rec.authors or ()),
+                    "vps_id": rec.vps_id or "",
+                    "rom": rec.rom or "",
+                    "manufacturer": rec.manufacturer or "",
+                    "year": rec.year,
+                    "ipdb": rec.ipdb or "",
+                    "start_count": rec.start_count,
+                }
         cat = self._get_vps_catalog(ctx.dest_tables if ctx is not None else None)
         suggestions: list[dict[str, Any]] = []
         if cat is not None:
@@ -2866,6 +2946,8 @@ class MigratorAppState:
             "vpx_info": dict(vpx_info),
             "info_meta": dict(tbl.info_meta),
             "vps_status": dict(tbl.vps_status),
+            "script_versions": script_versions,
+            "popper_info": popper_info,
             "suggestions": suggestions,
         }
 
@@ -2877,6 +2959,8 @@ class MigratorAppState:
         vps_file_id: str = "",
         version: str = "",
         updated_at: int | None = None,
+        release_date: int | None = None,
+        installed_at: int | None = None,
         manual_version: bool = False,
         authors: Sequence[str] = (),
         title: str = "",
@@ -2884,15 +2968,21 @@ class MigratorAppState:
         year: int | None = None,
         ipdb_id: str = "",
         update_popper: bool = False,
+        title_sort_style: str | None = None,
     ) -> dict[str, Any]:
         """Link/unlink a 10.9 table to a VPS game/release and refresh its status."""
         with self.lock:
             ctx = self.manage109_ctx
             ini_check = self.last_vpx109_ini_check
+            eff_title_style = (
+                title_sort_style
+                or str(self.options.get("title_sort_style") or "preserve")
+            )
         if ctx is None:
             raise ValueError("Scan your 10.9 Tables folder first.")
         if ctx.vps_catalog is None:
             ctx.vps_catalog = self._get_vps_catalog(ctx.dest_tables)
+        eff_release_date = updated_at if (release_date is None and updated_at is not None) else release_date
         res = core.manage_109_save_vps_link_action(
             ctx.dest_tables,
             ctx,
@@ -2901,6 +2991,8 @@ class MigratorAppState:
             vps_file_id=vps_file_id,
             version=version,
             updated_at=updated_at,
+            release_date=eff_release_date,
+            installed_at=installed_at,
             manual_version=manual_version,
             authors=authors,
             title=title,
@@ -2908,6 +3000,7 @@ class MigratorAppState:
             year=year,
             ipdb_id=ipdb_id,
             update_popper=update_popper,
+            title_sort_style=eff_title_style,
         )
         fresh = self._refresh_manage109_tables(ctx, stems=[res["stem"]])
         return {
@@ -2958,7 +3051,9 @@ class MigratorAppState:
         if tf_obj is not None:
             meta["vps_file_id"] = _vps._str(tf_obj.get("id"))
             meta["version"] = _vps._str(tf_obj.get("version"))
-            meta["updated_at"] = _vps._int_or_none(tf_obj.get("updatedAt"))
+            rel_ms = _vps._release_date_ms(tf_obj)
+            meta["release_date"] = rel_ms
+            meta["updated_at"] = rel_ms
             meta["authors"] = _vps._normalize_authors(tf_obj.get("authors"))
             parent_pair = cat.resolve_vpu_patch_parent(tf_obj)
             if parent_pair is not None:
@@ -3009,6 +3104,8 @@ class MigratorAppState:
                 existing_warnings.add(w)
                 sess["warnings"].append(w)
         sess["last_plan"] = None
+        sess["completed"] = False
+        sess["last_completed"] = None
 
     def _make_watcher_callback(self, session_id: str) -> Any:
         def _on_file_ready(path: Path) -> None:
@@ -3044,6 +3141,7 @@ class MigratorAppState:
         popper_db: str | None = None,
         popper_media: str | None = None,
         watch_downloads: bool = False,
+        preserve_existing_rom: bool = True,
         paths: Sequence[str] = (),
     ) -> dict[str, Any]:
         """Start a new guided table install/upgrade session (stopping any prior session)."""
@@ -3085,7 +3183,10 @@ class MigratorAppState:
                 "dest_tables": dest,
                 "popper_db": p_db,
                 "popper_media": p_media,
+                "preserve_existing_rom": bool(preserve_existing_rom),
                 "last_plan": None,
+                "completed": False,
+                "last_completed": None,
                 "_batch_seq": 0,
                 "_item_seq": 0,
             }
@@ -3114,7 +3215,10 @@ class MigratorAppState:
             dest_tables = Path(sess["dest_tables"])
             popper_db = sess.get("popper_db")
             popper_media = sess.get("popper_media")
+            preserve_existing_rom = bool(sess.get("preserve_existing_rom", True))
             last_plan = sess.get("last_plan")
+            completed = bool(sess.get("completed"))
+            last_completed = sess.get("last_completed")
 
         cat = self._get_vps_catalog(dest_tables)
         vps_meta, vpu_parent, resolved_vps_id = self._build_vps_meta_from_catalog(
@@ -3189,6 +3293,7 @@ class MigratorAppState:
                 base_vpx_detected = str(exact)
 
         rom_plan: dict[str, Any] | None = None
+        rom_variant_offer: dict[str, Any] | None = None
         inspect_vpx: Path | None = None
         if staged_vpx is not None and staged_vpx.source_path.is_file():
             inspect_vpx = staged_vpx.source_path
@@ -3203,10 +3308,26 @@ class MigratorAppState:
             )
         if inspect_vpx is not None:
             script_rom, _pups, _vpx_info = _installer._extract_vpx_inspection(inspect_vpx)
+            if (
+                dest_dir is not None
+                and dest_dir.is_dir()
+                and existing_vpx_list
+                and script_rom
+            ):
+                detected_variant = _installer._detect_existing_rom_variant(
+                    dest_dir, script_rom, existing_info
+                )
+                if detected_variant is not None:
+                    rom_variant_offer = dict(detected_variant)
+                    rom_variant_offer["active"] = bool(preserve_existing_rom)
             eff_rom = (
-                str(vps_meta.get("rom") or "").strip()
-                or script_rom
-                or str(existing_info.get("rom") or "").strip()
+                str(rom_variant_offer["existing_rom"])
+                if (rom_variant_offer is not None and preserve_existing_rom)
+                else (
+                    str(vps_meta.get("rom") or "").strip()
+                    or script_rom
+                    or str(existing_info.get("rom") or "").strip()
+                )
             )
             if not eff_rom:
                 staged_roms = [it for it in active_items if it.kind == "rom"]
@@ -3241,10 +3362,14 @@ class MigratorAppState:
             "vpu_parent": vpu_parent,
             "base_vpx_detected": base_vpx_detected,
             "rom_plan": rom_plan,
+            "rom_variant_offer": rom_variant_offer,
             "staged_items": [it.to_dict() for it in items],
             "warnings": warnings,
+            "preserve_existing_rom": preserve_existing_rom,
             "has_plan": last_plan is not None,
             "last_plan": last_plan,
+            "completed": completed,
+            "last_completed": last_completed,
         }
 
     def install_session_add_files(self, paths: Sequence[str | Path]) -> dict[str, Any]:
@@ -3270,6 +3395,8 @@ class MigratorAppState:
             if sess2 is None or sess2["id"] != session_id:
                 raise ValueError("Install session is no longer active.")
             self._append_staged_items_locked(sess2, new_items, new_warnings)
+            sess2["completed"] = False
+            sess2["last_completed"] = None
         return self.install_session_status()
 
     def install_session_remove_item(self, item_id: str) -> dict[str, Any]:
@@ -3286,6 +3413,8 @@ class MigratorAppState:
             if len(sess["staged_items"]) == before:
                 raise ValueError(f"Staged item '{target}' was not found.")
             sess["last_plan"] = None
+            sess["completed"] = False
+            sess["last_completed"] = None
         return self.install_session_status()
 
     def install_session_update_item(
@@ -3314,6 +3443,8 @@ class MigratorAppState:
             if enabled is not None:
                 item.enabled = bool(enabled)
             sess["last_plan"] = None
+            sess["completed"] = False
+            sess["last_completed"] = None
         return self.install_session_status()
 
     def install_session_set_watch(
@@ -3364,6 +3495,8 @@ class MigratorAppState:
         popper_playlists: Sequence[int] = (),
         sync_media_to_popper: bool = True,
         pac_key: str = "",
+        preserve_existing_rom: bool = True,
+        title_sort_style: str | None = None,
     ) -> dict[str, Any]:
         """Compute a dry-run install/upgrade/VPU-patch plan for the active install session."""
         with self.lock:
@@ -3376,6 +3509,11 @@ class MigratorAppState:
                 sess["vps_file_id"] = vps_file_id.strip()
             if existing_folder is not None:
                 sess["existing_folder"] = existing_folder.strip()
+            sess["preserve_existing_rom"] = bool(preserve_existing_rom)
+            eff_title_style = (
+                title_sort_style
+                or str(self.options.get("title_sort_style", "preserve") or "preserve")
+            )
             eff_vps_id = str(sess.get("vps_id") or "")
             eff_file_id = str(sess.get("vps_file_id") or "")
             eff_existing = str(sess.get("existing_folder") or "")
@@ -3405,7 +3543,7 @@ class MigratorAppState:
             if (central_rom_dir is not None and Path(central_rom_dir).is_dir())
             else ()
         )
-        plan = core.plan_table_install(
+        plan = _installer.plan_table_install(
             dest_tables,
             staged_items,
             folder_name=folder_name,
@@ -3424,6 +3562,8 @@ class MigratorAppState:
             popper_playlists=[int(pid) for pid in popper_playlists],
             sync_media_to_popper=bool(sync_media_to_popper),
             pac_key=resolved_pk,
+            preserve_existing_rom=bool(preserve_existing_rom),
+            title_sort_style=eff_title_style,
         )
         with self.lock:
             if self.install_session is not None:
@@ -3446,8 +3586,27 @@ class MigratorAppState:
         pac_key: str = "",
         run_scoreview_setup: bool = True,
         replan: bool = False,
+        preserve_existing_rom: bool = True,
+        title_sort_style: str | None = None,
     ) -> dict[str, Any]:
         """Execute the staged table install/upgrade/VPU-patch plan."""
+        with self.lock:
+            sess = self.install_session
+            if sess is None:
+                raise ValueError("No active install session.")
+            session_id = str(sess["id"])
+            plan = sess.get("last_plan")
+            dest_tables = Path(sess["dest_tables"])
+            prev_preserve = bool(sess.get("preserve_existing_rom", True))
+            eff_title_style = (
+                title_sort_style
+                or str(self.options.get("title_sort_style", "preserve") or "preserve")
+            )
+        plan_title_style = str(
+            (plan or {}).get("title_sort_style")
+            or ((plan or {}).get("vps_meta") or {}).get("title_sort_style")
+            or "preserve"
+        )
         need_replan = bool(
             replan
             or folder_name
@@ -3457,13 +3616,9 @@ class MigratorAppState:
             or vps_file_id is not None
             or vps_meta is not None
             or popper_playlists
+            or bool(preserve_existing_rom) != prev_preserve
+            or (plan is not None and eff_title_style.strip().lower() != plan_title_style.strip().lower())
         )
-        with self.lock:
-            sess = self.install_session
-            if sess is None:
-                raise ValueError("No active install session.")
-            plan = sess.get("last_plan")
-            dest_tables = Path(sess["dest_tables"])
         if plan is None or need_replan:
             prev = self.install_session_preview(
                 folder_name=folder_name,
@@ -3477,6 +3632,8 @@ class MigratorAppState:
                 popper_playlists=popper_playlists,
                 sync_media_to_popper=sync_media_to_popper,
                 pac_key=pac_key,
+                preserve_existing_rom=bool(preserve_existing_rom),
+                title_sort_style=eff_title_style,
             )
             plan = prev["plan"]
 
@@ -3499,6 +3656,22 @@ class MigratorAppState:
             pac_key=resolved_pk,
             run_scoreview_setup=bool(run_scoreview_setup),
         )
+        if res.get("ok"):
+            watcher_to_stop: core.DownloadsWatcher | None = None
+            with self.lock:
+                cur_sess = self.install_session
+                if cur_sess is not None and cur_sess["id"] == session_id:
+                    watcher_to_stop = cur_sess.get("watcher")
+                    cur_sess["watcher"] = None
+                    cur_sess["staged_items"] = []
+                    cur_sess["last_plan"] = None
+                    cur_sess["completed"] = True
+                    cur_sess["last_completed"] = res
+            if watcher_to_stop is not None:
+                try:
+                    watcher_to_stop.stop()
+                except Exception:
+                    pass
         payload: dict[str, Any] = {"result": res}
         if ctx_for_exec is not None:
             new_stem = Path(res["vpx_filename"]).stem
@@ -3551,6 +3724,7 @@ class MigratorAppState:
         popper_media: str | None = None,
         popper_db: str | None = None,
         dest_tables: str | None = None,
+        title_sort_style: str | None = None,
     ) -> dict[str, Any]:
         """Plan two-way media (and optional .info metadata) sync between Popper and 10.9."""
         dest = self._resolve_active_dest_tables(dest_tables)
@@ -3571,6 +3745,10 @@ class MigratorAppState:
         with self.lock:
             ctx = self.manage109_ctx
             tables = list(self.manage109_tables)
+            eff_title_style = (
+                title_sort_style
+                or str(self.options.get("title_sort_style", "preserve") or "preserve")
+            ).strip().lower() or "preserve"
         if tables and (ctx is None or Path(ctx.dest_tables) == dest):
             table_entries = [
                 {
@@ -3590,17 +3768,24 @@ class MigratorAppState:
                 for table_dir, vpx in core.discover_dest_tables(dest)
             ]
         clean_stems = tuple(str(s).strip() for s in (stems or ()) if str(s).strip())
-        plan = core.plan_two_way_media_sync(
-            dest,
-            p_media,
-            table_entries=table_entries,
-            popper_db=p_db,
-            direction=direction,
-            conflict_policy=conflict_policy,
-            archive_superseded=bool(archive_superseded),
-            only_stems=clean_stems,
-            include_metadata=bool(include_metadata),
-        )
+        plan_kwargs: dict[str, Any] = {
+            "table_entries": table_entries,
+            "popper_db": p_db,
+            "direction": direction,
+            "conflict_policy": conflict_policy,
+            "archive_superseded": bool(archive_superseded),
+            "only_stems": clean_stems,
+            "include_metadata": bool(include_metadata),
+        }
+        try:
+            sig = inspect.signature(core.plan_two_way_media_sync)
+            if "title_sort_style" in sig.parameters or any(
+                p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
+            ):
+                plan_kwargs["title_sort_style"] = eff_title_style
+        except (TypeError, ValueError):
+            pass
+        plan = core.plan_two_way_media_sync(dest, p_media, **plan_kwargs)
         plan_key = (
             str(dest),
             str(p_media),
@@ -3610,6 +3795,7 @@ class MigratorAppState:
             bool(archive_superseded),
             tuple(s.casefold() for s in clean_stems),
             bool(include_metadata),
+            eff_title_style,
         )
         with self.lock:
             self.last_media_sync_plan = plan
@@ -3628,11 +3814,13 @@ class MigratorAppState:
         popper_media: str | None = None,
         popper_db: str | None = None,
         dest_tables: str | None = None,
+        title_sort_style: str | None = None,
     ) -> dict[str, Any]:
         """Execute all or selected items from the planned two-way media sync."""
         with self.lock:
             plan = self.last_media_sync_plan
             prev_key = self._last_media_sync_key
+            default_title_style = str(self.options.get("title_sort_style", "preserve") or "preserve").strip().lower() or "preserve"
 
         need_replan = plan is None or prev_key is None
         if not need_replan and prev_key is not None:
@@ -3645,6 +3833,7 @@ class MigratorAppState:
                 prev_arch,
                 prev_stems,
                 prev_meta,
+                prev_title_style,
             ) = prev_key
             if dest_tables is not None and str(self._resolve_active_dest_tables(dest_tables)) != prev_dest:
                 need_replan = True
@@ -3660,6 +3849,8 @@ class MigratorAppState:
                 need_replan = True
             elif include_metadata is not None and bool(include_metadata) != prev_meta:
                 need_replan = True
+            elif title_sort_style is not None and (title_sort_style.strip().lower() or "preserve") != prev_title_style:
+                need_replan = True
             elif stems is not None:
                 cand_stems = tuple(str(s).strip().casefold() for s in stems if str(s).strip())
                 if cand_stems != prev_stems:
@@ -3674,6 +3865,11 @@ class MigratorAppState:
             eff_pmedia = popper_media if popper_media is not None else (prev_key[1] if prev_key else None)
             eff_pdb = popper_db if popper_db is not None else (prev_key[2] if (prev_key and prev_key[2]) else None)
             eff_dest = dest_tables if dest_tables is not None else (prev_key[0] if prev_key else None)
+            eff_title_style = (
+                title_sort_style
+                if title_sort_style is not None
+                else (prev_key[8] if prev_key else default_title_style)
+            )
             self.media_sync_preview(
                 stems=eff_stems,
                 direction=eff_dir,
@@ -3683,16 +3879,33 @@ class MigratorAppState:
                 popper_media=eff_pmedia,
                 popper_db=eff_pdb,
                 dest_tables=eff_dest,
+                title_sort_style=eff_title_style,
             )
             with self.lock:
                 plan = self.last_media_sync_plan
 
         assert plan is not None
-        result = core.execute_two_way_media_sync(
-            plan,
-            selected_ids=[str(sid) for sid in selected_ids] if selected_ids is not None else None,
-            dry_run=False,
-        )
+        exec_kwargs: dict[str, Any] = {
+            "selected_ids": [str(sid) for sid in selected_ids] if selected_ids is not None else None,
+            "dry_run": False,
+        }
+        try:
+            sig = inspect.signature(core.execute_two_way_media_sync)
+            if "title_sort_style" in sig.parameters or any(
+                p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
+            ):
+                eff_exec_style = (
+                    (
+                        title_sort_style
+                        or getattr(plan, "title_sort_style", None)
+                        or default_title_style
+                    ).strip().lower()
+                    or "preserve"
+                )
+                exec_kwargs["title_sort_style"] = eff_exec_style
+        except (TypeError, ValueError):
+            pass
+        result = core.execute_two_way_media_sync(plan, **exec_kwargs)
         with self.lock:
             ctx = self.manage109_ctx
         if ctx is not None and (result.copied_to_109 > 0 or result.metadata_updated_info > 0):

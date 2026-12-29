@@ -155,6 +155,7 @@
       generate_nix: fulldmdMode === 'nix',
       dmd_origin: (document.getElementById('opt-dmd_origin').value || '').trim(),
       parked_b2s: parked,
+      title_sort_style: (document.getElementById('opt-title_sort_style') || {}).value || 'preserve',
       html_report: true,
     };
   }
@@ -211,6 +212,7 @@
     if (advEl && (opts.recursive || opts.include_tests || opts.split_parents === false || opts.empty_vpreg || parked !== 'auto')) {
       advEl.open = true;
     }
+    syncTitleSortStyle(opts.title_sort_style || 'preserve');
     syncDependentScanOptions();
   }
 
@@ -2222,6 +2224,29 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
     if (btn) btn.innerHTML = m109SetupOpen ? 'Defaults &amp; Paths &#9652;' : 'Defaults &amp; Paths &#9662;';
   }
 
+  function getTitleSortStyle() {
+    const vals = ['inst-title_sort_style', 'm109-title_sort_style', 'opt-title_sort_style']
+      .map((id) => (document.getElementById(id) || {}).value)
+      .filter(Boolean);
+    return vals[0] || (appState && appState.options && appState.options.title_sort_style) || 'preserve';
+  }
+
+  function syncTitleSortStyle(val, sourceId) {
+    const v = String(val || 'preserve');
+    ['opt-title_sort_style', 'm109-title_sort_style', 'inst-title_sort_style'].forEach((id) => {
+      if (id === sourceId) return;
+      const el = document.getElementById(id);
+      if (el && el.value !== v) el.value = v;
+    });
+    if (appState && appState.options) appState.options.title_sort_style = v;
+  }
+
+  ['opt-title_sort_style', 'm109-title_sort_style', 'inst-title_sort_style'].forEach((id) => {
+    document.getElementById(id)?.addEventListener('change', (ev) => {
+      syncTitleSortStyle(ev.target.value, id);
+    });
+  });
+
   function syncManageInputsFromState() {
     const pState = (appState && appState.paths) || {};
     const destVal = ((document.getElementById('path-dest_tables') || {}).value || pState.dest_tables || '').trim();
@@ -2250,6 +2275,11 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
     if (mPupOff && oPupOff) mPupOff.checked = oPupOff.checked;
     if (appState && 'has_pac_key' in appState) {
       renderPacKeyBadge(appState.has_pac_key, appState.pac_key_source);
+    }
+    if (appState && appState.options && appState.options.title_sort_style) {
+      syncTitleSortStyle(appState.options.title_sort_style);
+    } else {
+      syncTitleSortStyle(getTitleSortStyle());
     }
     refreshDefaultBgPreviews();
   }
@@ -2285,8 +2315,14 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
       if (typeof tryLoadM109Cached === 'function') tryLoadM109Cached();
     } else if (mode === 'install') {
       if (typeof syncInstallInputsFromState === 'function') syncInstallInputsFromState();
-      if (typeof refreshVpsStatusDisplay === 'function') refreshVpsStatusDisplay();
       if (typeof loadInstallSessionStatus === 'function') loadInstallSessionStatus();
+      if (typeof refreshVpsStatusDisplay === 'function') {
+        refreshVpsStatusDisplay().then(() => {
+          if (vpsCacheLoaded && instState.vps_results.length === 0) {
+            searchInstallVpsCatalog();
+          }
+        }).catch(() => {});
+      }
     }
   }
 
@@ -2908,7 +2944,11 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
       const mfrYr = [vs.manufacturer || '', vs.year || ''].filter(Boolean).join(' ');
       const mf = vs.matched_file || null;
       const instVerTxt = vs.installed_version ? formatVerBadge(vs.installed_version) : 'Unknown version';
-      const instDateTxt = vs.installed_updated_at ? ` &middot; ${formatEpochDate(vs.installed_updated_at)}` : '';
+      const relMs = vs.release_date ?? vs.installed_updated_at;
+      const relDateStr = relMs ? formatEpochDate(relMs) : '';
+      const relDateTxt = relDateStr ? ` &middot; Release: ${esc(relDateStr)}` : '';
+      const instAtStr = vs.installed_at ? formatEpochDate(vs.installed_at) : '';
+      const instAtTxt = instAtStr ? ` &middot; Installed Date: ${esc(instAtStr)}` : '';
       const manualTag = vs.manual_version ? ' <span class="badge b-empty">manual</span>' : '';
       const matchedAuthors = mf && Array.isArray(mf.authors) && mf.authors.length ? mf.authors.join(', ') : '';
       const matchedRelLine = mf
@@ -2919,7 +2959,7 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
         const mu = vs.matched_update || vs.matched_file || {};
         const muVer = mu.version ? formatVerBadge(mu.version) : 'newer';
         const muAuthors = Array.isArray(mu.authors) && mu.authors.length ? mu.authors.join(', ') : matchedAuthors;
-        const muDate = mu.updated_at ? formatEpochDate(mu.updated_at) : '';
+        const muDate = formatEpochDate(mu.release_date ?? mu.updated_at);
         const muUrl = (Array.isArray(mu.urls) && mu.urls.length) ? mu.urls[0] : '';
         updAlertHtml = `
           <div class="insp-vps-alert-warn">
@@ -2937,7 +2977,7 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
         const altRows = vs.alt_newer_releases.slice(0, 4).map((rel) => {
           const rAuth = Array.isArray(rel.authors) && rel.authors.length ? rel.authors.join(', ') : 'Unknown author';
           const rVer = rel.version ? formatVerBadge(rel.version) : '';
-          const rDate = rel.updated_at ? formatEpochDate(rel.updated_at) : '';
+          const rDate = formatEpochDate(rel.release_date ?? rel.updated_at);
           const rPatch = rel.is_vpu_patch ? ' <span class="badge b-popper">VPU Patch</span>' : '';
           return `
             <div class="insp-vps-alt-row">
@@ -2965,8 +3005,8 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
         </div>
         <div class="muted" style="font-size:11.5px;">${matchedRelLine}</div>
         <div class="row" style="justify-content:space-between; align-items:center; gap:6px; font-size:12px;">
-          <div>Installed: <strong>${esc(instVerTxt)}</strong>${manualTag}<span class="muted">${instDateTxt}</span></div>
-          <button type="button" class="btn-sm" id="insp-btn-vps-edit-ver" title="Manually update the installed version or date">Edit Version</button>
+          <div>Installed: <strong>${esc(instVerTxt)}</strong>${manualTag}<span class="muted">${relDateTxt}${instAtTxt}</span></div>
+          <button type="button" class="btn-sm" id="insp-btn-vps-edit-ver" title="Manually update the installed version or dates">Edit Version</button>
         </div>
         <div id="insp-vps-ver-editor" class="insp-vps-ver-edit" style="display:none;">
           <div class="grid-2" style="gap:6px;">
@@ -2975,9 +3015,13 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
               <input id="insp-vps-ver-input" type="text" value="${esc(vs.installed_version || '')}" placeholder="e.g. 1.4.2">
             </div>
             <div class="field">
-              <label style="font-size:11px;"><span>Date (YYYY-MM-DD, opt)</span></label>
-              <input id="insp-vps-date-input" type="text" value="${esc(formatEpochDate(vs.installed_updated_at))}" placeholder="YYYY-MM-DD">
+              <label style="font-size:11px;"><span>Release Date (YYYY-MM-DD)</span></label>
+              <input id="insp-vps-date-input" type="text" value="${esc(relDateStr)}" placeholder="YYYY-MM-DD">
             </div>
+          </div>
+          <div class="field">
+            <label style="font-size:11px;"><span>Installed Date (YYYY-MM-DD, opt)</span></label>
+            <input id="insp-vps-install-date-input" type="text" value="${esc(instAtStr)}" placeholder="YYYY-MM-DD">
           </div>
           <div class="row" style="justify-content:flex-end; gap:6px;">
             <button type="button" class="btn-sm" id="insp-btn-vps-ver-cancel">Cancel</button>
@@ -3160,23 +3204,35 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
       const vs2 = tbl.vps_status || {};
       const mf2 = vs2.matched_file || vs2.matched_update || null;
       const newVer = (panel.querySelector('#insp-vps-ver-input')?.value || '').trim();
-      const origDateStr = formatEpochDate(vs2.installed_updated_at);
-      const newDateStr = (panel.querySelector('#insp-vps-date-input')?.value || '').trim();
-      let newDateMs = newDateStr ? parseDateToEpochMs(newDateStr) : null;
-      if (newDateStr && newDateMs === null) {
+      const origRelMs = vs2.release_date ?? vs2.installed_updated_at ?? null;
+      const origRelStr = formatEpochDate(origRelMs);
+      const newRelStr = (panel.querySelector('#insp-vps-date-input')?.value || '').trim();
+      let newRelMs = newRelStr ? parseDateToEpochMs(newRelStr) : null;
+      if (newRelStr && newRelMs === null) {
+        showBanner('Enter Release Date as YYYY-MM-DD (or leave blank).', 'err');
+        return;
+      }
+      const relUnchanged = newRelStr === origRelStr;
+      if (relUnchanged && origRelMs != null) {
+        newRelMs = origRelMs;
+      }
+      const origInstStr = formatEpochDate(vs2.installed_at);
+      const newInstStr = (panel.querySelector('#insp-vps-install-date-input')?.value || '').trim();
+      let newInstMs = newInstStr ? parseDateToEpochMs(newInstStr) : null;
+      if (newInstStr && newInstMs === null) {
         showBanner('Enter Installed Date as YYYY-MM-DD (or leave blank).', 'err');
         return;
       }
-      const dateUnchanged = newDateStr === origDateStr;
-      if (dateUnchanged && vs2.installed_updated_at != null) {
-        newDateMs = vs2.installed_updated_at;
+      if (newInstStr === origInstStr && vs2.installed_at != null) {
+        newInstMs = vs2.installed_at;
       }
       const matchesLiveVer = Boolean(
         mf2 && newVer && mf2.version && normVerJS(newVer) === normVerJS(mf2.version)
       );
       let isManual = true;
-      if (matchesLiveVer && (dateUnchanged || !newDateStr)) {
-        newDateMs = mf2.updated_at != null ? mf2.updated_at : newDateMs;
+      if (matchesLiveVer && (relUnchanged || !newRelStr)) {
+        const mfRel = mf2.release_date ?? mf2.updated_at;
+        newRelMs = mfRel != null ? mfRel : newRelMs;
         isManual = false;
       }
       const saveBtn = panel.querySelector('#insp-btn-vps-ver-save');
@@ -3189,8 +3245,11 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
             vps_id: vs2.vps_id || '',
             vps_file_id: vs2.vps_file_id || '',
             version: newVer,
-            updated_at: newDateMs,
+            release_date: newRelMs,
+            updated_at: newRelMs,
+            installed_at: newInstMs,
             manual_version: isManual,
+            title_sort_style: getTitleSortStyle(),
             update_popper: false,
           }),
         });
@@ -3216,6 +3275,7 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
     panel.querySelector('#insp-btn-vps-mark-current')?.addEventListener('click', async () => {
       const vs2 = tbl.vps_status || {};
       const mu = vs2.matched_update || vs2.matched_file || {};
+      const muRel = mu.release_date ?? mu.updated_at ?? null;
       try {
         const res = await api('/api/manage109/vps-link', {
           method: 'POST',
@@ -3224,8 +3284,10 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
             vps_id: vs2.vps_id || '',
             vps_file_id: vs2.vps_file_id || '',
             version: mu.version || '',
-            updated_at: mu.updated_at || null,
+            release_date: muRel,
+            updated_at: muRel,
             manual_version: false,
+            title_sort_style: getTitleSortStyle(),
             update_popper: false,
           }),
         });
@@ -3606,7 +3668,7 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
       } else if (act === 'sync-media') {
         const stems = targets.map((t) => t.stem);
         if (!stems.length) return;
-        openM109Preview('Sync Popper Media & .info Files', `Target: ${stems.length} 10.9 table(s).`, '/api/manage109/sync-media', { stems, update_media: true, skip_menu_media: false }, false);
+        openM109Preview('Sync Popper Media & .info Files', `Target: ${stems.length} 10.9 table(s).`, '/api/manage109/sync-media', { stems, update_media: true, skip_menu_media: false, title_sort_style: getTitleSortStyle() }, false);
       } else if (act === 'popper-add') {
         document.getElementById('popper-modal').classList.add('open');
         loadPopperPreview();
@@ -5059,11 +5121,14 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
     return id ? `https://virtualpinballspreadsheet.github.io/?game=${encodeURIComponent(id)}` : '';
   }
 
+  let vpsCacheLoaded = false;
+
   function updateVpsCacheStatusUI(info) {
     const data = info || {};
-    const count = Number(data.games || data.game_count || 0);
+    const count = Number(data.games ?? data.games_count ?? data.game_count ?? 0);
     const ts = formatEpochDate(data.last_updated || data.fetched_at);
-    const cached = Boolean(data.cached || count > 0);
+    const cached = Boolean(data.loaded || data.cached || count > 0);
+    vpsCacheLoaded = cached;
     const text = cached
       ? `VPS-DB: ${count.toLocaleString()} games${ts ? ` · ${ts}` : ''}`
       : 'VPS-DB: not cached (click Refresh VPS-DB)';
@@ -5095,7 +5160,7 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
       });
       const st = res.status || res;
       updateVpsCacheStatusUI(st);
-      const cnt = Number(st.games || st.game_count || 0);
+      const cnt = Number(st.games ?? st.games_count ?? st.game_count ?? 0);
       showBanner(`VPS-DB catalog refreshed (${cnt.toLocaleString()} games).`, 'ok');
       if (m109Tables.length > 0) {
         runM109Scan().catch(() => {});
@@ -5153,6 +5218,32 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
       ? String(d.colorization_kind || 'AltColor').toUpperCase()
       : 'None';
     const authorsTxt = Array.isArray(im.Authors) ? im.Authors.join(', ') : (im.Authors || '');
+    let popperHtml = '';
+    const pi = d.popper_info;
+    if (pi) {
+      if (pi.found) {
+        const pFields = [
+          ['Display', pi.Display ?? pi.display],
+          ['GameName', pi.GameName ?? pi.game_name],
+          ['GameVer', pi.GameVer ?? pi.game_ver],
+          ['Author', pi.Author ?? pi.author],
+          ['WEBGameID', pi.WEBGameID ?? pi.web_game_id],
+          ['ROM', pi.ROM ?? pi.rom],
+          ['Manufacturer', pi.Manufacturer ?? pi.manufacturer],
+          ['Year', pi.Year ?? pi.year],
+          ['IPDB', pi.IPDB ?? pi.ipdb],
+        ];
+        const pBits = pFields.map(([lbl, val]) =>
+          `<span><strong>${esc(lbl)}:</strong> ${val != null && String(val).trim() !== '' ? `<code>${esc(val)}</code>` : '<span class="muted">&mdash;</span>'}</span>`
+        ).join(' &middot; ');
+        popperHtml = `<div style="border-top:1px solid #222c3c; padding-top:6px;"><strong>PinUP Popper DB:</strong> ${pBits}</div>`;
+      } else if (pi.configured) {
+        popperHtml = `<div style="border-top:1px solid #222c3c; padding-top:6px;"><strong>PinUP Popper DB:</strong> <span class="muted">Not found in Popper 10.9 DB</span></div>`;
+      }
+    }
+    const scriptHintsHtml = (Array.isArray(d.script_versions) && d.script_versions.length)
+      ? `<div style="border-top:1px solid #222c3c; padding-top:6px;"><strong>Script Version Hints:</strong> ${d.script_versions.map((sv) => `<code>${esc(sv)}</code>`).join(' ')}</div>`
+      : '';
     const descHtml = vi.TableDescription
       ? `<details style="margin-top:4px;"><summary class="muted" style="cursor:pointer;">TableDescription (from .vpx)</summary><div style="margin-top:4px; white-space:pre-wrap; font-size:11.5px; color:var(--muted); max-height:110px; overflow-y:auto;">${esc(vi.TableDescription)}</div></details>`
       : '';
@@ -5183,6 +5274,8 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
           ${im.IPDBId ? ` &middot; IPDB ${esc(im.IPDBId)}` : ''}
         </div>
       </div>
+      ${popperHtml}
+      ${scriptHintsHtml}
       ${descHtml}
     `;
   }
@@ -5237,38 +5330,29 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
     });
   }
 
-  function syncVpsMatchManualInputs() {
-    const manualChk = document.getElementById('vps-match-manual-chk');
+  function applySelectedReleaseToVpsMatchInputs(forceOverwrite) {
     const verInp = document.getElementById('vps-match-ver');
-    const dateInp = document.getElementById('vps-match-date');
-    // Keep Installed Version & Date always editable so users can override older versions directly.
-    if (verInp) verInp.disabled = false;
-    if (dateInp) dateInp.disabled = false;
-    const isManual = Boolean(manualChk && manualChk.checked);
-    if (!isManual && vpsMatchCtx.selectedGame) {
-      const files = vpsMatchCtx.selectedGame.table_files || [];
-      const chosen = files.find((f) => (f.file_id || f.id) === vpsMatchCtx.selectedFileId);
-      if (chosen) {
+    const relDateInp = document.getElementById('vps-match-release-date');
+    const files = (vpsMatchCtx.selectedGame && vpsMatchCtx.selectedGame.table_files) || [];
+    const chosen = files.find((f) => (f.file_id || f.id) === vpsMatchCtx.selectedFileId) || null;
+    if (chosen) {
+      const relMs = chosen.release_date ?? chosen.updated_at ?? null;
+      const relStr = formatEpochDate(relMs);
+      vpsMatchCtx.selectedReleaseDateMs = relMs;
+      vpsMatchCtx.selectedReleaseDateStr = relStr;
+      if (forceOverwrite) {
         if (verInp) verInp.value = chosen.version || '';
-        if (dateInp) dateInp.value = formatEpochDate(chosen.updated_at);
-      } else {
-        // Game-only selected: prefill from .vpx metadata if blank, never wipe user's typed version.
-        if (manualChk) manualChk.checked = true;
-        if (verInp && !verInp.value.trim()) {
-          const det = vpsMatchCtx.details || vpsMatchCtx.tbl || {};
-          const vi = det.vpx_info || {};
-          const im = det.info_meta || {};
-          verInp.value = vi.TableVersion || im.Version || '';
-        }
-        if (dateInp && !dateInp.value.trim()) {
-          const det = vpsMatchCtx.details || vpsMatchCtx.tbl || {};
-          dateInp.value = formatEpochDate(det.vpx_mtime);
-        }
+        if (relDateInp) relDateInp.value = relStr;
       }
+    } else {
+      vpsMatchCtx.selectedReleaseDateMs = null;
+      vpsMatchCtx.selectedReleaseDateStr = '';
+      // "Game only": do NOT wipe #vps-match-ver or #vps-match-release-date if already filled.
     }
   }
 
-  async function selectVpsMatchGame(vpsId, preferredFileId) {
+  async function selectVpsMatchGame(vpsId, preferredFileId, opts) {
+    const preserveExistingInputs = Boolean(opts && opts.preserveExistingInputs);
     const wrap = document.getElementById('vps-match-releases-wrap');
     const listEl = document.getElementById('vps-match-releases');
     const titleEl = document.getElementById('vps-match-selected-game-title');
@@ -5309,7 +5393,7 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
         const checked = fid === initFid ? 'checked' : '';
         const authors = Array.isArray(f.authors) && f.authors.length ? f.authors.join(', ') : 'Unknown author';
         const ver = f.version ? formatVerBadge(f.version) : 'no version';
-        const dt = formatEpochDate(f.updated_at) || '—';
+        const dt = formatEpochDate(f.release_date ?? f.updated_at) || '—';
         const feats = Array.isArray(f.features) && f.features.length ? f.features.map((ft) => `<span class="badge b-empty">${esc(ft)}</span>`).join(' ') : '';
         const patchTag = f.is_vpu_patch ? '<span class="badge b-popper">VPU Patch</span>' : '';
         const vrTag = f.is_vr_only ? '<span class="badge b-empty">VR</span>' : '';
@@ -5337,7 +5421,7 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
           <input type="radio" name="vps-match-file" value="" ${gameOnlyChecked}>
           <div>
             <strong>Game only &mdash; my installed version is not listed on VPS</strong>
-            <div class="muted" style="font-size:11px;">Links <code>VPSId</code> to this game without binding a specific release file (use manual override below if desired).</div>
+            <div class="muted" style="font-size:11px;">Links <code>VPSId</code> to this game without binding a specific release file (edit version &amp; dates below if desired).</div>
           </div>
         </label>
       `;
@@ -5345,10 +5429,10 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
       listEl.querySelectorAll('input[name="vps-match-file"]').forEach((r) => {
         r.addEventListener('change', () => {
           vpsMatchCtx.selectedFileId = r.value;
-          syncVpsMatchManualInputs();
+          applySelectedReleaseToVpsMatchInputs(true);
         });
       });
-      syncVpsMatchManualInputs();
+      applySelectedReleaseToVpsMatchInputs(!preserveExistingInputs);
     } catch (err) {
       listEl.innerHTML = `<div style="color:var(--err); padding:8px;">${esc(err.message)}</div>`;
     }
@@ -5362,21 +5446,28 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
       selectedGameId: '',
       selectedGame: null,
       selectedFileId: '',
+      selectedReleaseDateMs: null,
+      selectedReleaseDateStr: '',
     };
     const modal = document.getElementById('vps-match-modal');
     document.getElementById('vps-match-title').textContent = `Link / Match VPS — ${tbl.stem}`;
     document.getElementById('vps-match-sub').textContent = 'Match this 10.9 table to a VPS-DB game and author release to enable update tracking.';
     const vs = tbl.vps_status || {};
-    const manualChk = document.getElementById('vps-match-manual-chk');
     const verInp = document.getElementById('vps-match-ver');
-    const dateInp = document.getElementById('vps-match-date');
+    const relDateInp = document.getElementById('vps-match-release-date');
+    const instDateInp = document.getElementById('vps-match-install-date');
     const popChk = document.getElementById('vps-match-popper-chk');
-    if (manualChk) manualChk.checked = Boolean(vs.manual_version);
     if (verInp) verInp.value = vs.installed_version || '';
-    const origDateFormatted = formatEpochDate(vs.installed_updated_at);
-    if (dateInp) dateInp.value = origDateFormatted;
-    vpsMatchCtx.origDateStr = origDateFormatted;
-    vpsMatchCtx.origUpdatedAt = vs.installed_updated_at != null ? vs.installed_updated_at : null;
+    const origRelMs = vs.release_date ?? vs.installed_updated_at ?? null;
+    const origRelStr = formatEpochDate(origRelMs);
+    if (relDateInp) relDateInp.value = origRelStr;
+    const origInstMs = vs.installed_at ?? null;
+    const origInstStr = formatEpochDate(origInstMs);
+    if (instDateInp) instDateInp.value = origInstStr;
+    vpsMatchCtx.origReleaseDateStr = origRelStr;
+    vpsMatchCtx.origReleaseDateMs = origRelMs;
+    vpsMatchCtx.origInstalledAtStr = origInstStr;
+    vpsMatchCtx.origInstalledAt = origInstMs;
     if (popChk) {
       const hasPop = isPopperConfigured();
       popChk.disabled = !hasPop;
@@ -5390,7 +5481,6 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
           : 'Configure PUPDatabase.db in Defaults & Paths to enable PinUP Popper updates';
       }
     }
-    syncVpsMatchManualInputs();
 
     const qSeed = (tbl.info_meta && tbl.info_meta.Title) || (tbl.vpx_info && tbl.vpx_info.TableName) || tbl.stem.replace(/\s*\([^)]*\)\s*$/, '');
     const qEl = document.getElementById('vps-match-q');
@@ -5414,7 +5504,8 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
       const initFid = vs.vps_id ? (vs.vps_file_id || '') : (cands[0] ? (cands[0].best_file_id || '') : '');
       renderVpsMatchCandidates(cands, initGid);
       if (initGid) {
-        await selectVpsMatchGame(initGid, initFid);
+        const keepSaved = Boolean(vs.vps_id && vs.vps_id === initGid && (vs.manual_version || vs.installed_version));
+        await selectVpsMatchGame(initGid, initFid, { preserveExistingInputs: keepSaved });
       }
     } catch (err) {
       document.getElementById('vps-match-candidates').innerHTML = `<div style="color:var(--err); padding:8px;">${esc(err.message)}</div>`;
@@ -5439,25 +5530,14 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
   document.getElementById('vps-match-q')?.addEventListener('keydown', (ev) => {
     if (ev.key === 'Enter') { ev.preventDefault(); searchVpsMatchManual(); }
   });
-  document.getElementById('vps-match-manual-chk')?.addEventListener('change', syncVpsMatchManualInputs);
-  document.getElementById('vps-match-ver')?.addEventListener('input', () => {
-    const chk = document.getElementById('vps-match-manual-chk');
-    if (chk) chk.checked = true;
-  });
-  document.getElementById('vps-match-date')?.addEventListener('input', () => {
-    const chk = document.getElementById('vps-match-manual-chk');
-    if (chk) chk.checked = true;
-  });
   document.getElementById('btn-vps-match-fill-vpx')?.addEventListener('click', () => {
     const det = vpsMatchCtx.details || vpsMatchCtx.tbl || {};
     const vi = det.vpx_info || {};
     const im = det.info_meta || {};
     const verInp = document.getElementById('vps-match-ver');
-    const dateInp = document.getElementById('vps-match-date');
-    const chk = document.getElementById('vps-match-manual-chk');
-    if (chk) chk.checked = true;
+    const instDateInp = document.getElementById('vps-match-install-date');
     if (verInp) verInp.value = vi.TableVersion || im.Version || '';
-    if (dateInp) dateInp.value = formatEpochDate(det.vpx_mtime) || '';
+    if (instDateInp) instDateInp.value = formatEpochDate(det.vpx_mtime) || '';
     verInp?.focus();
   });
   document.getElementById('btn-vps-match-cancel')?.addEventListener('click', () => {
@@ -5473,7 +5553,9 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
           vps_id: '',
           vps_file_id: '',
           version: '',
+          release_date: null,
           updated_at: null,
+          installed_at: null,
           manual_version: false,
           update_popper: false,
         }),
@@ -5490,11 +5572,17 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
     const btn = document.getElementById('btn-vps-match-save');
     btn.disabled = true;
     try {
-      const manualRaw = Boolean(document.getElementById('vps-match-manual-chk')?.checked);
       const ver = (document.getElementById('vps-match-ver')?.value || '').trim();
-      const dateStr = (document.getElementById('vps-match-date')?.value || '').trim();
-      let dateMs = dateStr ? parseDateToEpochMs(dateStr) : null;
-      if (dateStr && dateMs === null) {
+      const relDateStr = (document.getElementById('vps-match-release-date')?.value || '').trim();
+      const instDateStr = (document.getElementById('vps-match-install-date')?.value || '').trim();
+      let relDateMs = relDateStr ? parseDateToEpochMs(relDateStr) : null;
+      if (relDateStr && relDateMs === null) {
+        showBanner('Enter VPS Release Date as YYYY-MM-DD (or leave blank).', 'err');
+        btn.disabled = false;
+        return;
+      }
+      let instDateMs = instDateStr ? parseDateToEpochMs(instDateStr) : null;
+      if (instDateStr && instDateMs === null) {
         showBanner('Enter Installed Date as YYYY-MM-DD (or leave blank).', 'err');
         btn.disabled = false;
         return;
@@ -5503,31 +5591,26 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
       const updatePopper = Boolean(popChkEl && !popChkEl.disabled && popChkEl.checked);
       const fid = vpsMatchCtx.selectedFileId || '';
       const files = (vpsMatchCtx.selectedGame && vpsMatchCtx.selectedGame.table_files) || [];
-      const chosen = files.find((f) => (f.file_id || f.id) === fid);
-      const dateUnchanged = dateStr === (vpsMatchCtx.origDateStr || '');
-      if (dateUnchanged && vpsMatchCtx.origUpdatedAt != null) {
-        dateMs = vpsMatchCtx.origUpdatedAt;
+      const chosen = files.find((f) => (f.file_id || f.id) === fid) || null;
+      if (relDateStr && relDateStr === vpsMatchCtx.selectedReleaseDateStr && vpsMatchCtx.selectedReleaseDateMs != null) {
+        relDateMs = vpsMatchCtx.selectedReleaseDateMs;
+      } else if (relDateStr === (vpsMatchCtx.origReleaseDateStr || '') && vpsMatchCtx.origReleaseDateMs != null) {
+        relDateMs = vpsMatchCtx.origReleaseDateMs;
       }
-      let manual = manualRaw;
-      let effUpdatedAt = manual ? dateMs : (chosen ? (chosen.updated_at ?? null) : dateMs);
-      if (
-        manual &&
-        chosen &&
-        ver &&
-        chosen.version &&
-        normVerJS(ver) === normVerJS(chosen.version) &&
-        (dateUnchanged || !dateStr || dateStr === formatEpochDate(chosen.updated_at))
-      ) {
-        effUpdatedAt = chosen.updated_at != null ? chosen.updated_at : dateMs;
-        manual = false;
+      if (instDateStr === (vpsMatchCtx.origInstalledAtStr || '') && vpsMatchCtx.origInstalledAt != null) {
+        instDateMs = vpsMatchCtx.origInstalledAt;
       }
+      const isManual = !fid || !chosen || normVerJS(ver) !== normVerJS(chosen.version || '');
       const payload = {
         stem: vpsMatchCtx.stem,
         vps_id: vpsMatchCtx.selectedGameId,
         vps_file_id: fid,
-        version: manual ? ver : (chosen ? (chosen.version || '') : ver),
-        updated_at: effUpdatedAt,
-        manual_version: manual,
+        version: ver,
+        release_date: relDateMs,
+        updated_at: relDateMs,
+        installed_at: instDateMs,
+        manual_version: isManual,
+        title_sort_style: getTitleSortStyle(),
         update_popper: updatePopper,
       };
       const res = await api('/api/manage109/vps-link', {
@@ -5536,7 +5619,11 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
       });
       document.getElementById('vps-match-modal').classList.remove('open');
       applyVpsLinkResponseToTable(vpsMatchCtx.stem, res);
-      showBanner(`Saved VPS link for "${vpsMatchCtx.stem}".`, 'ok');
+      if (res.popper && res.popper.error) {
+        showBanner(`Saved VPS link for "${vpsMatchCtx.stem}", but PinUP Popper DB was not updated: ${res.popper.error}`, 'warn');
+      } else {
+        showBanner(`Saved VPS link for "${vpsMatchCtx.stem}".`, 'ok');
+      }
     } catch (err) {
       showBanner(err.message, 'err');
     } finally {
@@ -5599,6 +5686,9 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
     base_vpx_override: '',
     vpu_patch_info: null,
     rom_plan: null,
+    rom_variant_offer: null,
+    preserve_rom_touched: false,
+    last_completed: null,
     playlists: [],
     selected_playlists: new Set(),
     folder_touched: false,
@@ -5619,6 +5709,7 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
     setIfEmpty('inst-popper_db', dbVal);
     setIfEmpty('inst-popper_media', mediaVal);
     setIfEmpty('inst-central_rom_dir', romVal);
+    syncTitleSortStyle(getTitleSortStyle());
     syncInstallPopperToggle();
   }
 
@@ -5696,6 +5787,111 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
     }
   }
 
+  function renderInstallCompleteCard(r) {
+    const card = document.getElementById('inst-complete-card');
+    if (!card) return;
+    if (!r) {
+      card.style.display = 'none';
+      card.innerHTML = '';
+      return;
+    }
+    const isUpg = Boolean(r.is_upgrade);
+    const title = isUpg ? 'Upgrade Complete' : 'Install Complete';
+    const copiedCnt = Array.isArray(r.copied_files) ? r.copied_files.length : 0;
+    const archivedList = Array.isArray(r.archived_files) ? r.archived_files : [];
+    const popInfo = r.popper || r.popper_result || null;
+    let popTxt = 'Not configured / skipped';
+    if (r.popper_pending) {
+      popTxt = 'Deferred (PinUP Popper was running)';
+    } else if (popInfo && popInfo.error) {
+      popTxt = `Not updated (${popInfo.error})`;
+    } else if (popInfo && (popInfo.action || popInfo.updated || popInfo.inserted || popInfo.game_id)) {
+      popTxt = `Updated (${popInfo.action || 'saved'})`;
+    }
+    const warns = Array.isArray(r.warnings) ? r.warnings.filter(Boolean) : [];
+    const archHtml = archivedList.length
+      ? `<div class="muted" style="font-size:12px;"><strong>Archived previous .vpx:</strong> ${archivedList.map((p) => `<code>${esc(p)}</code>`).join(', ')}</div>`
+      : '';
+    const warnHtml = warns.length
+      ? `<div class="insp-alert" style="margin:0;"><strong>Warnings:</strong><ul>${warns.map((w) => `<li>${esc(w)}</li>`).join('')}</ul></div>`
+      : '';
+
+    card.style.display = 'flex';
+    card.innerHTML = `
+      <div class="inst-complete-head">
+        <span>&#10003; ${esc(title)}</span>
+        <span class="badge b-ok">${copiedCnt} file(s) written</span>
+      </div>
+      <div class="inst-complete-grid">
+        <div><strong>Folder:</strong> <code>${esc(r.folder_name || '')}</code></div>
+        <div><strong>VPX File:</strong> <code>${esc(r.vpx_filename || '')}</code></div>
+        <div><strong>ROM:</strong> <code>${esc(r.rom || 'none')}</code></div>
+        <div><strong>Popper DB:</strong> ${esc(popTxt)}</div>
+      </div>
+      ${archHtml}
+      ${warnHtml}
+      <div class="row" style="justify-content:flex-end; gap:8px; flex-wrap:wrap;">
+        <button type="button" class="btn-sm" id="btn-inst-start-another">Start Another Install</button>
+        <button type="button" class="btn-primary btn-sm" id="btn-inst-view-m109">View in Manage 10.9</button>
+      </div>
+    `;
+    card.querySelector('#btn-inst-start-another')?.addEventListener('click', () => {
+      resetInstallWorkspace(true);
+    });
+    card.querySelector('#btn-inst-view-m109')?.addEventListener('click', () => {
+      const targetFolder = String(r.folder_name || '').toLowerCase();
+      const targetStem = String(r.vpx_filename || '').replace(/\.vpx$/i, '').toLowerCase();
+      switchTab('manage');
+      const match = m109Tables.find((t) =>
+        (targetStem && t.stem.toLowerCase() === targetStem) ||
+        (targetFolder && (t.folder_name || t.stem).toLowerCase() === targetFolder)
+      );
+      if (match) {
+        m109ActiveStem = match.stem;
+        m109Filter = 'all';
+        const qEl = document.getElementById('m109-q');
+        if (qEl) qEl.value = '';
+        renderM109FilterPills();
+        renderM109Rows();
+        document.querySelector(`#m109-rows tr[data-stem="${CSS.escape(m109ActiveStem)}"]`)?.scrollIntoView({ block: 'nearest' });
+      }
+    });
+  }
+
+  async function resetInstallWorkspace(clearServer) {
+    setInstallWatchPolling(false);
+    instState.mode = 'new';
+    instState.existing_folder = '';
+    instState.vps_game = null;
+    instState.selected_file_id = '';
+    instState.selected_release = null;
+    instState.items = [];
+    instState.base_vpx_override = '';
+    instState.vpu_patch_info = null;
+    instState.rom_plan = null;
+    instState.rom_variant_offer = null;
+    instState.preserve_rom_touched = false;
+    instState.last_completed = null;
+    instState.folder_touched = false;
+    instState.last_plan = null;
+    const fnEl = document.getElementById('inst-folder-name');
+    if (fnEl) fnEl.value = '';
+    const presChk = document.getElementById('inst-preserve-rom');
+    if (presChk) presChk.checked = true;
+    renderInstallCompleteCard(null);
+    renderInstallModeHeader();
+    renderInstallVpsDetail();
+    renderInstallVpsResults();
+    renderInstallVpuBanner();
+    renderInstallStagedTable();
+    renderInstallRomAndPlaylists();
+    if (clearServer) {
+      try {
+        await api('/api/install/session/clear', { method: 'POST', body: '{}' });
+      } catch (_e) {}
+    }
+  }
+
   function applyInstallSessionData(data) {
     if (!data || typeof data !== 'object') return;
     const s = data.session || data;
@@ -5712,32 +5908,52 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
       renderInstall7ZipBadge('has_7zip' in s ? s.has_7zip : (s.sevenzip ?? s.extractor));
     }
     if (s.vps_status) updateVpsCacheStatusUI(s.vps_status);
-    if (s.existing_folder !== undefined) {
-      instState.existing_folder = s.existing_folder || '';
-      instState.mode = instState.existing_folder ? 'upgrade' : (s.mode || 'new');
-    }
-    if (s.folder_name && !instState.folder_touched) {
-      const fnInp = document.getElementById('inst-folder-name');
-      if (fnInp) fnInp.value = s.folder_name;
-    }
-    if (Array.isArray(s.items || s.staged_items)) {
-      instState.items = s.items || s.staged_items;
-    }
-    if (s.vpu_patch_info !== undefined) instState.vpu_patch_info = s.vpu_patch_info;
-    if (s.rom_plan !== undefined) instState.rom_plan = s.rom_plan;
-    if (s.base_vpx_override !== undefined) instState.base_vpx_override = s.base_vpx_override || '';
-    if (Array.isArray(s.available_playlists || s.popper_playlists)) {
-      instState.playlists = s.available_playlists || s.popper_playlists;
-    }
-    if (Array.isArray(s.selected_playlists || s.playlist_ids)) {
-      instState.selected_playlists = new Set((s.selected_playlists || s.playlist_ids).map((x) => Number(x)));
-    }
     if ('watching' in s) {
       if (Boolean(s.watching) !== instState.watching) {
         setInstallWatchPolling(Boolean(s.watching));
       } else {
         renderInstallWatcherUI();
       }
+    }
+    const isCompleted = Boolean(data.completed || s.completed);
+    const completedRes = data.last_completed || s.last_completed || null;
+    if (isCompleted && completedRes) {
+      instState.last_completed = completedRes;
+      instState.items = [];
+      instState.last_plan = null;
+      instState.rom_variant_offer = null;
+      instState.vpu_patch_info = null;
+      renderInstallCompleteCard(completedRes);
+      renderInstallModeHeader();
+      renderInstallVpuBanner();
+      renderInstallStagedTable();
+      renderInstallRomAndPlaylists();
+      return;
+    }
+    if (s.existing_folder !== undefined) {
+      instState.existing_folder = s.existing_folder || '';
+      instState.mode = instState.existing_folder ? 'upgrade' : (s.mode || 'new');
+    }
+    if ((s.folder_name || s.suggested_folder_name) && !instState.folder_touched) {
+      const fnInp = document.getElementById('inst-folder-name');
+      if (fnInp) fnInp.value = s.folder_name || s.suggested_folder_name || '';
+    }
+    if (Array.isArray(s.items || s.staged_items)) {
+      instState.items = s.items || s.staged_items;
+      if (instState.items.length > 0 && instState.last_completed) {
+        instState.last_completed = null;
+        renderInstallCompleteCard(null);
+      }
+    }
+    if (s.vpu_patch_info !== undefined) instState.vpu_patch_info = s.vpu_patch_info;
+    if (s.rom_plan !== undefined) instState.rom_plan = s.rom_plan;
+    if (s.rom_variant_offer !== undefined) instState.rom_variant_offer = s.rom_variant_offer;
+    if (s.base_vpx_override !== undefined) instState.base_vpx_override = s.base_vpx_override || '';
+    if (Array.isArray(s.available_playlists || s.popper_playlists)) {
+      instState.playlists = s.available_playlists || s.popper_playlists;
+    }
+    if (Array.isArray(s.selected_playlists || s.playlist_ids)) {
+      instState.selected_playlists = new Set((s.selected_playlists || s.playlist_ids).map((x) => Number(x)));
     }
     renderInstallModeHeader();
     renderInstallVpuBanner();
@@ -5778,6 +5994,7 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
       const active = gid === selGid ? 'active' : '';
       const mfrYr = [g.manufacturer || '', g.year || ''].filter(Boolean).join(' ');
       const romTxt = Array.isArray(g.roms) && g.roms.length ? g.roms.slice(0, 2).join(', ') : '';
+      const relDate = formatEpochDate(g.latest_release_at);
       const instBadge = isGameInstalledIn109(g) ? '<span class="badge b-ok">Installed</span>' : '';
       const vpxCnt = g.vpx_count != null ? `<span class="badge b-empty">${g.vpx_count} VPX</span>` : '';
       return `
@@ -5786,7 +6003,8 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
             <div><strong>${esc(g.name || gid)}</strong>${mfrYr ? ` <span class="muted">(${esc(mfrYr)})</span>` : ''}</div>
             ${romTxt ? `<div class="sub">ROM: <code>${esc(romTxt)}</code></div>` : ''}
           </div>
-          <div class="row" style="gap:5px; flex:0 0 auto;">
+          <div class="row" style="gap:6px; flex:0 0 auto;">
+            ${relDate ? `<span class="muted" style="font-size:11.5px;">${esc(relDate)}</span>` : ''}
             ${instBadge}${vpxCnt}
           </div>
         </button>
@@ -5800,10 +6018,11 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
   async function searchInstallVpsCatalog() {
     const q = (document.getElementById('inst-vps-q')?.value || '').trim();
     const fmt = (document.getElementById('inst-vps-fmt')?.value || '').trim();
+    const sortVal = (document.getElementById('inst-vps-sort')?.value || 'relevance').trim();
     const wrap = document.getElementById('inst-vps-results');
     if (wrap) wrap.innerHTML = '<div class="muted" style="padding:14px; text-align:center;">Searching VPS-DB&hellip;</div>';
     try {
-      const res = await api(`/api/vps/search?q=${encodeURIComponent(q)}&format=${encodeURIComponent(fmt)}`);
+      const res = await api(`/api/vps/search?q=${encodeURIComponent(q)}&format=${encodeURIComponent(fmt)}&sort=${encodeURIComponent(sortVal)}`);
       instState.vps_results = Array.isArray(res) ? res : (res.results || res.games || []);
       renderInstallVpsResults();
     } catch (err) {
@@ -5888,8 +6107,8 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
     if (!box) return;
     const g = instState.vps_game;
     if (!g) {
-      box.style.display = 'none';
-      box.innerHTML = '';
+      box.style.display = 'flex';
+      box.innerHTML = '<div class="muted" style="padding:18px 10px; text-align:center; line-height:1.5;">Select a game from the VPS-DB Catalog above to inspect its releases and companion resources, or click <strong>+ Install from Local Files</strong> to stage local files directly.</div>';
       return;
     }
     box.style.display = 'flex';
@@ -5902,7 +6121,7 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
       const isSel = fid === instState.selected_file_id;
       const authors = Array.isArray(f.authors) && f.authors.length ? f.authors.join(', ') : 'Unknown author';
       const ver = f.version ? formatVerBadge(f.version) : 'no version';
-      const dt = formatEpochDate(f.updated_at) || '—';
+      const dt = formatEpochDate(f.release_date ?? f.updated_at) || '—';
       const patchTag = f.is_vpu_patch ? '<span class="badge b-popper">VPU Patch</span>' : '';
       const fmtTag = f.table_format ? `<span class="badge b-empty">${esc(f.table_format)}</span>` : '';
       const feats = Array.isArray(f.features) && f.features.length ? f.features.map((ft) => `<span class="badge b-empty">${esc(ft)}</span>`).join(' ') : '';
@@ -5936,7 +6155,7 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
     const compHtml = compItems.length ? compItems.map((it) => {
       const auth = Array.isArray(it.authors) && it.authors.length ? it.authors.join(', ') : '';
       const ver = it.version || 'Asset';
-      const dt = formatEpochDate(it.updated_at);
+      const dt = formatEpochDate(it.release_date ?? it.updated_at);
       const urls = Array.isArray(it.urls) ? it.urls : [];
       const lnk = urls.map((u, idx) =>
         `<a href="${esc(u)}" target="_blank" rel="noopener" style="color:var(--accent); font-size:12px;">Download${urls.length > 1 ? ` #${idx + 1}` : ''} &#8599;</a>`
@@ -5986,6 +6205,8 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
     const rel = rels.find((f) => (f.file_id || f.id) === fileId) || null;
     instState.selected_file_id = fileId || '';
     instState.selected_release = rel;
+    instState.last_completed = null;
+    renderInstallCompleteCard(null);
 
     if (instState.mode !== 'upgrade' && !instState.folder_touched) {
       const mfrYr = [g.manufacturer || '', g.year || ''].filter(Boolean).join(' ');
@@ -6000,6 +6221,7 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
 
     const romList = Array.isArray(g.roms) ? g.roms : [];
     const firstRom = romList[0] ? (romList[0].version || romList[0]) : '';
+    const relMs = rel ? (rel.release_date ?? rel.updated_at ?? null) : null;
     const vpsMeta = {
       vps_id: g.id || '',
       vps_file_id: fileId || '',
@@ -6010,7 +6232,8 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
       rom: typeof firstRom === 'string' ? firstRom : '',
       authors: rel ? (rel.authors || []) : [],
       version: rel ? (rel.version || '') : '',
-      updated_at: rel ? (rel.updated_at ?? null) : null,
+      release_date: relMs,
+      updated_at: relMs,
     };
     try {
       const res = await api('/api/install/session/start', {
@@ -6059,10 +6282,18 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
     instState.mode = 'upgrade';
     instState.existing_folder = folder;
     instState.folder_touched = false;
+    instState.last_completed = null;
+    instState.rom_variant_offer = null;
+    instState.preserve_rom_touched = false;
+    renderInstallCompleteCard(null);
     const fnEl = document.getElementById('inst-folder-name');
     if (fnEl) fnEl.value = folder;
     syncInstallInputsFromState();
     switchTab('install');
+    const scrollTarget = document.getElementById('inst-workspace-pane') || document.getElementById('inst-select-pane');
+    if (scrollTarget) {
+      requestAnimationFrame(() => scrollTarget.scrollIntoView({ behavior: 'smooth', block: 'start' }));
+    }
     try {
       const res = await api('/api/install/session/start', {
         method: 'POST',
@@ -6161,6 +6392,23 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
   }
 
   function renderInstallRomAndPlaylists() {
+    const varBox = document.getElementById('inst-rom-variant-box');
+    const varMsg = document.getElementById('inst-rom-variant-msg');
+    const presChk = document.getElementById('inst-preserve-rom');
+    const offer = instState.rom_variant_offer;
+    if (varBox && varMsg) {
+      if (offer && offer.existing_rom && offer.script_rom) {
+        varBox.style.display = 'block';
+        varMsg.textContent = offer.reason || `Existing table uses color/variant ROM '${offer.existing_rom}' while new .vpx requests '${offer.script_rom}'`;
+        if (presChk && !instState.preserve_rom_touched) {
+          presChk.checked = offer.active !== false;
+        }
+      } else {
+        varBox.style.display = 'none';
+        varMsg.textContent = '';
+      }
+    }
+
     const romBadge = document.getElementById('inst-rom-badge');
     const romDetail = document.getElementById('inst-rom-detail');
     const rp = instState.rom_plan;
@@ -6240,6 +6488,7 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
     const rel = instState.selected_release;
     const romList = g && Array.isArray(g.roms) ? g.roms : [];
     const firstRom = romList[0] ? (romList[0].version || romList[0]) : '';
+    const relMs = rel ? (rel.release_date ?? rel.updated_at ?? null) : null;
     const vpsMeta = g ? {
       vps_id: g.id || '',
       vps_file_id: instState.selected_file_id || '',
@@ -6250,7 +6499,8 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
       rom: typeof firstRom === 'string' ? firstRom : '',
       authors: rel ? (rel.authors || []) : [],
       version: rel ? (rel.version || '') : '',
-      updated_at: rel ? (rel.updated_at ?? null) : null,
+      release_date: relMs,
+      updated_at: relMs,
     } : {};
     const cRom = (document.getElementById('inst-central_rom_dir')?.value || '').trim();
     return {
@@ -6262,6 +6512,8 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
       folder_name: (document.getElementById('inst-folder-name')?.value || '').trim(),
       existing_folder: instState.existing_folder || '',
       keep_original_vpx_name: Boolean(document.getElementById('inst-keep-vpx-name')?.checked),
+      preserve_existing_rom: Boolean(document.getElementById('inst-preserve-rom')?.checked ?? true),
+      title_sort_style: getTitleSortStyle(),
       base_vpx_override: instState.base_vpx_override || '',
       vps_meta: vpsMeta,
       update_popper: Boolean(document.getElementById('inst-update-popper')?.checked),
@@ -6291,10 +6543,13 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
     const vpu = p.vpu_patch_info || null;
     const pop = p.popper_preview || null;
     const rp = p.rom_plan || null;
+    if ('rom_variant_offer' in p) {
+      instState.rom_variant_offer = p.rom_variant_offer || null;
+    }
     if (rp) {
       instState.rom_plan = rp;
-      renderInstallRomAndPlaylists();
     }
+    renderInstallRomAndPlaylists();
     if (vpu) {
       instState.vpu_patch_info = vpu;
       renderInstallVpuBanner();
@@ -6329,9 +6584,14 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
       ? `<div style="margin-top:6px;"><strong>Popper DB:</strong> <code>${esc(pop.action || 'upsert')}</code> &mdash; ${esc(pop.game_name || p.folder_name || '')}</div>`
       : '';
 
+    const romVarHtml = (p.rom_variant_offer && p.rom_variant_offer.existing_rom)
+      ? `<div style="margin-top:6px;"><strong>ROM Variant Preservation:</strong> ${p.rom_variant_offer.active ? `Aliasing <code>${esc(p.rom_variant_offer.script_rom)}</code> &rarr; <code>${esc(p.rom_variant_offer.existing_rom)}</code> in <code>pinmame/alias.txt</code>` : `Disabled (using <code>${esc(p.rom || p.rom_variant_offer.script_rom)}</code>)`}</div>`
+      : '';
+
     detEl.innerHTML = `
       <div><strong>Table Folder:</strong> <code>${esc(p.folder_name || '')}</code> &middot; <strong>VPX:</strong> <code>${esc(p.vpx_filename || '')}</code>${p.rom ? ` &middot; <strong>ROM:</strong> <code>${esc(p.rom)}</code>` : ''}</div>
       ${vpuHtml}
+      ${romVarHtml}
       ${popHtml}
       ${warnsHtml}
       <div style="margin-top:8px;"><strong>Planned Operations (${acts.length}):</strong></div>
@@ -6367,6 +6627,10 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
     if (ev.key === 'Enter') { ev.preventDefault(); searchInstallVpsCatalog(); }
   });
   document.getElementById('inst-vps-fmt')?.addEventListener('change', searchInstallVpsCatalog);
+  document.getElementById('inst-vps-sort')?.addEventListener('change', searchInstallVpsCatalog);
+  document.getElementById('inst-preserve-rom')?.addEventListener('change', () => {
+    instState.preserve_rom_touched = true;
+  });
   document.getElementById('inst-folder-name')?.addEventListener('input', () => {
     instState.folder_touched = true;
   });
@@ -6374,7 +6638,9 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
     instState.vps_game = null;
     instState.selected_file_id = '';
     instState.selected_release = null;
+    instState.last_completed = null;
     instState.mode = instState.existing_folder ? 'upgrade' : 'new';
+    renderInstallCompleteCard(null);
     renderInstallVpsDetail();
     renderInstallVpsResults();
     renderInstallModeHeader();
@@ -6386,30 +6652,7 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
       });
     } catch (_e) {}
   });
-  document.getElementById('btn-inst-clear')?.addEventListener('click', async () => {
-    setInstallWatchPolling(false);
-    instState.mode = 'new';
-    instState.existing_folder = '';
-    instState.vps_game = null;
-    instState.selected_file_id = '';
-    instState.selected_release = null;
-    instState.items = [];
-    instState.base_vpx_override = '';
-    instState.vpu_patch_info = null;
-    instState.rom_plan = null;
-    instState.folder_touched = false;
-    instState.last_plan = null;
-    const fnEl = document.getElementById('inst-folder-name');
-    if (fnEl) fnEl.value = '';
-    renderInstallModeHeader();
-    renderInstallVpsDetail();
-    renderInstallVpuBanner();
-    renderInstallStagedTable();
-    renderInstallRomAndPlaylists();
-    try {
-      await api('/api/install/session/clear', { method: 'POST', body: '{}' });
-    } catch (_e) {}
-  });
+  document.getElementById('btn-inst-clear')?.addEventListener('click', () => resetInstallWorkspace(true));
   document.getElementById('btn-inst-watch-toggle')?.addEventListener('click', async () => {
     const nextWatch = !instState.watching;
     const dlDir = (document.getElementById('inst-downloads_dir')?.value || '').trim();
@@ -6454,9 +6697,19 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
       });
       document.getElementById('install-preview-modal').classList.remove('open');
       setInstallWatchPolling(false);
-      const warns = res.warnings || [];
+      const r = res.result || res;
+      const warns = r.warnings || [];
+      instState.last_completed = r;
+      instState.items = [];
+      instState.last_plan = null;
+      instState.rom_variant_offer = null;
+      instState.vpu_patch_info = null;
+      renderInstallCompleteCard(r);
+      renderInstallVpuBanner();
+      renderInstallStagedTable();
+      renderInstallRomAndPlaylists();
       showBanner(
-        `Installed "${res.folder_name || payload.folder_name}" (${(res.copied_files || []).length} file(s) written${res.popper_pending ? ', Popper DB update deferred' : ''}).${warns.length ? ' Note: ' + warns[0] : ''}`,
+        `${r.is_upgrade ? 'Upgraded' : 'Installed'} "${r.folder_name || payload.folder_name}" (${(r.copied_files || []).length} file(s) written${r.popper_pending ? ', Popper DB update deferred' : ''}).${warns.length ? ' Note: ' + warns[0] : ''}`,
         warns.length ? 'info' : 'ok'
       );
       if (res.scan) {
@@ -6464,7 +6717,6 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
       } else if (m109Tables.length > 0) {
         runM109Scan().catch(() => {});
       }
-      await loadInstallSessionStatus();
     } catch (err) {
       showBanner(err.message, 'err');
     } finally {
@@ -6592,6 +6844,7 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
           conflict_policy: document.getElementById('msync-policy').value,
           archive_superseded: Boolean(document.getElementById('msync-archive-superseded').checked),
           include_metadata: Boolean(document.getElementById('msync-include-meta').checked),
+          title_sort_style: getTitleSortStyle(),
         }),
       });
       renderMediaSyncPreview(res.plan || res);
@@ -6645,6 +6898,7 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
           conflict_policy: document.getElementById('msync-policy').value,
           archive_superseded: Boolean(document.getElementById('msync-archive-superseded').checked),
           include_metadata: Boolean(document.getElementById('msync-include-meta').checked),
+          title_sort_style: getTitleSortStyle(),
         }),
       });
       document.getElementById('media-sync-modal').classList.remove('open');

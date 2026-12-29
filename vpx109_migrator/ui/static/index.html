@@ -246,6 +246,14 @@
           </div>
         </label>
       </div>
+      <div class="row" style="gap:8px; margin-top:8px; flex-wrap:wrap; align-items:center;">
+        <label for="opt-title_sort_style" class="muted" style="font-size:12px;"><code>.info</code> Title Order:</label>
+        <select id="opt-title_sort_style" style="width:auto; min-width:260px;">
+          <option value="preserve" selected>Preserve existing title</option>
+          <option value="library">Library order (e.g. &quot;Addams Family, The&quot;)</option>
+          <option value="strict">Strict A&ndash;Z (e.g. &quot;The Addams Family&quot;)</option>
+        </select>
+      </div>
     </div>
 
     <div class="opt-group">
@@ -491,6 +499,14 @@
           <label><span>DMD Monitor Origin (<code>X,Y</code>)</span><span class="status-dot">auto on Windows</span></label>
           <input id="m109-dmd_origin" type="text" placeholder="Auto (e.g. 6400,0)">
         </div>
+        <div class="field">
+          <label for="m109-title_sort_style"><span><code>.info</code> Title Order</span><span class="status-dot">optional</span></label>
+          <select id="m109-title_sort_style">
+            <option value="preserve" selected>Preserve existing title</option>
+            <option value="library">Library order (e.g. &quot;Addams Family, The&quot;)</option>
+            <option value="strict">Strict A&ndash;Z (e.g. &quot;The Addams Family&quot;)</option>
+          </select>
+        </div>
       </div>
 
       <div class="sv-subbox" id="m109-defaults-box" style="margin-bottom:10px;">
@@ -676,24 +692,38 @@
     </div>
   </section>
 
-  <div class="inst-split">
-    <section class="panel inst-catalog" id="inst-catalog-pane">
+  <section class="panel inst-catalog" id="inst-catalog-pane">
+    <div class="panel-header" style="margin-bottom:8px;">
+      <h2 style="margin:0;">VPS-DB Catalog Browser</h2>
+      <button id="btn-inst-local-only" type="button" class="btn-sm">+ Install from Local Files (No VPS)</button>
+    </div>
+    <div class="inst-catalog-controls" style="margin-bottom:10px;">
+      <input id="inst-vps-q" type="search" placeholder="Search VPS-DB by game, ROM, manufacturer...">
+      <select id="inst-vps-fmt" style="width:auto; min-width:78px;">
+        <option value="VPX" selected>VPX</option>
+        <option value="">All</option>
+      </select>
+      <select id="inst-vps-sort" style="width:auto; min-width:190px;">
+        <option value="relevance" selected>Sort: Relevance</option>
+        <option value="release_date">Sort: Release Date (Newest)</option>
+        <option value="name">Sort: Name (A&ndash;Z)</option>
+        <option value="year">Sort: Year (Newest)</option>
+      </select>
+      <button id="btn-inst-vps-search" type="button" class="btn-primary btn-sm">Search</button>
+    </div>
+    <div id="inst-vps-results" class="inst-vps-results">
+      <div class="muted" style="padding:14px; text-align:center;">Search VPS-DB above or refresh the catalog cache to browse releases.</div>
+    </div>
+  </section>
+
+  <div class="inst-work-split">
+    <section class="panel inst-select" id="inst-select-pane">
       <div class="panel-header" style="margin-bottom:8px;">
-        <h2 style="margin:0;">VPS-DB Catalog Browser</h2>
-        <button id="btn-inst-local-only" type="button" class="btn-sm">+ Install from Local Files (No VPS)</button>
+        <h2 style="margin:0;">Table / Release Selection</h2>
       </div>
-      <div class="input-row" style="margin-bottom:10px;">
-        <input id="inst-vps-q" type="search" placeholder="Search VPS-DB by game, ROM, manufacturer...">
-        <select id="inst-vps-fmt" style="width:auto; min-width:74px;">
-          <option value="VPX" selected>VPX</option>
-          <option value="">All</option>
-        </select>
-        <button id="btn-inst-vps-search" type="button" class="btn-primary btn-sm">Search</button>
+      <div id="inst-vps-detail" class="inst-vps-detail">
+        <div class="muted" style="padding:18px 10px; text-align:center; line-height:1.5;">Select a game from the VPS-DB Catalog above to inspect its releases and companion resources, or click <strong>+ Install from Local Files</strong> to stage local files directly.</div>
       </div>
-      <div id="inst-vps-results" class="inst-vps-results">
-        <div class="muted" style="padding:14px; text-align:center;">Search VPS-DB above or refresh the catalog cache to browse releases.</div>
-      </div>
-      <div id="inst-vps-detail" class="inst-vps-detail" style="display:none;"></div>
     </section>
 
     <section class="panel inst-workspace" id="inst-workspace-pane">
@@ -704,6 +734,8 @@
         </div>
         <button id="btn-inst-clear" type="button" class="btn-sm">Clear / Cancel Session</button>
       </div>
+
+      <div id="inst-complete-card" class="inst-complete-card" style="display:none;"></div>
 
       <div class="inst-watch-bar">
         <div class="row" style="gap:8px;">
@@ -738,7 +770,7 @@
       </div>
 
       <div class="inst-summary-box">
-        <div class="grid-2" style="gap:10px; margin-bottom:10px;">
+        <div class="grid-2" style="gap:10px;">
           <div class="field">
             <label><span>Table Folder Name</span><span class="status-dot"><code>Tables/&lt;Folder&gt;/</code></span></label>
             <input id="inst-folder-name" type="text" placeholder="Table Name (Manufacturer Year)">
@@ -750,6 +782,22 @@
             </label>
             <div class="muted" style="font-size:11px; margin-top:3px;">Companion <code>.directb2s</code>/<code>.ini</code>/<code>.nix</code>/<code>.info</code>/<code>medias/</code> use folder name.</div>
           </div>
+        </div>
+        <div class="field" style="margin-bottom:2px;">
+          <label for="inst-title_sort_style"><span><code>.info</code> Title Order</span></label>
+          <select id="inst-title_sort_style">
+            <option value="preserve" selected>Preserve existing title</option>
+            <option value="library">Library order (e.g. &quot;Addams Family, The&quot;)</option>
+            <option value="strict">Strict A&ndash;Z (e.g. &quot;The Addams Family&quot;)</option>
+          </select>
+        </div>
+
+        <div id="inst-rom-variant-box" class="inst-status-box inst-rom-variant-box" style="display:none;">
+          <div id="inst-rom-variant-msg" style="font-size:12px; font-weight:600; color:var(--accent); margin-bottom:4px;"></div>
+          <label class="toggle" style="font-size:12px;">
+            <input id="inst-preserve-rom" type="checkbox" checked>
+            <span>Preserve existing ROM via <code>pinmame/alias.txt</code> (leaves <code>.vpx</code> unmodified)</span>
+          </label>
         </div>
 
         <div id="inst-vpu-status-box" class="inst-status-box" style="display:none;"></div>
@@ -1023,20 +1071,21 @@
 
     <div class="vps-manual-box">
       <div class="row" style="justify-content:space-between; align-items:center; gap:8px; margin-bottom:8px; flex-wrap:wrap;">
-        <label class="toggle" style="font-size:12.5px; margin:0;">
-          <input id="vps-match-manual-chk" type="checkbox">
-          <span><strong>Manual installed version</strong> <span class="muted">(for older releases no longer listed on VPS)</span></span>
-        </label>
-        <button id="btn-vps-match-fill-vpx" type="button" class="btn-sm" title="Fill Installed Version &amp; Date from the .vpx file metadata">Fill from .vpx</button>
+        <span style="font-size:12.5px;"><strong>Version &amp; Dates</strong> <span class="muted">(editable &mdash; auto-filled from selected VPS release)</span></span>
+        <button id="btn-vps-match-fill-vpx" type="button" class="btn-sm" title="Fill Installed Version &amp; Installed Date from the .vpx file metadata">Fill from .vpx</button>
       </div>
-      <div class="grid-2" style="gap:10px;">
+      <div class="vps-match-fields-grid">
         <div class="field">
-          <label><span>Installed Version</span></label>
+          <label for="vps-match-ver"><span>Installed Version</span></label>
           <input id="vps-match-ver" type="text" placeholder="e.g. 1.4.2">
         </div>
         <div class="field">
-          <label><span>Installed Date (<code>YYYY-MM-DD</code>, optional)</span></label>
-          <input id="vps-match-date" type="text" placeholder="YYYY-MM-DD">
+          <label for="vps-match-release-date"><span>VPS Release Date (<code>YYYY-MM-DD</code>)</span></label>
+          <input id="vps-match-release-date" type="text" placeholder="YYYY-MM-DD">
+        </div>
+        <div class="field">
+          <label for="vps-match-install-date"><span>Installed Date (<code>YYYY-MM-DD</code>, optional)</span></label>
+          <input id="vps-match-install-date" type="text" placeholder="YYYY-MM-DD">
         </div>
       </div>
       <label class="toggle" style="font-size:12px; margin-top:8px;">

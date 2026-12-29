@@ -26,6 +26,7 @@ from .models import (
     read_text,
     source_key,
 )
+from .vps import format_info_title
 
 @dataclass
 class PopperRecord:
@@ -276,10 +277,18 @@ def load_popper_games(
     return found
 
 
-def build_table_info(record: PopperRecord | None, stem: str, rom: str | None) -> str:
+def build_table_info(
+    record: PopperRecord | None,
+    stem: str,
+    rom: str | None,
+    *,
+    title_sort_style: str = "preserve",
+) -> str:
     """JSON ``.info`` document. The ``VPX`` block is left out for Visual Pinball to fill."""
 
-    info: dict[str, object] = {"Title": record.display if record and record.display else stem}
+    raw_title = record.display if record and record.display else stem
+    formatted_title = format_info_title(raw_title, title_sort_style) or raw_title
+    info: dict[str, object] = {"Title": formatted_title}
     if record is not None:
         if record.authors:
             info["Authors"] = record.authors
@@ -324,6 +333,8 @@ def merge_table_info(
     record: PopperRecord | None,
     stem: str,
     rom: str | None,
+    *,
+    title_sort_style: str = "preserve",
 ) -> tuple[str, bool]:
     """Merge Popper metadata and play stats into an existing ``.info`` JSON document.
 
@@ -331,7 +342,9 @@ def merge_table_info(
     Returns ``(merged_json_text, changed)``.
     """
 
-    fresh_doc = json.loads(build_table_info(record, stem, rom))
+    fresh_doc = json.loads(
+        build_table_info(record, stem, rom, title_sort_style=title_sort_style)
+    )
     if not existing_text or not existing_text.strip():
         return json.dumps(fresh_doc, indent=2, ensure_ascii=False) + "\n", True
     try:
@@ -350,6 +363,14 @@ def merge_table_info(
         if key == "Title" and info_block.get("Title") and (record is None or not record.display):
             continue
         info_block[key] = val
+
+    style_norm = (title_sort_style or "preserve").strip().casefold()
+    if style_norm in {"library", "strict"}:
+        existing_title = info_block.get("Title")
+        if isinstance(existing_title, str) and existing_title.strip():
+            reformatted = format_info_title(existing_title, style_norm)
+            if reformatted:
+                info_block["Title"] = reformatted
 
     fresh_user = fresh_doc.get("User")
     if isinstance(fresh_user, dict) and fresh_user:

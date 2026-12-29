@@ -712,19 +712,32 @@ def _refresh_live_status_fields(tbl: Table109Status, ctx: Manage109Context) -> N
     vps_id_val = str(info_meta.get("vps_id") or st_rec.get("vps_id") or "").strip()
     vps_fid_val = str(info_meta.get("vps_file_id") or st_rec.get("vps_file_id") or "").strip()
     vps_ver_val = str(info_meta.get("version") or st_rec.get("vps_version") or "").strip()
-    vps_upd_val = info_meta.get("updated_at")
-    if vps_upd_val is None and st_rec.get("vps_updated_at") is not None:
-        try:
-            vps_upd_val = int(st_rec["vps_updated_at"])
-        except (TypeError, ValueError):
-            vps_upd_val = None
+    vps_rel_raw = info_meta.get("release_date")
+    if vps_rel_raw is None:
+        vps_rel_raw = info_meta.get("updated_at")
+    if vps_rel_raw is None:
+        vps_rel_raw = st_rec.get("vps_release_date")
+    if vps_rel_raw is None:
+        vps_rel_raw = st_rec.get("vps_updated_at")
+    try:
+        vps_rel_val = int(vps_rel_raw) if vps_rel_raw is not None else None
+    except (TypeError, ValueError):
+        vps_rel_val = None
+    vps_inst_raw = info_meta.get("installed_at")
+    if vps_inst_raw is None:
+        vps_inst_raw = st_rec.get("vps_installed_at")
+    try:
+        vps_inst_at = int(vps_inst_raw) if vps_inst_raw is not None else None
+    except (TypeError, ValueError):
+        vps_inst_at = None
     vps_manual_val = bool(info_meta.get("manual_version") or st_rec.get("vps_manual_version"))
     tbl.vps_status = evaluate_table_vps_status(
         ctx.vps_catalog,
         vps_id=vps_id_val,
         vps_file_id=vps_fid_val,
         installed_version=vps_ver_val,
-        installed_updated_at=vps_upd_val,
+        installed_release_date=vps_rel_val,
+        installed_at=vps_inst_at,
         manual_version=vps_manual_val,
         exclude_vpu_patch=ctx.vps_exclude_vpu_patch,
         exclude_vr_only=ctx.vps_exclude_vr_only,
@@ -1414,19 +1427,32 @@ def scan_109_tables(
         vps_ver_val = str(
             info_meta.get("version") or st_rec.get("vps_version") or ""
         ).strip()
-        vps_upd_val = info_meta.get("updated_at")
-        if vps_upd_val is None and st_rec.get("vps_updated_at") is not None:
-            try:
-                vps_upd_val = int(st_rec["vps_updated_at"])
-            except (TypeError, ValueError):
-                vps_upd_val = None
+        vps_rel_raw = info_meta.get("release_date")
+        if vps_rel_raw is None:
+            vps_rel_raw = info_meta.get("updated_at")
+        if vps_rel_raw is None:
+            vps_rel_raw = st_rec.get("vps_release_date")
+        if vps_rel_raw is None:
+            vps_rel_raw = st_rec.get("vps_updated_at")
+        try:
+            vps_rel_val = int(vps_rel_raw) if vps_rel_raw is not None else None
+        except (TypeError, ValueError):
+            vps_rel_val = None
+        vps_inst_raw = info_meta.get("installed_at")
+        if vps_inst_raw is None:
+            vps_inst_raw = st_rec.get("vps_installed_at")
+        try:
+            vps_inst_at = int(vps_inst_raw) if vps_inst_raw is not None else None
+        except (TypeError, ValueError):
+            vps_inst_at = None
         vps_manual_val = bool(info_meta.get("manual_version") or st_rec.get("vps_manual_version"))
         vps_status = evaluate_table_vps_status(
             ctx.vps_catalog,
             vps_id=vps_id_val,
             vps_file_id=vps_fid_val,
             installed_version=vps_ver_val,
-            installed_updated_at=vps_upd_val,
+            installed_release_date=vps_rel_val,
+            installed_at=vps_inst_at,
             manual_version=vps_manual_val,
             exclude_vpu_patch=ctx.vps_exclude_vpu_patch,
             exclude_vr_only=ctx.vps_exclude_vr_only,
@@ -3466,6 +3492,9 @@ def manage_109_save_vps_link_action(
     vps_file_id: str = "",
     version: str = "",
     updated_at: int | None = None,
+    release_date: int | None = None,
+    installed_at: int | None = None,
+    title_sort_style: str = "preserve",
     manual_version: bool = False,
     authors: Sequence[str] = (),
     title: str = "",
@@ -3499,7 +3528,7 @@ def manage_109_save_vps_link_action(
     eff_ipdb = ipdb_id.strip()
     eff_authors = list(authors)
     eff_ver = version.strip()
-    eff_upd = updated_at
+    eff_rel = release_date if release_date is not None else updated_at
     if vps_id and ctx.vps_catalog is not None:
         g = ctx.vps_catalog.get_game(vps_id)
         if g is not None:
@@ -3525,11 +3554,15 @@ def manage_109_save_vps_link_action(
                         eff_authors = [str(a).strip() for a in tf["authors"] if str(a).strip()]
                     if not eff_ver and not manual_version:
                         eff_ver = str(tf.get("version") or "").strip()
-                    if eff_upd is None and not manual_version and tf.get("updatedAt") is not None:
-                        try:
-                            eff_upd = int(tf["updatedAt"])
-                        except (TypeError, ValueError):
-                            pass
+                    if eff_rel is None and not manual_version:
+                        raw_rel = tf.get("createdAt")
+                        if raw_rel is None:
+                            raw_rel = tf.get("updatedAt")
+                        if raw_rel is not None:
+                            try:
+                                eff_rel = int(raw_rel)
+                            except (TypeError, ValueError):
+                                pass
 
     write_info_vps_link(
         info_path,
@@ -3538,7 +3571,10 @@ def manage_109_save_vps_link_action(
         vps_id=vps_id.strip(),
         vps_file_id=vps_file_id.strip(),
         version=eff_ver,
-        updated_at=eff_upd,
+        release_date=eff_rel,
+        updated_at=eff_rel,
+        installed_at=installed_at,
+        title_sort_style=title_sort_style,
         manual_version=manual_version,
         authors=eff_authors,
         manufacturer=eff_mfr,
@@ -3554,7 +3590,9 @@ def manage_109_save_vps_link_action(
     rec["vps_id"] = vps_id.strip()
     rec["vps_file_id"] = vps_file_id.strip()
     rec["vps_version"] = eff_ver
-    rec["vps_updated_at"] = eff_upd
+    rec["vps_release_date"] = eff_rel
+    rec["vps_updated_at"] = eff_rel
+    rec["vps_installed_at"] = installed_at
     rec["vps_manual_version"] = bool(manual_version)
     state[key] = rec
     save_migration_state(dest_tables, state)
@@ -3588,7 +3626,8 @@ def manage_109_save_vps_link_action(
         vps_id=vps_id.strip(),
         vps_file_id=vps_file_id.strip(),
         installed_version=eff_ver,
-        installed_updated_at=eff_upd,
+        installed_release_date=eff_rel,
+        installed_at=installed_at,
         manual_version=manual_version,
         exclude_vpu_patch=ctx.vps_exclude_vpu_patch,
         exclude_vr_only=ctx.vps_exclude_vr_only,

@@ -960,3 +960,201 @@ def find_vpxtool(explicit: str | None) -> str | None:
         found = shutil.which(explicit)
         return found
     return shutil.which("vpxtool") or shutil.which("vpxtool.exe")
+
+
+_VERSION_VAR_NAME_RE = re.compile(
+    r"^(?:c|t|g|my)?(?:table_?|mod_?|release_?|script_?)?ver(?:sion)?$",
+    re.IGNORECASE,
+)
+_VERSION_VAR_SKIP_RE = re.compile(
+    r"(?:vpm|pinmame|core|vbs|b2s|dmd|flex|ultra|pup|pinup|vpx|engine|dof|rom|controller)",
+    re.IGNORECASE,
+)
+_VERSION_DECL_PREFIX_RE = re.compile(
+    r"^\s*(?:(?:Public|Private)\s+)?(Const|Dim)\b",
+    re.IGNORECASE,
+)
+_PROC_START_RE = re.compile(
+    r"^\s*(?:(?:Public|Private)\s+)?(?:Sub|Function|Class|Property)\b",
+    re.IGNORECASE,
+)
+_PROC_END_RE = re.compile(
+    r"^\s*End\s+(?:Sub|Function|Class|Property)\b",
+    re.IGNORECASE,
+)
+_ENGINE_VER_RE = re.compile(
+    r"(?:Visual\s+Pinball(?:\s+X)?|VPX|VP10|VP|Core\.vbs|VPinMAME|PinMAME|VPM|B2S(?:\s+Server)?|FlexDMD|UltraDMD|PinUP(?:\s+Popper)?|DOF)\s*[:\-]?\s*v?\d+(?:\.\d+)*(?:\s*(?:RC\d+|beta|final))?",
+    re.IGNORECASE,
+)
+_HEADER_KW_VER_RE = re.compile(
+    r"\b(?:ver(?:sion)?|rev(?:ision)?|rel(?:ease)?)\s*[:.\-#]?\s*v?(\d+(?:\.\d+)*[a-z]?)\b",
+    re.IGNORECASE,
+)
+_HEADER_V_VER_RE = re.compile(
+    r"\bv(\d+(?:\.\d+)+[a-z]?)\b",
+    re.IGNORECASE,
+)
+_HEADER_BARE_VER_RE = re.compile(
+    r"^\s*(\d+\.\d+(?:\.\d+)?[a-z]?)\s*[-:]\s+\S+",
+)
+_DATE_LIKE_VER_RE = re.compile(
+    r"^(?:\d{1,2}\.\d{1,2}\.(?:19|20)\d{2}|(?:19|20)\d{2}\.\d{1,2}\.\d{1,2}|\d{6,})$"
+)
+
+
+def _is_valid_table_version_value(raw_val: str) -> str | None:
+    text = (raw_val or "").strip()
+    if not text or len(text) > 32:
+        return None
+    if not any(ch.isdigit() for ch in text):
+        return None
+    if _DATE_LIKE_VER_RE.fullmatch(text.lstrip("vV")):
+        return None
+    if re.fullmatch(r"v?\d+(?:\.\d+)*[a-z]?", text, re.IGNORECASE):
+        return text
+    return None
+
+
+def _clean_comment_snippet(raw_comment: str) -> str:
+    text = re.sub(r"\s+", " ", (raw_comment or "").strip())
+    text = text.strip("=*#~-| \t")
+    if len(text) > 64:
+        text = text[:61].rstrip() + "..."
+    return text
+
+
+def extract_script_version_hints(script_text: str) -> list[str]:
+    """Extract up to 3 deduplicated table version hints from header comments and declarations."""
+
+    if not script_text:
+        return []
+
+    raw_lines = script_text.splitlines()
+    decl_hints: list[str] = []
+    header_hints: list[str] = []
+    seen_hints: set[str] = set()
+    seen_header_bare_vers: set[str] = set()
+    dim_vars: set[str] = set()
+
+    def _add_hint(bucket: list[str], hint: str) -> None:
+        key = hint.casefold()
+        if key not in seen_hints:
+            seen_hints.add(key)
+            bucket.append(hint)
+
+    # 1. Scan top-level Const/Dim declarations across the script (skipping Sub/Function bodies).
+    in_proc = False
+    for raw_line in raw_lines:
+        stripped_code = strip_vbs_comment(raw_line).strip()
+        if not stripped_code:
+            continue
+        if _PROC_START_RE.match(stripped_code):
+            in_proc = True
+            continue
+        if _PROC_END_RE.match(stripped_code):
+            in_proc = False
+            continue
+        if in_proc:
+            continue
+
+        for sub_stmt in split_colon(stripped_code):
+            stmt = sub_stmt.strip()
+            if not stmt:
+                continue
+            decl_m = _VERSION_DECL_PREFIX_RE.match(stmt)
+            decl_kind = decl_m.group(1).capitalize() if decl_m else ""
+            if decl_kind == "Dim":
+                dim_body = re.sub(r"^\s*(?:(?:Public|Private)\s+)?Dim\s+", "", stmt, flags=re.IGNORECASE)
+                for piece in split_top_level(dim_body, ","):
+                    lhs = piece.split("=", 1)[0].strip()
+                    if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", lhs):
+                        dim_vars.add(lhs.casefold())
+
+            for piece in _split_const_decl(stmt):
+                assign_m = ASSIGN_RE.match(piece.strip())
+                if not assign_m:
+                    continue
+                var_name = assign_m.group(1).strip()
+                expr = assign_m.group(2).strip()
+                var_cf = var_name.casefold()
+                if _VERSION_VAR_SKIP_RE.search(var_name):
+                    continue
+                if not _VERSION_VAR_NAME_RE.match(var_name):
+                    continue
+
+                raw_val: str | None = None
+                str_m = re.fullmatch(r'"([^"]+)"', expr)
+                if str_m:
+                    raw_val = str_m.group(1)
+                elif re.fullmatch(r"\d+\.\d+", expr):
+                    raw_val = expr
+                clean_ver = _is_valid_table_version_value(raw_val or "")
+                if not clean_ver:
+                    continue
+
+                if decl_kind == "Const":
+                    label = f"Const {var_name}"
+                elif decl_kind == "Dim" or var_cf in dim_vars:
+                    label = f"Dim {var_name}"
+                else:
+                    label = var_name
+                _add_hint(decl_hints, f"{clean_ver} ({label})")
+                if len(decl_hints) >= 3:
+                    break
+        if len(decl_hints) >= 3:
+            break
+
+    # 2. Scan header comments (first 160 lines) for explicit version/rev/release strings.
+    for raw_line in raw_lines[:160]:
+        cbody = comment_body(raw_line).strip()
+        if not cbody:
+            continue
+        low = cbody.casefold()
+        if "option explicit" in low or "loadvpm" in low or "http://" in low or "https://" in low:
+            continue
+
+        # Strip engine/library version references so VPX 10.8 / Core.vbs 3.55 do not trigger.
+        filtered = _ENGINE_VER_RE.sub(" ", cbody)
+        if "core.vbs" in filtered.casefold():
+            continue
+
+        matched_ver: str | None = None
+        is_bare_phrase = False
+        kw_m = _HEADER_KW_VER_RE.search(filtered)
+        if kw_m:
+            matched_ver = _is_valid_table_version_value(kw_m.group(1))
+            if matched_ver and filtered.strip().casefold() == kw_m.group(0).strip().casefold():
+                is_bare_phrase = True
+        if matched_ver is None:
+            v_m = _HEADER_V_VER_RE.search(filtered)
+            if v_m:
+                matched_ver = _is_valid_table_version_value("v" + v_m.group(1))
+                if matched_ver and filtered.strip().casefold() == v_m.group(0).strip().casefold():
+                    is_bare_phrase = True
+        if matched_ver is None:
+            bare_m = _HEADER_BARE_VER_RE.match(filtered)
+            if bare_m:
+                matched_ver = _is_valid_table_version_value(bare_m.group(1))
+
+        if not matched_ver:
+            continue
+
+        norm_ver = matched_ver.lstrip("vV").casefold()
+        if is_bare_phrase and norm_ver in seen_header_bare_vers:
+            continue
+        seen_header_bare_vers.add(norm_ver)
+
+        snippet = _clean_comment_snippet(cbody)
+        if not snippet:
+            continue
+        _add_hint(header_hints, f"{snippet} (header comment)")
+        if len(decl_hints) + len(header_hints) >= 3:
+            break
+
+    combined: list[str] = []
+    for item in decl_hints + header_hints:
+        if item not in combined:
+            combined.append(item)
+        if len(combined) >= 3:
+            break
+    return combined

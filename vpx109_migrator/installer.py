@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import inspect
 import os
 import re
 import shutil
@@ -960,20 +961,209 @@ def _extract_vpx_inspection(vpx_path: Path | None) -> tuple[str, list[str], dict
     return rom, pup_packs, vpx_info
 
 
-def _alias_exists(alias_path: Path, lhs_rom: str) -> bool:
+def _alias_exists(alias_path: Path, lhs_rom: str, rhs_rom: str | None = None) -> bool:
     if not alias_path.is_file():
         return False
     lhs_cf = lhs_rom.strip().casefold()
+    rhs_cf = rhs_rom.strip().casefold() if rhs_rom is not None else None
     try:
         for raw in read_text(alias_path).splitlines():
             line = raw.strip()
             if not line or line.startswith("#") or "," not in line:
                 continue
-            if line.split(",", 1)[0].strip().casefold() == lhs_cf:
+            cur_lhs, cur_rhs = line.split(",", 1)
+            if cur_lhs.strip().casefold() != lhs_cf:
+                continue
+            if rhs_cf is None or cur_rhs.strip().casefold() == rhs_cf:
                 return True
     except OSError:
         return False
     return False
+
+
+def _upsert_alias_file(alias_path: Path, lhs_rom: str, rhs_rom: str) -> bool:
+    """Append or update a ``lhs,rhs`` line in ``alias.txt`` without duplicate lhs entries."""
+
+    lhs_clean = lhs_rom.strip()
+    rhs_clean = rhs_rom.strip()
+    if not lhs_clean or not rhs_clean:
+        return False
+    lhs_cf = lhs_clean.casefold()
+    rhs_cf = rhs_clean.casefold()
+    target_line = f"{lhs_clean},{rhs_clean}"
+
+    existing_lines = read_text(alias_path).splitlines() if alias_path.is_file() else []
+    new_lines: list[str] = []
+    replaced = False
+    changed = not alias_path.is_file()
+
+    for raw in existing_lines:
+        stripped = raw.strip()
+        if stripped and not stripped.startswith("#") and "," in stripped:
+            cur_lhs, cur_rhs = stripped.split(",", 1)
+            if cur_lhs.strip().casefold() == lhs_cf:
+                if not replaced:
+                    if cur_rhs.strip().casefold() != rhs_cf or stripped != target_line:
+                        changed = True
+                    new_lines.append(target_line)
+                    replaced = True
+                else:
+                    changed = True
+                continue
+        new_lines.append(raw.rstrip("\r\n"))
+
+    if not replaced:
+        new_lines.append(target_line)
+        changed = True
+
+    if not changed:
+        return False
+
+    payload = ("\r\n".join(new_lines) + "\r\n").encode("ascii", errors="replace")
+    _atomic_write_bytes(alias_path, payload)
+    return True
+
+
+def _shares_rom_prefix(cand: str, script_rom: str) -> bool:
+    a = cand.strip().casefold()
+    b = script_rom.strip().casefold()
+    if not a or not b or a == b:
+        return False
+    if len(b) >= 3 and a.startswith(b):
+        return True
+    if len(a) >= 3 and b.startswith(a):
+        return True
+    if "_" in a and "_" in b:
+        a_pre = a.split("_", 1)[0]
+        b_pre = b.split("_", 1)[0]
+        if a_pre == b_pre and len(a_pre) >= 3:
+            return True
+    cp_len = 0
+    limit = min(len(a), len(b))
+    while cp_len < limit and a[cp_len] == b[cp_len]:
+        cp_len += 1
+    if cp_len >= 3 and ("_" in a[:cp_len] or cp_len >= 4):
+        return True
+    return False
+
+
+def _detect_existing_rom_variant(
+    dest_dir: Path,
+    script_rom: str,
+    existing_info: dict[str, Any],
+) -> dict[str, Any] | None:
+    """Detect if an existing table uses a colorized/variant ROM related to ``script_rom``."""
+
+    script_clean = (script_rom or "").strip()
+    if not dest_dir.is_dir() or not script_clean:
+        return None
+    script_cf = script_clean.casefold()
+
+    candidates: dict[str, str] = {}
+    color_cands: set[str] = set()
+    zip_cands: set[str] = set()
+    alias_cands: set[str] = set()
+
+    def _add_cand(name: str, *, prefer_case: bool = False) -> str:
+        clean = (name or "").strip()
+        if not clean:
+            return ""
+        cf = clean.casefold()
+        if cf == script_cf:
+            return ""
+        if prefer_case or cf not in candidates:
+            candidates[cf] = clean
+        return cf
+
+    # 1) existing_info.get("rom")
+    info_rom = str((existing_info or {}).get("rom") or "").strip()
+    info_rom_cf = _add_cand(info_rom)
+
+    # 2) Subfolder names under dest_dir/serum and dest_dir/vni
+    for sub_name in ("serum", "vni"):
+        sub_dir = _find_child_ci(dest_dir, sub_name, want_dir=True)
+        if sub_dir is None:
+            continue
+        try:
+            for entry in sorted(sub_dir.iterdir(), key=lambda p: p.name.casefold()):
+                if entry.is_dir():
+                    cf = _add_cand(entry.name, prefer_case=True)
+                    if cf:
+                        color_cands.add(cf)
+        except OSError:
+            pass
+
+    # 3) Zip stems under dest_dir/pinmame/roms
+    pinmame_dir = _find_child_ci(dest_dir, "pinmame", want_dir=True)
+    roms_dir = (
+        _find_child_ci(pinmame_dir, "roms", want_dir=True)
+        if pinmame_dir is not None
+        else None
+    )
+    for stem_cf, zpath in _scan_zip_dir(roms_dir).items():
+        if stem_cf == script_cf:
+            continue
+        cf = _add_cand(zpath.stem, prefer_case=True)
+        if cf:
+            zip_cands.add(cf)
+
+    # 4) Target ROM already mapped from script_rom in dest_dir/pinmame/alias.txt
+    alias_path = (
+        _find_child_ci(pinmame_dir, "alias.txt", want_dir=False)
+        if pinmame_dir is not None
+        else None
+    )
+    if alias_path is not None:
+        try:
+            for raw in read_text(alias_path).splitlines():
+                line = raw.strip()
+                if not line or line.startswith("#") or "," not in line:
+                    continue
+                lhs, rhs = line.split(",", 1)
+                if lhs.strip().casefold() == script_cf:
+                    cf = _add_cand(rhs)
+                    if cf:
+                        alias_cands.add(cf)
+        except OSError:
+            pass
+
+    scored: list[tuple[tuple[int, int, int, int, int, int, str], str, bool, bool]] = []
+    for cf, orig_name in candidates.items():
+        has_color = cf in color_cands
+        has_zip = cf in zip_cands
+        in_info = cf == info_rom_cf
+        in_alias = cf in alias_cands
+        prefix_ok = _shares_rom_prefix(orig_name, script_clean)
+        if not (prefix_ok or (has_color and has_zip)):
+            continue
+        rank = (
+            1 if (has_color and has_zip) else 0,
+            1 if in_info else 0,
+            1 if has_color else 0,
+            1 if has_zip else 0,
+            1 if in_alias else 0,
+            1 if prefix_ok else 0,
+            cf,
+        )
+        scored.append((rank, orig_name, has_color, has_zip))
+
+    if not scored:
+        return None
+
+    scored.sort(key=lambda item: item[0], reverse=True)
+    _best_rank, best_cand, has_color, has_zip = scored[0]
+    kind_desc = "colorized" if has_color else "variant"
+    return {
+        "script_rom": script_clean,
+        "existing_rom": best_cand,
+        "alias_line": f"{script_clean},{best_cand}",
+        "has_colorization": bool(has_color),
+        "has_rom_zip": bool(has_zip),
+        "reason": (
+            f"Existing table uses {kind_desc} ROM '{best_cand}' "
+            f"while new .vpx script requests '{script_clean}'"
+        ),
+    }
 
 
 def _prev_versions_dir(dest_tables: Path, folder_name: str) -> Path:
@@ -1066,6 +1256,8 @@ def plan_table_install(
     sync_media_to_popper: bool = True,
     pac_key: str = "",
     explicit_7z: Path | str | None = None,
+    preserve_existing_rom: bool = True,
+    title_sort_style: str = "preserve",
 ) -> dict[str, Any]:
     """Build a dry-run install/upgrade/VPU-patch plan for a VPX 10.9 table folder."""
 
@@ -1217,15 +1409,25 @@ def plan_table_install(
         vpx_filename = f"{resolved_folder}.vpx"
 
     # Effective ROM & metadata
-    effective_rom = (
-        str(meta.get("rom") or "").strip()
-        or script_rom
-        or str(existing_info.get("rom") or "").strip()
-    )
-    if not effective_rom:
-        staged_roms = [it for it in active if it.kind == "rom"]
-        if len(staged_roms) == 1:
-            effective_rom = staged_roms[0].source_path.stem
+    rom_variant_offer: dict[str, Any] | None = None
+    if is_upgrade and script_rom:
+        detected_variant = _detect_existing_rom_variant(dest_dir, script_rom, existing_info)
+        if detected_variant is not None:
+            rom_variant_offer = dict(detected_variant)
+            rom_variant_offer["active"] = bool(preserve_existing_rom)
+
+    if rom_variant_offer is not None and preserve_existing_rom:
+        effective_rom = str(rom_variant_offer["existing_rom"])
+    else:
+        effective_rom = (
+            str(meta.get("rom") or "").strip()
+            or script_rom
+            or str(existing_info.get("rom") or "").strip()
+        )
+        if not effective_rom:
+            staged_roms = [it for it in active if it.kind == "rom"]
+            if len(staged_roms) == 1:
+                effective_rom = staged_roms[0].source_path.stem
 
     staged_rom_stems = {it.source_path.stem for it in active if it.kind == "rom"}
     rom_plan = resolve_central_roms(
@@ -1509,9 +1711,37 @@ def plan_table_install(
             }
         )
 
+    pinmame_dir = _find_child_ci(dest_dir, "pinmame", want_dir=True) if dest_dir.is_dir() else None
+    existing_alias = (
+        _find_child_ci(pinmame_dir, "alias.txt", want_dir=False)
+        if pinmame_dir is not None
+        else None
+    )
+    alias_dest = existing_alias if existing_alias is not None else (dest_dir / "pinmame" / "alias.txt")
+    planned_alias_lhs: set[str] = set()
+
+    if rom_variant_offer is not None and preserve_existing_rom:
+        variant_lhs = str(rom_variant_offer["script_rom"]).strip()
+        variant_rhs = str(rom_variant_offer["existing_rom"]).strip()
+        if variant_lhs and variant_rhs:
+            planned_alias_lhs.add(variant_lhs.casefold())
+            if not _alias_exists(alias_dest, variant_lhs, variant_rhs):
+                actions.append(
+                    {
+                        "action": "WRITE_ALIAS",
+                        "kind": "alias",
+                        "source": "",
+                        "dest": str(alias_dest),
+                        "note": f"{variant_lhs},{variant_rhs}",
+                    }
+                )
+
     alias_entry = rom_plan.get("alias_entry")
-    alias_dest = dest_dir / "pinmame" / "alias.txt"
-    if alias_entry and not _alias_exists(alias_dest, alias_entry[0]):
+    if (
+        alias_entry
+        and alias_entry[0].strip().casefold() not in planned_alias_lhs
+        and not _alias_exists(alias_dest, alias_entry[0], alias_entry[1])
+    ):
         actions.append(
             {
                 "action": "WRITE_ALIAS",
@@ -1534,6 +1764,9 @@ def plan_table_install(
     eff_vps_file_id = str(meta.get("vps_file_id") or existing_info.get("vps_file_id") or "").strip()
     eff_updated_at = meta.get("updated_at") if meta.get("updated_at") is not None else existing_info.get("updated_at")
     eff_ipdb_id = str(meta.get("ipdb_id") or existing_info.get("ipdb_id") or "").strip()
+    eff_release_date = str(meta.get("release_date") or existing_info.get("release_date") or "").strip()
+    eff_installed_at = meta.get("installed_at") if meta.get("installed_at") is not None else existing_info.get("installed_at")
+    eff_title_sort_style = str(title_sort_style or "preserve").strip() or "preserve"
 
     actions.append(
         {
@@ -1583,6 +1816,7 @@ def plan_table_install(
         "vpx_filename": vpx_filename,
         "rom": effective_rom,
         "vpu_patch_info": vpu_patch_info,
+        "rom_variant_offer": rom_variant_offer,
         "rom_plan": rom_plan,
         "actions": actions,
         "popper_preview": popper_preview,
@@ -1603,6 +1837,9 @@ def plan_table_install(
             "year": eff_year,
             "ipdb_id": eff_ipdb_id,
             "base_file": str(existing_info.get("base_file") or ""),
+            "release_date": eff_release_date,
+            "installed_at": eff_installed_at,
+            "title_sort_style": eff_title_sort_style,
         },
         "warnings": warnings,
     }
@@ -1725,32 +1962,42 @@ def execute_table_install(
         elif op == "WRITE_ALIAS":
             note_line = str(act.get("note") or "").strip()
             if note_line and "," in note_line:
-                lhs = note_line.split(",", 1)[0].strip()
-                if not _alias_exists(dst, lhs):
-                    existing_txt = read_text(dst) if dst.is_file() else ""
-                    if existing_txt and not existing_txt.endswith(("\n", "\r")):
-                        existing_txt += "\r\n"
-                    merged_alias = existing_txt + note_line + "\r\n"
-                    _atomic_write_bytes(dst, merged_alias.encode("ascii", errors="replace"))
+                lhs, rhs = note_line.split(",", 1)
+                if _upsert_alias_file(dst, lhs, rhs):
                     copied_files.append(str(dst))
 
     # 3. Write/merge <FolderName>.info
     info_path = dest_dir / f"{folder_name}.info"
-    write_info_vps_link(
-        info_path,
-        title=str(meta.get("title") or folder_name),
-        rom=str(meta.get("rom") or ""),
-        vps_id=str(meta.get("vps_id") or ""),
-        vps_file_id=str(meta.get("vps_file_id") or ""),
-        version=str(meta.get("version") or ""),
-        updated_at=meta.get("updated_at"),
-        manual_version=bool(meta.get("manual_version")),
-        authors=list(meta.get("authors") or ()),
-        manufacturer=str(meta.get("manufacturer") or ""),
-        year=meta.get("year"),
-        ipdb_id=str(meta.get("ipdb_id") or ""),
-        base_file=recorded_base_file,
-    )
+    info_kwargs: dict[str, Any] = {
+        "title": str(meta.get("title") or folder_name),
+        "rom": str(meta.get("rom") or ""),
+        "vps_id": str(meta.get("vps_id") or ""),
+        "vps_file_id": str(meta.get("vps_file_id") or ""),
+        "version": str(meta.get("version") or ""),
+        "updated_at": meta.get("updated_at"),
+        "manual_version": bool(meta.get("manual_version")),
+        "authors": list(meta.get("authors") or ()),
+        "manufacturer": str(meta.get("manufacturer") or ""),
+        "year": meta.get("year"),
+        "ipdb_id": str(meta.get("ipdb_id") or ""),
+        "base_file": recorded_base_file,
+    }
+    try:
+        sig_params = inspect.signature(write_info_vps_link).parameters
+    except (TypeError, ValueError):
+        sig_params = {}
+    has_var_kw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig_params.values())
+    if has_var_kw or "release_date" in sig_params:
+        raw_rel = meta.get("release_date")
+        info_kwargs["release_date"] = raw_rel if raw_rel not in (None, "") else meta.get("updated_at")
+    if has_var_kw or "installed_at" in sig_params:
+        raw_inst = meta.get("installed_at")
+        info_kwargs["installed_at"] = (
+            raw_inst if raw_inst not in (None, "") else int(time.time() * 1000)
+        )
+    if has_var_kw or "title_sort_style" in sig_params:
+        info_kwargs["title_sort_style"] = str(meta.get("title_sort_style") or "preserve")
+    write_info_vps_link(info_path, **info_kwargs)
 
     # 4. Optional single-table ScoreView auto-setup
     scoreview_result: dict[str, Any] | None = None
@@ -1811,11 +2058,15 @@ def execute_table_install(
         "folder_name": folder_name,
         "dest_dir": str(dest_dir),
         "vpx_filename": vpx_filename,
+        "rom": str(plan.get("rom") or meta.get("rom") or ""),
+        "is_upgrade": bool(plan.get("is_upgrade")),
         "info_path": str(info_path),
         "archived_files": archived_files,
         "copied_files": copied_files,
         "patched_vpx": patched_vpx,
+        "vpu_patched": bool(patched_vpx),
         "scoreview_result": scoreview_result,
+        "popper": popper_result,
         "popper_result": popper_result,
         "popper_pending": popper_pending,
         "warnings": warnings,

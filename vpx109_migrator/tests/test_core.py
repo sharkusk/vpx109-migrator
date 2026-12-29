@@ -98,9 +98,13 @@ from ..media_sync import (
 )
 from ..vps import (
     VpsCatalog,
+    _is_vpu_patch,
+    _release_date_ms,
     evaluate_table_vps_status,
+    format_info_title,
     read_info_vps_fields,
     suggest_vps_matches,
+    write_info_vps_link,
 )
 from ..vpupatch import (
     BKT,
@@ -204,7 +208,7 @@ from ..pup import (
     render_pup_displays_json,
 )
 from ..reporting import archive_existing_report, write_html_report
-from ..script_parser import eval_vbs_expr, parse_script
+from ..script_parser import eval_vbs_expr, extract_script_version_hints, parse_script
 
 def run_self_test() -> int:
     """Check the script parser, alias resolution, and the empty VPReg document."""
@@ -5086,5 +5090,201 @@ def run_self_test() -> int:
         assert (tr_dst / "a_good.wav").read_bytes() == b"good-a"
         assert (tr_dst / "sub" / "c_good.wav").read_bytes() == b"good-c"
         assert not (tr_dst / "b_bad.wav").exists()
+
+        # 25. v1.3.0-rc3 backend features
+        # 25a. _is_vpu_patch: parentId without "VPU Patch" feature is False; with "VPU Patch" is True
+        assert _is_vpu_patch({"id": "tf_mod", "parentId": "tf_base", "features": ["VR", "Hybrid"]}) is False
+        assert _is_vpu_patch({"id": "tf_mod_empty", "parentId": "tf_base"}) is False
+        assert _is_vpu_patch({"id": "tf_patch", "parentId": "tf_base", "features": ["VPU Patch"]}) is True
+        assert _is_vpu_patch({"id": "tf_patch_ci", "features": ["vpu patch"]}) is True
+
+        # 25b. VPS release date uses createdAt (2022) over updatedAt (2026), falling back to updatedAt if missing
+        ts_2022 = 1651363200000  # 2022-05-01T00:00:00Z
+        ts_2026 = 1767225600000  # 2026-01-01T00:00:00Z
+        assert _release_date_ms({"createdAt": ts_2022, "updatedAt": ts_2026}) == ts_2022
+        assert _release_date_ms({"updatedAt": ts_2026}) == ts_2026
+
+        rc3_cat = VpsCatalog(
+            [
+                {
+                    "id": "g_alpha",
+                    "name": "Alpha Pinball",
+                    "manufacturer": "Bally",
+                    "year": 1991,
+                    "tableFiles": [
+                        {
+                            "id": "tf_alpha",
+                            "authors": ["Author1"],
+                            "version": "1.2",
+                            "createdAt": ts_2022,
+                            "updatedAt": ts_2026,
+                            "tableFormat": "VPX",
+                        }
+                    ],
+                },
+                {
+                    "id": "g_zeta",
+                    "name": "Zeta Pinball",
+                    "manufacturer": "Williams",
+                    "year": 1999,
+                    "tableFiles": [
+                        {
+                            "id": "tf_zeta",
+                            "authors": ["Author2"],
+                            "version": "2.0",
+                            "createdAt": 1704067200000,  # 2024-01-01
+                            "updatedAt": 1704067200000,
+                            "tableFormat": "VPX",
+                        }
+                    ],
+                },
+                {
+                    "id": "g_beta",
+                    "name": "Beta Pinball",
+                    "manufacturer": "Stern",
+                    "year": 1995,
+                    "tableFiles": [
+                        {
+                            "id": "tf_beta",
+                            "authors": ["Author3"],
+                            "version": "1.0",
+                            "updatedAt": 1735689600000,  # 2025-01-01 (no createdAt -> fallback)
+                            "tableFormat": "VPX",
+                        }
+                    ],
+                },
+            ]
+        )
+        alpha_det = rc3_cat.format_game_details(rc3_cat.get_game("g_alpha"))
+        assert alpha_det["table_files"][0]["release_date"] == ts_2022, alpha_det["table_files"][0]
+        assert alpha_det["table_files"][0]["updated_at"] == ts_2022, alpha_det["table_files"][0]
+        beta_det = rc3_cat.format_game_details(rc3_cat.get_game("g_beta"))
+        assert beta_det["table_files"][0]["release_date"] == 1735689600000, beta_det["table_files"][0]
+
+        # 25c. Separated VPSReleaseDate vs VPSInstalledAt round-trip and status evaluation
+        rc3_info_path = v13_root / "rc3_link_test.info"
+        today_ms = 1798502400000  # 2026-12-29T00:00:00Z
+        write_info_vps_link(
+            rc3_info_path,
+            title="Alpha Pinball",
+            vps_id="g_alpha",
+            vps_file_id="tf_alpha",
+            version="1.2",
+            release_date=ts_2022,
+            installed_at=today_ms,
+        )
+        raw_rc3_info = json.loads(rc3_info_path.read_text(encoding="utf-8"))
+        assert raw_rc3_info["Info"]["VPSReleaseDate"] == ts_2022, raw_rc3_info
+        assert raw_rc3_info["Info"]["VPSInstalledAt"] == today_ms, raw_rc3_info
+        parsed_rc3_info = read_info_vps_fields(rc3_info_path)
+        assert parsed_rc3_info["release_date"] == ts_2022, parsed_rc3_info
+        assert parsed_rc3_info["installed_at"] == today_ms, parsed_rc3_info
+        st_rc3_cur = evaluate_table_vps_status(
+            rc3_cat,
+            vps_id="g_alpha",
+            vps_file_id="tf_alpha",
+            installed_version=parsed_rc3_info["version"],
+            installed_release_date=parsed_rc3_info["release_date"],
+            installed_at=parsed_rc3_info["installed_at"],
+        )
+        assert st_rc3_cur["status"] == "up-to-date", st_rc3_cur
+        assert st_rc3_cur["matched_update_available"] is False, st_rc3_cur
+
+        # 25d. format_info_title idempotency for library, strict, and preserve
+        taf_strict = "The Addams Family (Bally 1992)"
+        taf_lib = "Addams Family, The (Bally 1992)"
+        assert format_info_title(taf_strict, "library") == taf_lib
+        assert format_info_title(taf_lib, "library") == taf_lib
+        assert format_info_title(taf_lib, "strict") == taf_strict
+        assert format_info_title(taf_strict, "strict") == taf_strict
+        assert format_info_title(taf_strict, "preserve") == taf_strict
+        assert format_info_title(taf_lib, "preserve") == taf_lib
+
+        noes_strict = "A Nightmare on Elm Street"
+        noes_lib = "Nightmare on Elm Street, A"
+        assert format_info_title(noes_strict, "library") == noes_lib
+        assert format_info_title(noes_lib, "library") == noes_lib
+        assert format_info_title(noes_lib, "strict") == noes_strict
+        assert format_info_title(noes_strict, "strict") == noes_strict
+        assert format_info_title(noes_strict, "preserve") == noes_strict
+        assert format_info_title(noes_lib, "preserve") == noes_lib
+
+        # 25e. extract_script_version_hints
+        sample_ver_script = (
+            "' VPX 10.9\n"
+            "' Visual Pinball X 10.9.0 RC4\n"
+            "' LoadVPM \"01560000\", \"WPC.VBS\", 3.55\n"
+            "' Version 2.1\n"
+            'Const TableVersion = "1.3"\n'
+            'Const VPMVersion = "3.55"\n'
+            "Sub Table1_Init()\n"
+            '    LoadVPM "01560000", "WPC.VBS", 3.55\n'
+            "End Sub\n"
+        )
+        ver_hints = extract_script_version_hints(sample_ver_script)
+        assert "1.3 (Const TableVersion)" in ver_hints, ver_hints
+        assert "Version 2.1 (header comment)" in ver_hints, ver_hints
+        assert all("10.9" not in h and "LoadVPM" not in h and "3.55" not in h for h in ver_hints), ver_hints
+
+        # 25f. VpsCatalog.search_games(sort_by=...)
+        by_name = [g["id"] for g in rc3_cat.search_games("", table_format="VPX", sort_by="name")]
+        assert by_name == ["g_alpha", "g_beta", "g_zeta"], by_name
+        by_year = [g["id"] for g in rc3_cat.search_games("", table_format="VPX", sort_by="year")]
+        assert by_year == ["g_zeta", "g_beta", "g_alpha"], by_year
+        by_rel = [g["id"] for g in rc3_cat.search_games("", table_format="VPX", sort_by="release_date")]
+        assert by_rel == ["g_beta", "g_zeta", "g_alpha"], by_rel
+
+        # 25g. Color/variant ROM preservation on upgrade & title_sort_style="library" in .info
+        acdc_dest = v13_root / "acdc_upgrade_tables"
+        acdc_folder = "AC-DC (Stern 2012)"
+        acdc_dir = acdc_dest / acdc_folder
+        (acdc_dir / "pinmame" / "roms").mkdir(parents=True, exist_ok=True)
+        (acdc_dir / "serum" / "acd_170hc").mkdir(parents=True, exist_ok=True)
+        (acdc_dir / "pinmame" / "roms" / "acd_170hc.zip").write_bytes(b"PK\x05\x06" + b"\x00" * 18)
+        (acdc_dir / "serum" / "acd_170hc" / "acd_170hc.cRZ").write_bytes(b"serum-color")
+        old_acdc_vpx = build_compound_file(
+            {
+                "TableInfo": {"TableName": "The AC-DC Table".encode("utf-16-le")},
+                "GameStg": {"GameData": b'Const cGameName = "acd_170hc"\n'},
+            }
+        )
+        (acdc_dir / f"{acdc_folder}.vpx").write_bytes(old_acdc_vpx)
+
+        new_acdc_vpx = build_compound_file(
+            {
+                "TableInfo": {"TableName": "The AC-DC Table".encode("utf-16-le")},
+                "GameStg": {"GameData": b'Const cGameName = "acd_170h"\n'},
+            }
+        )
+        new_acdc_src = v13_root / "AC-DC VPW v2.0.vpx"
+        new_acdc_src.write_bytes(new_acdc_vpx)
+        acdc_staged, acdc_warn = classify_staged_paths([new_acdc_src], staging_root=v13_root / "acdc_stage")
+        assert not acdc_warn and len(acdc_staged) == 1, acdc_warn
+
+        acdc_plan = plan_table_install(
+            acdc_dest,
+            acdc_staged,
+            existing_folder=acdc_folder,
+            vps_meta={
+                "title": "The AC-DC Table",
+                "version": "2.0",
+                "release_date": ts_2022,
+                "installed_at": today_ms,
+            },
+            preserve_existing_rom=True,
+            title_sort_style="library",
+        )
+        offer = acdc_plan["rom_variant_offer"]
+        assert offer is not None, acdc_plan
+        assert offer["script_rom"] == "acd_170h" and offer["existing_rom"] == "acd_170hc", offer
+        assert offer["active"] is True and offer["has_colorization"] is True and offer["has_rom_zip"] is True, offer
+
+        acdc_res = execute_table_install(acdc_plan, run_scoreview_setup=False)
+        assert acdc_res["ok"] is True, acdc_res
+        alias_txt = (acdc_dir / "pinmame" / "alias.txt").read_text(encoding="utf-8")
+        assert "acd_170h,acd_170hc" in alias_txt, alias_txt
+        assert (acdc_dir / "AC-DC VPW v2.0.vpx").read_bytes() == new_acdc_vpx
+        acdc_info_doc = json.loads((acdc_dir / f"{acdc_folder}.info").read_text(encoding="utf-8"))
+        assert acdc_info_doc["Info"]["Title"] == "AC-DC Table, The", acdc_info_doc
     print("self-test passed")
     return 0

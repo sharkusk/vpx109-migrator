@@ -79,6 +79,7 @@
   .banner-ok { background:rgba(63,185,80,.13); border:1px solid rgba(63,185,80,.35); color:#7ee787; }
   .banner-err { background:rgba(248,81,73,.14); border:1px solid rgba(248,81,73,.4); color:#ffa198; }
   .banner-info { background:rgba(88,166,255,.12); border:1px solid rgba(88,166,255,.3); color:#9ecbff; }
+  .banner-warn { background:rgba(227,179,65,.14); border:1px solid rgba(227,179,65,.42); color:#f2cc60; }
   .cards { display:grid; grid-template-columns:repeat(auto-fit,minmax(145px,1fr)); gap:10px; margin-bottom:14px; }
   .card { background:var(--card); border:1px solid var(--border); border-radius:8px; padding:11px 12px; }
   .card .num { font-size:21px; font-weight:700; }
@@ -497,7 +498,7 @@
     .m109-split { grid-template-columns:1fr; }
     .m109-inspector { position:static; max-height:none; }
     .m109-master-table { max-height:420px; }
-    .inst-split { grid-template-columns:1fr; }
+    .inst-work-split { grid-template-columns:1fr; }
   }
 
   /* v1.3.0 VPS Tracking, Guided Installer, and Two-Way Media Sync */
@@ -584,15 +585,24 @@
   .vps-manual-box {
     margin-top:10px; background:var(--card2); border:1px solid var(--border); border-radius:8px; padding:10px 12px;
   }
+  .vps-match-fields-grid {
+    display:grid; grid-template-columns:repeat(auto-fit, minmax(180px, 1fr)); gap:10px;
+  }
 
   .inst-paths-grid {
     display:grid; grid-template-columns:repeat(auto-fit, minmax(260px, 1fr)); gap:10px;
   }
-  .inst-split {
-    display:grid; grid-template-columns:minmax(0, 1.02fr) minmax(0, 1.18fr); gap:12px; align-items:start;
+  .inst-catalog-controls {
+    display:flex; gap:8px; flex-wrap:wrap; align-items:center;
+  }
+  .inst-catalog-controls input[type=search] {
+    flex:1 1 240px; min-width:200px;
+  }
+  .inst-work-split {
+    display:grid; grid-template-columns:minmax(0, 0.96fr) minmax(0, 1.04fr); gap:12px; align-items:start;
   }
   .inst-vps-results {
-    display:flex; flex-direction:column; gap:6px; max-height:310px; overflow-y:auto;
+    display:flex; flex-direction:column; gap:5px; max-height:220px; overflow-y:auto;
     background:var(--card2); border:1px solid var(--border); border-radius:8px; padding:6px;
   }
   .inst-game-row {
@@ -603,7 +613,7 @@
   .inst-game-row:hover { border-color:#4b5d7a; background:#1c2432; }
   .inst-game-row.active { border-color:var(--accent); background:rgba(88,166,255,.12); }
   .inst-vps-detail {
-    margin-top:10px; background:var(--card2); border:1px solid var(--border); border-radius:8px; padding:10px 12px;
+    background:var(--card2); border:1px solid var(--border); border-radius:8px; padding:10px 12px;
     display:flex; flex-direction:column; gap:8px;
   }
   .inst-rel-card {
@@ -612,7 +622,22 @@
   }
   .inst-comp-tabs { display:flex; flex-wrap:wrap; gap:5px; }
   .inst-comp-list {
-    display:flex; flex-direction:column; gap:5px; max-height:190px; overflow-y:auto;
+    display:flex; flex-direction:column; gap:5px; max-height:210px; overflow-y:auto;
+  }
+  .inst-complete-card {
+    background:rgba(63,185,80,.10); border:1px solid rgba(63,185,80,.42); border-radius:8px;
+    padding:12px 14px; margin-bottom:10px; display:flex; flex-direction:column; gap:8px; font-size:12.5px;
+  }
+  .inst-complete-head {
+    display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;
+    color:#7ee787; font-size:14px; font-weight:700;
+  }
+  .inst-complete-grid {
+    display:grid; grid-template-columns:repeat(auto-fit, minmax(180px, 1fr)); gap:6px 12px;
+    background:rgba(15,19,26,.55); border:1px solid #22382b; border-radius:6px; padding:8px 10px;
+  }
+  .inst-rom-variant-box {
+    border-color:rgba(88,166,255,.45); background:rgba(88,166,255,.08);
   }
 
   .inst-watch-bar {

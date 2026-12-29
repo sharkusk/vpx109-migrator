@@ -29,6 +29,7 @@ from .popper import (
     load_popper_games,
     merge_table_info,
 )
+from .vps import format_info_title
 
 IMAGE_EXTENSIONS: frozenset[str] = frozenset(
     {".png", ".apng", ".jpg", ".jpeg", ".webp", ".gif", ".bmp"}
@@ -165,6 +166,7 @@ class MediaSyncPlan:
     direction: str = "both"
     conflict_policy: str = "newest"
     archive_superseded: bool = True
+    title_sort_style: str = "preserve"
     items: list[MediaSyncItem] = field(default_factory=list)
     tables_scanned: int = 0
     warnings: list[str] = field(default_factory=list)
@@ -650,6 +652,7 @@ def _plan_table_metadata_item(
     direction: str,
     conflict_policy: str,
     used_ids: set[str],
+    title_sort_style: str = "preserve",
 ) -> MediaSyncItem | None:
     """Plan optional ``<FolderName>.info`` <-> ``PUPDatabase.db`` metadata sync for one table."""
 
@@ -677,7 +680,13 @@ def _plan_table_metadata_item(
 
     if has_record and not has_info:
         if direction in {"both", "to_109"}:
-            merged_text, _ = merge_table_info(None, record, folder_name or vpx_stem, rom)
+            merged_text, _ = merge_table_info(
+                None,
+                record,
+                folder_name or vpx_stem,
+                rom,
+                title_sort_style=title_sort_style,
+            )
             return MediaSyncItem(
                 id=item_id,
                 table_folder=folder_name,
@@ -722,7 +731,11 @@ def _plan_table_metadata_item(
         )
 
     merged_text, info_changed = merge_table_info(
-        existing_text, record, folder_name or vpx_stem, rom
+        existing_text,
+        record,
+        folder_name or vpx_stem,
+        rom,
+        title_sort_style=title_sort_style,
     )
     parsed_info = _parse_info_json(info_path) or {}
     db_updates = _info_to_popper_updates(parsed_info)
@@ -835,6 +848,7 @@ def plan_two_way_media_sync(
     archive_superseded: bool = True,
     only_stems: Sequence[str] = (),
     include_metadata: bool = False,
+    title_sort_style: str = "preserve",
 ) -> MediaSyncPlan:
     """Plan bidirectional media (and optional ``.info`` metadata) sync between Popper and VPX 10.9.
 
@@ -866,6 +880,10 @@ def plan_two_way_media_sync(
     )
     popper_folder_cache: dict[str, tuple[Path | None, dict[str, list[Path]]]] = {}
 
+    norm_title_style = (title_sort_style or "preserve").strip().casefold()
+    if norm_title_style not in {"preserve", "library", "strict"}:
+        norm_title_style = "preserve"
+
     plan = MediaSyncPlan(
         dest_tables=dest_tables,
         popper_media=popper_media,
@@ -873,6 +891,7 @@ def plan_two_way_media_sync(
         direction=norm_dir,
         conflict_policy=norm_policy,
         archive_superseded=bool(archive_superseded),
+        title_sort_style=norm_title_style,
     )
 
     used_ids: set[str] = set()
@@ -1212,6 +1231,7 @@ def plan_two_way_media_sync(
                 direction=norm_dir,
                 conflict_policy=norm_policy,
                 used_ids=used_ids,
+                title_sort_style=norm_title_style,
             )
             if meta_item is not None:
                 plan.items.append(meta_item)
@@ -1347,12 +1367,19 @@ def execute_two_way_media_sync(
     *,
     selected_ids: Sequence[str] | None = None,
     dry_run: bool = False,
+    title_sort_style: str = "preserve",
 ) -> MediaSyncResult:
     """Execute all (or selected) planned media copies, archives, and metadata updates."""
 
     result = MediaSyncResult(dry_run=dry_run)
     selected_set = set(selected_ids) if selected_ids is not None else None
     popper_db_items: list[MediaSyncItem] = []
+    req_style = (title_sort_style or "preserve").strip().casefold()
+    eff_title_style = (
+        req_style
+        if req_style in {"library", "strict"}
+        else getattr(plan, "title_sort_style", "preserve")
+    )
 
     for item in plan.items:
         if selected_set is not None and item.id not in selected_set:
@@ -1468,6 +1495,20 @@ def execute_two_way_media_sync(
                 continue
             try:
                 merged_text = str(item.metadata_payload.get("merged_text") or "")
+                if eff_title_style in {"library", "strict"} and merged_text.strip():
+                    try:
+                        parsed_doc = json.loads(merged_text)
+                        if isinstance(parsed_doc, dict) and isinstance(parsed_doc.get("Info"), dict):
+                            cur_title = parsed_doc["Info"].get("Title")
+                            if isinstance(cur_title, str) and cur_title.strip():
+                                new_title = format_info_title(cur_title, eff_title_style)
+                                if new_title and new_title != cur_title:
+                                    parsed_doc["Info"]["Title"] = new_title
+                                    merged_text = (
+                                        json.dumps(parsed_doc, indent=2, ensure_ascii=False) + "\n"
+                                    )
+                    except (ValueError, TypeError):
+                        pass
                 _atomic_write_bytes(item.dest_path, merged_text.encode("utf-8"))
                 result.metadata_updated_info += 1
             except OSError as exc:

@@ -143,6 +143,7 @@ from .script_parser import (
     extract_biff_code,
     extract_script,
     extract_script_ole,
+    extract_script_version_hints,
     extract_script_vpxtool,
     find_vpxtool,
     logical_lines,
@@ -431,6 +432,7 @@ from .vps import (
     VpsCatalog,
     default_vps_cache_dir,
     evaluate_table_vps_status,
+    format_info_title,
     refresh_vps_db,
     suggest_vps_matches,
 )

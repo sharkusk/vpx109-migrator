@@ -1452,7 +1452,7 @@ def _table_file_transfers(
     _plan_user_files(plan, cabinet, info)
     if cabinet.copy_media:
         _plan_media(plan, cabinet, popper)
-    _plan_info(plan, popper)
+    _plan_info(plan, popper, title_sort_style=cabinet.title_sort_style)
     _plan_vpreg(plan, cabinet, info, popper)
     return plan.transfers
 
@@ -1580,7 +1580,12 @@ def _plan_vpreg(
     _add(plan, "CREATE", None, dest, "vpreg", "empty registry")
 
 
-def _plan_info(plan: TablePlan, popper: PopperRecord | None) -> None:
+def _plan_info(
+    plan: TablePlan,
+    popper: PopperRecord | None,
+    *,
+    title_sort_style: str = "preserve",
+) -> None:
     """Write ``<TableName>.info`` unless the table already ships one."""
 
     dest = plan.dest_dir / f"{plan.stem}.info"
@@ -1588,7 +1593,7 @@ def _plan_info(plan: TablePlan, popper: PopperRecord | None) -> None:
     for transfer in plan.transfers:
         if transfer.kind == "info" or str(transfer.dest).casefold() == dest_key:
             return
-    document = build_table_info(popper, plan.stem, plan.rom)
+    document = build_table_info(popper, plan.stem, plan.rom, title_sort_style=title_sort_style)
     plan.transfers.append(Transfer("CREATE", None, dest, "info", document))
 
 
@@ -2540,6 +2545,7 @@ class Cabinet:
     pup_overrides: dict[str, str] = field(default_factory=dict)
     copy_media: bool = True
     update_media: bool = False
+    title_sort_style: str = "preserve"
     prefer_vpxtool: bool = False
     pac_key: str = ""
     pac_key_source: str = ""
@@ -2771,6 +2777,7 @@ class Cabinet:
             ),
             copy_media=copy_media,
             update_media=bool(getattr(args, "update_media", False)),
+            title_sort_style=str(getattr(args, "title_sort_style", "preserve") or "preserve"),
             prefer_vpxtool=bool(args.vpxtool),
         )
         if not media_only:
@@ -2908,7 +2915,13 @@ def plan_media_only(
                 existing_text = read_text(info_dest)
             except OSError:
                 existing_text = None
-            merged_json, changed = merge_table_info(existing_text, popper, plan.stem, rom_val)
+            merged_json, changed = merge_table_info(
+                existing_text,
+                popper,
+                plan.stem,
+                rom_val,
+                title_sort_style=cabinet.title_sort_style,
+            )
             if changed:
                 plan.transfers.append(
                     Transfer(
@@ -2921,7 +2934,9 @@ def plan_media_only(
                     )
                 )
         else:
-            document = build_table_info(popper, plan.stem, rom_val)
+            document = build_table_info(
+                popper, plan.stem, rom_val, title_sort_style=cabinet.title_sort_style
+            )
             plan.transfers.append(Transfer("CREATE", None, info_dest, "info", document))
     lp_cnt, lp_max, lp_rel = check_plan_path_lengths(
         plan,

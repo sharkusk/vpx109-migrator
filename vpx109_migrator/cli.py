@@ -159,6 +159,13 @@ def build_parser() -> argparse.ArgumentParser:
         help="Also migrate tables named in Popper's IgnoreFileScan list (--include-tests is the old name)",
     )
     parser.add_argument("--no-media", action="store_true", help="Skip copying Popper media into each table's medias/ folder (useful when Popper keeps reading POPMedia)")
+    parser.add_argument(
+        "--title-style",
+        dest="title_sort_style",
+        choices=("preserve", "library", "strict"),
+        default="preserve",
+        help="Title formatting for .info files: preserve existing, library ('Addams Family, The'), or strict A-Z ('The Addams Family')",
+    )
     parser.add_argument("--media-only", action="store_true", help="Sync Popper media and refresh .info metadata/stats into already-migrated folders under --dest-tables (fast; works even after --move)")
     parser.add_argument("--update-media", action="store_true", help="When syncing media (e.g. --media-only), replace existing medias/ files if the Popper copy is newer or a different size")
     parser.add_argument("--skip-menu-media", action="store_true", help="Skip Popper's Menu media folder instead of copying per-table Menu videos")
