@@ -5445,14 +5445,18 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
     return Number.isFinite(ms) ? ms : null;
   }
 
+  function cleanVerPrefixJS(v) {
+    return String(v || '').trim().replace(/^(?:ver(?:sion)?|v)\s*\.?\s*(?=\d)/i, '').trim();
+  }
+
   function formatVerBadge(v) {
-    const s = String(v || '').trim();
+    const s = cleanVerPrefixJS(v);
     if (!s) return '';
     return /^[0-9]/.test(s) ? `v${s}` : s;
   }
 
   function normVerJS(v) {
-    return String(v || '').trim().replace(/^[vV]+/, '').trim().toLowerCase();
+    return cleanVerPrefixJS(v).replace(/\s+/g, ' ').toLowerCase();
   }
 
   function isPopperConfigured() {
@@ -5692,7 +5696,7 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
       vpsMatchCtx.selectedReleaseDateMs = relMs;
       vpsMatchCtx.selectedReleaseDateStr = relStr;
       if (forceOverwrite) {
-        if (verInp) verInp.value = chosen.version || '';
+        if (verInp) verInp.value = cleanVerPrefixJS(chosen.version || '');
         if (relDateInp) relDateInp.value = relStr;
       }
     } else {
@@ -5808,7 +5812,7 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
     const relDateInp = document.getElementById('vps-match-release-date');
     const instDateInp = document.getElementById('vps-match-install-date');
     const popChk = document.getElementById('vps-match-popper-chk');
-    if (verInp) verInp.value = vs.installed_version || '';
+    if (verInp) verInp.value = cleanVerPrefixJS(vs.installed_version || '');
     const origRelMs = vs.release_date ?? vs.installed_updated_at ?? null;
     const origRelStr = formatEpochDate(origRelMs);
     if (relDateInp) relDateInp.value = origRelStr;
@@ -5853,7 +5857,7 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
       if (details) {
         renderVpsMatchContextCard(tbl, details);
         if (verInp && !verInp.value.trim() && details.popper_info && details.popper_info.found) {
-          const popVer = details.popper_info.version || details.popper_info.game_ver || '';
+          const popVer = cleanVerPrefixJS(details.popper_info.version || details.popper_info.game_ver || '');
           if (popVer) verInp.value = popVer;
         }
       }
@@ -5895,7 +5899,7 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
     const pi = (det.popper_info && det.popper_info.found) ? det.popper_info : {};
     const verInp = document.getElementById('vps-match-ver');
     const instDateInp = document.getElementById('vps-match-install-date');
-    if (verInp) verInp.value = vi.TableVersion || im.Version || pi.version || pi.game_ver || '';
+    if (verInp) verInp.value = cleanVerPrefixJS(vi.TableVersion || im.Version || pi.version || pi.game_ver || '');
     if (instDateInp) instDateInp.value = formatEpochDate(det.vpx_mtime) || '';
     verInp?.focus();
   });

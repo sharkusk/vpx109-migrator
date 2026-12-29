@@ -169,9 +169,16 @@ def _is_vr_only(table_file: dict[str, Any]) -> bool:
     return False
 
 
+def clean_version_prefix(version: str) -> str:
+    """Strip a leading ``v``/``ver``/``version`` prefix before a digit, preserving any suffix."""
+    text = (version or "").strip()
+    if not text:
+        return ""
+    return re.sub(r"^(?:ver(?:sion)?|v)\s*\.?\s*(?=\d)", "", text, flags=re.IGNORECASE).strip()
+
+
 def _normalize_version(version: str) -> str:
-    text = (version or "").strip().casefold()
-    text = re.sub(r"^(?:ver(?:sion)?|v)\s*\.?\s*(?=\d)", "", text)
+    text = clean_version_prefix(version).casefold()
     text = re.sub(r"\s+", " ", text)
     return text
 
@@ -1414,7 +1421,7 @@ def write_info_vps_link(
     else:
         info.pop("VPSFileId", None)
 
-    clean_version = _str(version)
+    clean_version = clean_version_prefix(_str(version))
     if clean_version:
         info["Version"] = clean_version
     elif manual_version:

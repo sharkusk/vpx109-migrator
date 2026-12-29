@@ -26,7 +26,7 @@ from .models import (
     read_text,
     source_key,
 )
-from .vps import format_info_title
+from .vps import clean_version_prefix, format_info_title
 
 @dataclass
 class PopperRecord:
@@ -313,7 +313,7 @@ def build_table_info(
         if record.theme:
             info["Theme"] = record.theme
         if record.version:
-            info["Version"] = record.version
+            info["Version"] = clean_version_prefix(record.version)
     if rom:
         info["ROM"] = rom
     document: dict[str, object] = {"Info": info}
@@ -2044,8 +2044,9 @@ def upsert_popper_109_game(
     desired_updates: dict[str, Any] = {}
     if "gamefilename" in col_map:
         desired_updates[col_map["gamefilename"]] = rel_filename
-    if version and "gamever" in col_map:
-        desired_updates[col_map["gamever"]] = version
+    clean_ver = clean_version_prefix(version)
+    if clean_ver and "gamever" in col_map:
+        desired_updates[col_map["gamever"]] = clean_ver
     if authors_str and "author" in col_map:
         desired_updates[col_map["author"]] = authors_str
     if vps_id and "webgameid" in col_map:

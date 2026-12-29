@@ -29,7 +29,7 @@ from .popper import (
     load_popper_games,
     merge_table_info,
 )
-from .vps import format_info_title
+from .vps import clean_version_prefix, format_info_title
 
 IMAGE_EXTENSIONS: frozenset[str] = frozenset(
     {".png", ".apng", ".jpg", ".jpeg", ".webp", ".gif", ".bmp"}
@@ -623,7 +623,7 @@ def _info_to_popper_updates(doc: dict[str, Any]) -> dict[str, Any]:
     if isinstance(info.get("Theme"), str) and info["Theme"].strip():
         updates["GameTheme"] = info["Theme"].strip()
     if isinstance(info.get("Version"), str) and info["Version"].strip():
-        updates["GAMEVER"] = info["Version"].strip()
+        updates["GAMEVER"] = clean_version_prefix(info["Version"])
     if isinstance(info.get("ROM"), str) and info["ROM"].strip():
         updates["ROM"] = info["ROM"].strip()
     if isinstance(user.get("Tags"), list):

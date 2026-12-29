@@ -5408,5 +5408,13 @@ def run_self_test() -> int:
         fp_t = scanned_fp["Aerosmith (Original 2019)"]
         assert fp_t.rom == "frpwr_l7", fp_t
         assert fp_t.rom_variant_offer is None, fp_t.rom_variant_offer
+
+        # 25k. clean_version_prefix strips leading 'v'/'ver' before a digit while preserving author suffixes
+        from ..vps import clean_version_prefix
+        assert clean_version_prefix("v1.1") == "1.1"
+        assert clean_version_prefix("V1.4.2b") == "1.4.2b"
+        assert clean_version_prefix("ver. 2.0 VPW Mod") == "2.0 VPW Mod"
+        assert clean_version_prefix("1.3 RC4") == "1.3 RC4"
+        assert clean_version_prefix("Final") == "Final"
     print("self-test passed")
     return 0
