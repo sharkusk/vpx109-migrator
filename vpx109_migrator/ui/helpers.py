@@ -269,6 +269,7 @@ def _default_options() -> dict[str, Any]:
         "remove_pac": True,
         "html_report": True,
         "title_sort_style": "preserve",
+        "library_sort_tables": False,
         "vps_sync_fields": list(core.DEFAULT_VPS_SYNC_FIELDS),
         "vps_fill_blank_only": False,
     }
@@ -294,6 +295,7 @@ def _merge_options(base: dict[str, Any], incoming: dict[str, Any]) -> dict[str, 
     opts["hardlink_media"] = bool(opts.get("hardlink_media", False))
     ts = str(opts.get("title_sort_style") or "preserve").strip().casefold()
     opts["title_sort_style"] = ts if ts in {"preserve", "library", "strict"} else "preserve"
+    opts["library_sort_tables"] = bool(opts.get("library_sort_tables", False))
     if "vps_sync_fields" in incoming:
         opts["vps_sync_fields"] = core.normalize_vps_sync_fields(incoming.get("vps_sync_fields"))
     else:

@@ -841,6 +841,11 @@ def make_handler(state: MigratorAppState, shutdown_fn: Any) -> type[BaseHTTPRequ
                         watch_downloads=bool(body.get("watch_downloads", False)),
                         preserve_existing_rom=bool(body.get("preserve_existing_rom", True)),
                         rom_alias_target=str(body.get("rom_alias_target") or ""),
+                        library_sort_tables=(
+                            bool(body["library_sort_tables"])
+                            if ("library_sort_tables" in body and body["library_sort_tables"] is not None)
+                            else None
+                        ),
                         paths=[str(p) for p in (paths_arg or [])],
                     )
                     self._send_json(res)
@@ -885,6 +890,9 @@ def make_handler(state: MigratorAppState, shutdown_fn: Any) -> type[BaseHTTPRequ
                                     sess["last_plan"] = None
                                 if "rom_alias_target" in body:
                                     sess["rom_alias_target"] = str(body.get("rom_alias_target") or "").strip()
+                                    sess["last_plan"] = None
+                                if "library_sort_tables" in body and body["library_sort_tables"] is not None:
+                                    sess["library_sort_tables"] = bool(body["library_sort_tables"])
                                     sess["last_plan"] = None
                                 if "mode" in body:
                                     m_val = str(body.get("mode") or "new").strip().casefold()
@@ -941,6 +949,11 @@ def make_handler(state: MigratorAppState, shutdown_fn: Any) -> type[BaseHTTPRequ
                         preserve_existing_rom=bool(body.get("preserve_existing_rom", True)),
                         rom_alias_target=body.get("rom_alias_target") if "rom_alias_target" in body else None,
                         title_sort_style=(str(body.get("title_sort_style") or "").strip() or None),
+                        library_sort_tables=(
+                            bool(body["library_sort_tables"])
+                            if ("library_sort_tables" in body and body["library_sort_tables"] is not None)
+                            else None
+                        ),
                         sync_fields=(
                             core.normalize_vps_sync_fields(body["sync_fields"])
                             if ("sync_fields" in body and body["sync_fields"] is not None)
@@ -984,6 +997,11 @@ def make_handler(state: MigratorAppState, shutdown_fn: Any) -> type[BaseHTTPRequ
                         preserve_existing_rom=bool(body.get("preserve_existing_rom", True)),
                         rom_alias_target=body.get("rom_alias_target") if "rom_alias_target" in body else None,
                         title_sort_style=(str(body.get("title_sort_style") or "").strip() or None),
+                        library_sort_tables=(
+                            bool(body["library_sort_tables"])
+                            if ("library_sort_tables" in body and body["library_sort_tables"] is not None)
+                            else None
+                        ),
                         sync_fields=(
                             core.normalize_vps_sync_fields(body["sync_fields"])
                             if ("sync_fields" in body and body["sync_fields"] is not None)
@@ -1004,6 +1022,44 @@ def make_handler(state: MigratorAppState, shutdown_fn: Any) -> type[BaseHTTPRequ
                     return
                 if path in {"/api/install/session/stop", "/api/install/session/clear"}:
                     self._send_json(state.install_session_stop())
+                    return
+                if path == "/api/manage109/rename/preview":
+                    stems_arg = body.get("stems")
+                    if stems_arg is not None and not isinstance(stems_arg, list):
+                        raise ValueError("stems must be a list.")
+                    res = state.manage109_rename_preview(
+                        mode=str(body.get("mode") or "bulk"),
+                        style=str(body.get("style") or "library"),
+                        stems=[str(s) for s in stems_arg] if stems_arg is not None else None,
+                        old_folder=str(body.get("old_folder") or ""),
+                        new_folder=str(body.get("new_folder") or ""),
+                        rename_table_media=bool(body.get("rename_table_media", True)),
+                        rename_popper_media=bool(body.get("rename_popper_media", True)),
+                        update_info=bool(body.get("update_info", True)),
+                        title_sort_style=(str(body.get("title_sort_style") or "").strip() or None),
+                    )
+                    self._send_json(res)
+                    return
+                if path == "/api/manage109/rename/execute":
+                    stems_arg = body.get("stems")
+                    if stems_arg is not None and not isinstance(stems_arg, list):
+                        raise ValueError("stems must be a list.")
+                    sel_arg = body.get("selected_folders")
+                    if sel_arg is not None and not isinstance(sel_arg, list):
+                        raise ValueError("selected_folders must be a list.")
+                    res = state.manage109_rename_execute(
+                        mode=str(body.get("mode") or "bulk"),
+                        style=str(body.get("style") or "library"),
+                        stems=[str(s) for s in stems_arg] if stems_arg is not None else None,
+                        old_folder=str(body.get("old_folder") or ""),
+                        new_folder=str(body.get("new_folder") or ""),
+                        selected_folders=[str(s) for s in sel_arg] if sel_arg is not None else None,
+                        rename_table_media=bool(body.get("rename_table_media", True)),
+                        rename_popper_media=bool(body.get("rename_popper_media", True)),
+                        update_info=bool(body.get("update_info", True)),
+                        title_sort_style=(str(body.get("title_sort_style") or "").strip() or None),
+                    )
+                    self._send_json(res)
                     return
                 if path == "/api/manage109/media-sync/preview":
                     stems_arg = body.get("stems")

@@ -905,6 +905,7 @@ def suggest_folder_name(
     manufacturer: str = "",
     year: int | None = None,
     vpx_stem: str = "",
+    library_sort: bool = False,
 ) -> str:
     """Build canonical ``Table Name (Manufacturer Year)`` folder name."""
 
@@ -927,6 +928,8 @@ def suggest_folder_name(
     else:
         candidate = base
 
+    if library_sort:
+        candidate = format_info_title(candidate, "library")
     return sanitize_folder_name(candidate)
 
 
@@ -1768,6 +1771,7 @@ def plan_table_install(
     preserve_existing_rom: bool = True,
     rom_alias_target: str = "",
     title_sort_style: str = "preserve",
+    library_sort_tables: bool = False,
     sync_fields: Sequence[str] | None = None,
     fill_blank_only: bool = False,
     hardlink_media: bool = False,
@@ -1810,6 +1814,7 @@ def plan_table_install(
                 if staged_vpx is not None
                 else (staged_dif.source_path.stem if staged_dif is not None else "")
             ),
+            library_sort=bool(library_sort_tables),
         )
     else:
         fallback_stem = (
@@ -2398,6 +2403,8 @@ def plan_table_install(
     eff_release_date = str(meta.get("release_date") or existing_info.get("release_date") or "").strip()
     eff_installed_at = meta.get("installed_at") if meta.get("installed_at") is not None else existing_info.get("installed_at")
     eff_title_sort_style = str(title_sort_style or "preserve").strip() or "preserve"
+    if library_sort_tables and eff_title_sort_style.casefold() == "preserve":
+        eff_title_sort_style = "library"
     eff_game_type = str(meta.get("game_type") or meta.get("type") or "").strip()
     raw_theme = meta.get("theme")
     if isinstance(raw_theme, (list, tuple)):

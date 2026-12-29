@@ -265,6 +265,7 @@
       const hasPac = Boolean((appState && appState.has_pac_key) || getPacKey());
       const pacLbl = hasPac ? `Ready${appState && appState.pac_key_source ? ` (${appState.pac_key_source})` : ''}` : 'Not set';
       const hlMedia = Boolean((document.getElementById('opt-hardlink_media') || {}).checked);
+      const libSort = Boolean((document.getElementById('opt-library_sort_tables') || {}).checked);
       migDefEl.innerHTML =
         `<strong>Profile:</strong> ${esc(profLbl)} &middot; ` +
         `<strong>PuP-Off Fallback:</strong> ${esc(pupOffLbl)} &middot; ` +
@@ -272,6 +273,7 @@
         `<strong>DMD Origin:</strong> <code>${esc(dmdOrig)}</code> &middot; ` +
         `<strong>Title Order:</strong> ${esc(titleLbl)} &middot; ` +
         `<strong>PAC Key:</strong> ${esc(pacLbl)}` +
+        (libSort ? ' &middot; <strong>Library Sort</strong>' : '') +
         (hlMedia ? ' &middot; <strong>Hardlink media</strong>' : '');
     }
     if (typeof syncInstallPopperToggle === 'function') {
@@ -413,6 +415,7 @@
       generate_nix: fulldmdMode === 'nix',
       dmd_origin: ((document.getElementById('opt-dmd_origin') || {}).value || '').trim(),
       parked_b2s: parked,
+      library_sort_tables: Boolean((document.getElementById('opt-library_sort_tables') || {}).checked),
       title_sort_style: getTitleSortStyle(),
       html_report: Boolean((document.getElementById('opt-html_report') || {}).checked ?? true),
       vps_sync_fields: getSettingsVpsSyncFields(),
@@ -436,10 +439,11 @@
       const card = r.closest('.mode-card');
       if (card) card.classList.toggle('active', r.checked);
     });
-    for (const k of ['copy_media', 'update_media', 'skip_menu_media', 'recursive', 'include_tests', 'split_parents', 'empty_vpreg', 'migrate_dmd_positions', 'force_dmd_ini', 'pup_off_fallback', 'save_vni_key', 'remove_pac', 'hardlink_media', 'html_report']) {
+    for (const k of ['copy_media', 'update_media', 'skip_menu_media', 'recursive', 'include_tests', 'split_parents', 'empty_vpreg', 'migrate_dmd_positions', 'force_dmd_ini', 'pup_off_fallback', 'save_vni_key', 'remove_pac', 'hardlink_media', 'library_sort_tables', 'html_report']) {
       const el = document.getElementById('opt-' + k);
       if (el) el.checked = (k in o) ? Boolean(o[k]) : el.defaultChecked;
     }
+    syncLibrarySortBulkBtn();
     const defDmd = document.getElementById('opt-default_dmd_bg');
     const defNo = document.getElementById('opt-default_nodmd_bg');
     if (defDmd) defDmd.value = String(o.default_dmd_bg || '');
@@ -2614,6 +2618,7 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
       document.getElementById('vps-match-modal')?.classList.remove('open');
       document.getElementById('install-preview-modal')?.classList.remove('open');
       document.getElementById('media-sync-modal')?.classList.remove('open');
+      document.getElementById('table-rename-modal')?.classList.remove('open');
       document.getElementById('popper-script-modal')?.classList.remove('open');
       document.getElementById('fs-modal')?.classList.remove('open');
       const dmdModal = document.getElementById('m109-dmd-pos-modal');
@@ -2743,6 +2748,66 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
   document.getElementById('opt-title_sort_style')?.addEventListener('change', (ev) => {
     syncTitleSortStyle(ev.target.value);
     refreshTabSummaries();
+  });
+
+  function syncLibrarySortBulkBtn() {
+    const chk = document.getElementById('opt-library_sort_tables');
+    const btn = document.getElementById('btn-settings-bulk-rename');
+    if (!btn) return;
+    btn.textContent = (chk && chk.checked)
+      ? 'Bulk Rename Existing Tables to Library Sort\u2026'
+      : 'Bulk Rename Existing Tables to Strict A\u2013Z\u2026';
+  }
+
+  document.getElementById('opt-library_sort_tables')?.addEventListener('change', (ev) => {
+    const checked = Boolean(ev.target.checked);
+    if (checked && getTitleSortStyle() === 'preserve') {
+      syncTitleSortStyle('library');
+    }
+    syncLibrarySortBulkBtn();
+    refreshTabSummaries();
+    markSettingsDirty(true);
+  });
+
+  document.getElementById('btn-settings-bulk-rename')?.addEventListener('click', async () => {
+    hideBanner();
+    const dest = getSettingPath('dest_tables');
+    if (!dest) {
+      showBanner('Set your VPX 10.9 Tables folder in Settings first.', 'err');
+      return;
+    }
+    const btn = document.getElementById('btn-settings-bulk-rename');
+    const style = Boolean((document.getElementById('opt-library_sort_tables') || {}).checked) ? 'library' : 'strict';
+    try {
+      if (settingsDirty) await syncSettingsToServer();
+      let stems = m109Tables.map((t) => t.stem);
+      if (!stems.length) {
+        if (btn) { btn.disabled = true; btn.textContent = 'Scanning 10.9 Tables\u2026'; }
+        const scanRes = await api('/api/manage109/scan', {
+          method: 'POST',
+          body: JSON.stringify({
+            dest_tables: dest,
+            popper_media: getSettingPath('source_popper_media'),
+            popper_db: getSettingPath('source_popper_db'),
+            dmd_origin: ((document.getElementById('opt-dmd_origin') || {}).value || '').trim(),
+            cabinet_profile: getCabinetProfile(),
+            async: false,
+          }),
+        });
+        renderM109Table(scanRes);
+        stems = m109Tables.map((t) => t.stem);
+      }
+      if (!stems.length) {
+        showBanner('No VPX 10.9 tables found in your destination folder.', 'info');
+        return;
+      }
+      openTableRenameModal('bulk', { stems, style });
+    } catch (err) {
+      showBanner(err.message, 'err');
+    } finally {
+      if (btn) btn.disabled = false;
+      syncLibrarySortBulkBtn();
+    }
   });
 
   function switchTab(tabName) {
@@ -3429,7 +3494,7 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
     Object.entries(bgP).forEach(([k, v]) => prioBits.push(`BG.${k}=${v}`));
     const prioText = prioBits.length ? prioBits.join(' · ') : 'Inherits global VPinballX.ini priorities';
 
-    let quickBtns = `<button type="button" class="btn-sm" id="insp-btn-sync-media">Sync Media&hellip;</button>`;
+    let quickBtns = `<button type="button" class="btn-sm" id="insp-btn-rename-folder">Rename Folder&hellip;</button> <button type="button" class="btn-sm" id="insp-btn-sync-media">Sync Media&hellip;</button>`;
     if (tbl.b2s_overlay_state === 'active') {
       quickBtns += ` <button type="button" class="btn-sm" id="insp-btn-b2s-rm">Remove B2S Overlay&hellip;</button>`;
     } else if (tbl.b2s_overlay_state === 'eligible' || tbl.b2s_overlay_state === 'needs_reapply') {
@@ -3789,6 +3854,9 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
     });
     panel.querySelector('#insp-btn-expand-dmd')?.addEventListener('click', () => {
       openDmdPosModal(tbl, m109InspDmdTarget);
+    });
+    panel.querySelector('#insp-btn-rename-folder')?.addEventListener('click', () => {
+      openTableRenameModal('single', { tbl });
     });
     panel.querySelector('#insp-btn-sync-media')?.addEventListener('click', () => {
       openMediaSyncModal([tbl.stem]);
@@ -4393,6 +4461,13 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
         const stems = targets.map((t) => t.stem);
         if (!stems.length) return;
         openM109Preview('Sync Popper Media & .info Files', `Target: ${stems.length} 10.9 table(s).`, '/api/manage109/sync-media', { stems, update_media: true, skip_menu_media: false, title_sort_style: getTitleSortStyle(), hardlink_media: Boolean(collectOptions().hardlink_media) }, false);
+      } else if (act === 'bulk-rename-tables') {
+        const stems = targets.map((t) => t.stem);
+        if (!stems.length) { showBanner('No tables targeted for rename.', 'info'); return; }
+        openTableRenameModal('bulk', {
+          stems,
+          style: collectOptions().library_sort_tables ? 'library' : 'strict',
+        });
       } else if (act === 'popper-add') {
         document.getElementById('popper-modal').classList.add('open');
         loadPopperPreview();
@@ -6758,7 +6833,10 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
     try {
       const res = await api('/api/install/session/update', {
         method: 'POST',
-        body: JSON.stringify({ folder_name: val }),
+        body: JSON.stringify({
+          folder_name: val,
+          library_sort_tables: Boolean(collectOptions().library_sort_tables),
+        }),
       });
       const currentVal = (document.getElementById('inst-folder-name')?.value || '').trim();
       if (currentVal === val && instState.mode !== 'upgrade') {
@@ -7252,7 +7330,9 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
 
     if (instState.mode !== 'upgrade' && !instState.folder_touched) {
       const mfrYr = [g.manufacturer || '', g.year || ''].filter(Boolean).join(' ');
-      const suggested = mfrYr ? `${g.name || ''} (${mfrYr})` : (g.name || '');
+      const rawSuggested = mfrYr ? `${g.name || ''} (${mfrYr})` : (g.name || '');
+      const libSort = Boolean(collectOptions().library_sort_tables);
+      const suggested = libSort ? jsFormatLibrary(rawSuggested) : rawSuggested;
       const fnEl = document.getElementById('inst-folder-name');
       if (fnEl && suggested) fnEl.value = suggested;
     }
@@ -7290,6 +7370,8 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
           popper_db: getSettingPath('source_popper_db'),
           popper_media: getSettingPath('source_popper_media'),
           central_rom_dir: getEffectiveCentralRomDir(),
+          library_sort_tables: Boolean(collectOptions().library_sort_tables),
+          title_sort_style: getTitleSortStyle(),
         }),
       });
       applyInstallSessionData(res);
@@ -7361,6 +7443,8 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
           popper_db: getSettingPath('source_popper_db'),
           popper_media: getSettingPath('source_popper_media'),
           central_rom_dir: getEffectiveCentralRomDir(),
+          library_sort_tables: Boolean(collectOptions().library_sort_tables),
+          title_sort_style: getTitleSortStyle(),
         }),
       });
       applyInstallSessionData(res);
@@ -7635,6 +7719,7 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
       preserve_existing_rom: Boolean(document.getElementById('inst-preserve-rom')?.checked ?? true),
       rom_alias_target: (document.getElementById('inst-rom-alias-target')?.value ?? instState.rom_alias_target ?? '').trim(),
       title_sort_style: getTitleSortStyle(),
+      library_sort_tables: Boolean(collectOptions().library_sort_tables),
       hardlink_media: Boolean(collectOptions().hardlink_media),
       base_vpx_override: instState.base_vpx_override || '',
       vps_meta: vpsMeta,
@@ -7833,6 +7918,8 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
           folder_name: (document.getElementById('inst-folder-name')?.value || '').trim(),
           existing_folder: instState.existing_folder || '',
           local_only: true,
+          library_sort_tables: Boolean(collectOptions().library_sort_tables),
+          title_sort_style: getTitleSortStyle(),
         }),
       });
       applyInstallSessionData(res);
@@ -8343,6 +8430,364 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
     } catch (err) {
       showBanner(err.message, 'err');
       updateMediaSyncApplyButton();
+    }
+  });
+
+  // ---- Table Rename / Library Sort Modal ----
+  function jsFormatTitleArticle(title, style) {
+    const clean = String(title || '').trim();
+    if (!clean) return '';
+    const mode = String(style || 'preserve').trim().toLowerCase();
+    if (mode !== 'library' && mode !== 'strict') return clean;
+    const mSuffix = clean.match(/^(.*?\S)((?:\s*(?:\([^()]+\)|\[[^\[\]]+\]))+)$/);
+    let base = clean;
+    let suffix = '';
+    if (mSuffix) {
+      base = mSuffix[1].trim();
+      suffix = ' ' + mSuffix[2].trim().replace(/\s+/g, ' ');
+    }
+    if (mode === 'library') {
+      if (/,\s*(?:The|A|An)$/i.test(base)) return `${base}${suffix}`;
+      const mLead = base.match(/^(The|A|An)\s+(.+)$/i);
+      if (mLead) {
+        const article = mLead[1];
+        const rest = mLead[2].trim();
+        return `${rest}, ${article}${suffix}`;
+      }
+      return `${base}${suffix}`;
+    }
+    const mTrail = base.match(/^(.+?),\s*(The|A|An)$/i);
+    if (mTrail) {
+      const rest = mTrail[1].trim();
+      const article = mTrail[2];
+      if (/^(?:The|A|An)\s+/i.test(rest)) return `${rest}${suffix}`;
+      return `${article} ${rest}${suffix}`;
+    }
+    return `${base}${suffix}`;
+  }
+
+  function jsFormatLibrary(title) {
+    return jsFormatTitleArticle(title, 'library');
+  }
+
+  function jsFormatStrict(title) {
+    return jsFormatTitleArticle(title, 'strict');
+  }
+
+  let renameModalCtx = {
+    mode: 'single',
+    oldFolder: '',
+    vpxName: '',
+    stems: [],
+    singleStyle: 'preserve',
+    lastPlan: null,
+    previewSeq: 0,
+  };
+
+  function inferSingleRenameTitleStyle(oldStem, newName) {
+    const lib = jsFormatLibrary(oldStem);
+    const strict = jsFormatStrict(oldStem);
+    if (newName === lib && newName !== oldStem) return 'library';
+    if (newName === strict && newName !== oldStem) return 'strict';
+    return collectOptions().library_sort_tables ? 'library' : getTitleSortStyle();
+  }
+
+  function buildRenamePayload() {
+    const renameTableMedia = Boolean(document.getElementById('rename-opt-table-media')?.checked);
+    const renamePopperMedia = Boolean(document.getElementById('rename-opt-popper')?.checked);
+    const updateInfo = Boolean(document.getElementById('rename-opt-info')?.checked);
+    if (renameModalCtx.mode === 'single') {
+      const newFolder = (document.getElementById('rename-folder-input')?.value || '').trim();
+      return {
+        mode: 'single',
+        old_folder: renameModalCtx.oldFolder,
+        new_folder: newFolder,
+        rename_table_media: renameTableMedia,
+        rename_popper_media: renamePopperMedia,
+        update_info: updateInfo,
+        title_sort_style: renameModalCtx.singleStyle || 'preserve',
+      };
+    }
+    const style = (document.getElementById('rename-bulk-style')?.value || 'library');
+    return {
+      mode: 'bulk',
+      style,
+      stems: renameModalCtx.stems,
+      rename_table_media: renameTableMedia,
+      rename_popper_media: renamePopperMedia,
+      update_info: updateInfo,
+    };
+  }
+
+  function renderRenamePreview(plan) {
+    const box = document.getElementById('rename-preview-box');
+    const applyBtn = document.getElementById('btn-rename-apply');
+    if (!box) return;
+    const p = plan || {};
+    const sum = p.summary || {};
+    const items = Array.isArray(p.items) ? p.items : [];
+    const warns = Array.isArray(p.warnings) ? p.warnings : [];
+    const actionable = Number(sum.actionable || 0);
+    const conflicts = Number(sum.conflicts || 0);
+
+    const badgesHtml = `
+      <div class="row" style="gap:6px; flex-wrap:wrap; margin-bottom:8px;">
+        <span class="badge ${sum.dir_renames ? 'b-popper' : 'b-empty'}">Dirs: ${Number(sum.dir_renames || 0)}</span>
+        <span class="badge ${sum.table_media_renames ? 'b-popper' : 'b-empty'}">Table Media: ${Number(sum.table_media_renames || 0)}</span>
+        <span class="badge ${sum.popper_media_renames ? 'b-popper' : 'b-empty'}">Popper Media: ${Number(sum.popper_media_renames || 0)}</span>
+        <span class="badge ${sum.info_updates ? 'b-popper' : 'b-empty'}">.info: ${Number(sum.info_updates || 0)}</span>
+        <span class="badge ${sum.popper_db_updates ? 'b-popper' : 'b-empty'}">Popper DB: ${Number(sum.popper_db_updates || 0)}</span>
+        <span class="badge ${conflicts > 0 ? 'b-warn' : 'b-empty'}">Conflicts: ${conflicts}</span>
+      </div>
+    `;
+
+    const warnsHtml = warns.length
+      ? `<div class="insp-alert" style="margin-bottom:8px;"><strong>Warnings:</strong><ul>${warns.map((w) => `<li>${esc(w)}</li>`).join('')}</ul></div>`
+      : '';
+
+    const rank = (st) => (st === 'conflict' ? 0 : (st === 'ready' ? 1 : 2));
+    const ordered = [...items].sort((a, b) => rank(a.status) - rank(b.status));
+    const itemsHtml = ordered.length
+      ? `<div class="modal-asset-list" style="max-height:none;">${ordered.map((it) => {
+          const st = String(it.status || 'unchanged');
+          const stBadge = st === 'ready'
+            ? '<span class="badge b-ok">Ready</span>'
+            : (st === 'conflict' ? '<span class="badge b-warn">Conflict</span>' : '<span class="badge b-empty">Unchanged</span>');
+          const openAttr = (renameModalCtx.mode === 'single' || st === 'conflict' || (ordered.length <= 3 && st === 'ready')) ? ' open' : '';
+          const titleChange = (Array.isArray(it.info_title_change) && it.info_title_change.length >= 2)
+            ? `<li><span class="act act-update">INFO</span> Title: <code>${esc(it.info_title_change[0] || '')}</code> &rarr; <code>${esc(it.info_title_change[1] || '')}</code></li>`
+            : '';
+          const infoRename = (Array.isArray(it.info_rename) && it.info_rename.length >= 2)
+            ? `<li><span class="act act-move">RENAME</span> <code>${esc(it.info_rename[0] || '')}</code> &rarr; <code>${esc(it.info_rename[1] || '')}</code></li>`
+            : '';
+          const dirLine = it.dir_rename
+            ? `<li><span class="act act-move">DIR</span> <code>${esc(it.old_folder || '')}</code> &rarr; <code>${esc(it.new_folder || '')}</code></li>`
+            : '';
+          const tmLines = (Array.isArray(it.table_media_renames) ? it.table_media_renames : []).map((pair) => {
+            const o = Array.isArray(pair) ? pair[0] : (pair.old || '');
+            const n = Array.isArray(pair) ? pair[1] : (pair.new || '');
+            return `<li><span class="act act-move">MEDIA</span> <code>${esc(o)}</code> &rarr; <code>${esc(n)}</code></li>`;
+          }).join('');
+          const nixLines = (Array.isArray(it.nix_updates) ? it.nix_updates : []).map((nx) =>
+            `<li><span class="act act-update">NIX</span> <code>${esc(typeof nx === 'string' ? nx : JSON.stringify(nx))}</code></li>`
+          ).join('');
+          const pmLines = (Array.isArray(it.popper_media_renames) ? it.popper_media_renames : []).map((pair) => {
+            const o = Array.isArray(pair) ? pair[0] : (pair.old || '');
+            const n = Array.isArray(pair) ? pair[1] : (pair.new || '');
+            return `<li><span class="act act-move">POPMEDIA</span> <code>${esc(o)}</code> &rarr; <code>${esc(n)}</code></li>`;
+          }).join('');
+          const dbLines = (Array.isArray(it.popper_db_updates) ? it.popper_db_updates : []).map((dbu) =>
+            `<li><span class="act act-update">POPDB</span> <code>${esc(typeof dbu === 'string' ? dbu : JSON.stringify(dbu))}</code></li>`
+          ).join('');
+          const warnLine = it.warning
+            ? `<li style="color:var(--warn);"><strong>WARN:</strong> ${esc(it.warning)}</li>`
+            : '';
+          const vpxNote = it.vpx_name
+            ? `<div class="muted" style="font-size:11.5px; margin:3px 0 2px;">Untouched <code>.vpx</code>: <code>${esc(it.vpx_name)}</code></div>`
+            : '';
+          const headerTxt = it.new_folder && it.new_folder !== it.old_folder
+            ? `<strong>${esc(it.old_folder || '')}</strong> &rarr; <strong>${esc(it.new_folder)}</strong>`
+            : `<strong>${esc(it.old_folder || '')}</strong>`;
+          return `
+            <details class="modal-asset-item"${openAttr}>
+              <summary>${stBadge} ${headerTxt}${it.vpx_name ? ` <span class="muted" style="font-size:11.5px;">(.vpx: ${esc(it.vpx_name)})</span>` : ''}</summary>
+              ${vpxNote}
+              <ul class="xfer-list">${warnLine}${dirLine}${infoRename}${titleChange}${tmLines}${nixLines}${pmLines}${dbLines}</ul>
+            </details>
+          `;
+        }).join('')}</div>`
+      : '<div class="muted">No tables matched the rename criteria.</div>';
+
+    box.innerHTML = `${badgesHtml}${warnsHtml}${itemsHtml}`;
+    if (applyBtn) applyBtn.disabled = actionable <= 0;
+  }
+
+  async function previewTableRename() {
+    const box = document.getElementById('rename-preview-box');
+    const applyBtn = document.getElementById('btn-rename-apply');
+    const payload = buildRenamePayload();
+    renameModalCtx.lastPlan = null;
+    if (applyBtn) applyBtn.disabled = true;
+    if (payload.mode === 'single' && !payload.new_folder) {
+      if (box) box.innerHTML = '<div style="color:var(--warn);">Enter a non-empty destination folder name.</div>';
+      return;
+    }
+    const seq = ++renameModalCtx.previewSeq;
+    if (box) box.innerHTML = '<div class="muted">Building dry-run rename preview&hellip;</div>';
+    try {
+      if (settingsDirty) await syncSettingsToServer();
+      const res = await api('/api/manage109/rename/preview', {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      });
+      if (seq !== renameModalCtx.previewSeq) return;
+      const plan = res.plan || res;
+      renameModalCtx.lastPlan = plan;
+      renderRenamePreview(plan);
+    } catch (err) {
+      if (seq !== renameModalCtx.previewSeq) return;
+      if (box) box.innerHTML = `<div style="color:var(--err);">${esc(err.message)}</div>`;
+    }
+  }
+
+  function openTableRenameModal(mode, opts) {
+    const o = opts || {};
+    renameModalCtx.mode = mode === 'bulk' ? 'bulk' : 'single';
+    renameModalCtx.lastPlan = null;
+    renameModalCtx.previewSeq += 1;
+
+    const modal = document.getElementById('table-rename-modal');
+    const titleEl = document.getElementById('rename-modal-title');
+    const subEl = document.getElementById('rename-modal-sub');
+    const singleWrap = document.getElementById('rename-single-wrap');
+    const bulkWrap = document.getElementById('rename-bulk-wrap');
+    const folderInp = document.getElementById('rename-folder-input');
+    const chipsWrap = document.getElementById('rename-suggest-chips');
+    const bulkSel = document.getElementById('rename-bulk-style');
+    const bulkScope = document.getElementById('rename-bulk-scope');
+    const box = document.getElementById('rename-preview-box');
+    const applyBtn = document.getElementById('btn-rename-apply');
+
+    ['rename-opt-table-media', 'rename-opt-popper', 'rename-opt-info'].forEach((id) => {
+      const cb = document.getElementById(id);
+      if (cb) cb.checked = true;
+    });
+    if (applyBtn) {
+      applyBtn.disabled = true;
+      applyBtn.textContent = 'Apply Rename';
+    }
+
+    if (renameModalCtx.mode === 'single') {
+      const tbl = o.tbl || {};
+      const stem = tbl.folder_name || tbl.stem || '';
+      const vpxName = tbl.vpx_name || (stem ? `${stem}.vpx` : '');
+      renameModalCtx.oldFolder = stem;
+      renameModalCtx.vpxName = vpxName;
+      renameModalCtx.stems = stem ? [stem] : [];
+      renameModalCtx.singleStyle = collectOptions().library_sort_tables ? 'library' : getTitleSortStyle();
+
+      if (titleEl) titleEl.textContent = `Rename Folder \u2014 "${stem}"`;
+      if (subEl) subEl.textContent = `Updates folder, table medias/, Popper POPMedia & DB paths, and .info Title. Original .vpx filename (${vpxName}) stays unchanged.`;
+      if (singleWrap) singleWrap.style.display = '';
+      if (bulkWrap) bulkWrap.style.display = 'none';
+      if (folderInp) folderInp.value = stem;
+
+      if (chipsWrap) {
+        const libSug = jsFormatLibrary(stem);
+        const strictSug = jsFormatStrict(stem);
+        chipsWrap.innerHTML = '';
+        [
+          { label: `Library Sort: ${libSug}`, val: libSug, style: 'library' },
+          { label: `Strict A-Z: ${strictSug}`, val: strictSug, style: 'strict' },
+        ].forEach((chip) => {
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'inst-rom-alias-chip';
+          btn.textContent = chip.label;
+          btn.addEventListener('click', () => {
+            if (folderInp) folderInp.value = chip.val;
+            renameModalCtx.singleStyle = chip.style;
+            previewTableRename();
+          });
+          chipsWrap.appendChild(btn);
+        });
+      }
+      if (box) box.innerHTML = '<div class="muted">Enter a new folder name or click a suggestion chip above, then click <strong>Preview Changes</strong>.</div>';
+      modal?.classList.add('open');
+      if (folderInp) {
+        folderInp.focus();
+        folderInp.select();
+      }
+    } else {
+      const stems = Array.isArray(o.stems) ? o.stems : [];
+      const style = o.style === 'strict' ? 'strict' : 'library';
+      renameModalCtx.oldFolder = '';
+      renameModalCtx.vpxName = '';
+      renameModalCtx.stems = stems;
+      if (titleEl) titleEl.textContent = `Bulk Rename Tables (${stems.length})`;
+      if (subEl) subEl.textContent = 'Renames folders, table medias/, Popper POPMedia & DB paths, and .info titles. Original .vpx filenames stay unchanged.';
+      if (singleWrap) singleWrap.style.display = 'none';
+      if (bulkWrap) bulkWrap.style.display = '';
+      if (bulkSel) bulkSel.value = style;
+      if (bulkScope) bulkScope.textContent = `Scope: ${stems.length} targeted table(s). Tables already matching the selected style will show as Unchanged.`;
+      modal?.classList.add('open');
+      previewTableRename();
+    }
+  }
+
+  document.getElementById('btn-rename-preview')?.addEventListener('click', previewTableRename);
+  document.getElementById('btn-rename-cancel')?.addEventListener('click', () => {
+    document.getElementById('table-rename-modal')?.classList.remove('open');
+  });
+  document.getElementById('table-rename-modal')?.addEventListener('click', (ev) => {
+    if (ev.target && ev.target.id === 'table-rename-modal') {
+      ev.target.classList.remove('open');
+    }
+  });
+  document.getElementById('rename-folder-input')?.addEventListener('input', (ev) => {
+    renameModalCtx.lastPlan = null;
+    renameModalCtx.singleStyle = inferSingleRenameTitleStyle(renameModalCtx.oldFolder, (ev.target.value || '').trim());
+    const applyBtn = document.getElementById('btn-rename-apply');
+    if (applyBtn) applyBtn.disabled = true;
+  });
+  document.getElementById('rename-folder-input')?.addEventListener('keydown', (ev) => {
+    if (ev.key === 'Enter') {
+      ev.preventDefault();
+      previewTableRename();
+    }
+  });
+  ['rename-bulk-style', 'rename-opt-table-media', 'rename-opt-popper', 'rename-opt-info'].forEach((id) => {
+    document.getElementById(id)?.addEventListener('change', () => {
+      if (renameModalCtx.mode === 'bulk' || renameModalCtx.lastPlan) {
+        previewTableRename();
+      }
+    });
+  });
+  document.getElementById('btn-rename-apply')?.addEventListener('click', async () => {
+    const applyBtn = document.getElementById('btn-rename-apply');
+    if (!applyBtn) return;
+    const payload = buildRenamePayload();
+    if (renameModalCtx.mode === 'bulk' && renameModalCtx.lastPlan && Array.isArray(renameModalCtx.lastPlan.items)) {
+      payload.selected_folders = renameModalCtx.lastPlan.items
+        .filter((it) => it.status === 'ready')
+        .map((it) => it.old_folder);
+    }
+    applyBtn.disabled = true;
+    applyBtn.textContent = 'Renaming\u2026';
+    try {
+      if (settingsDirty) await syncSettingsToServer();
+      const res = await api('/api/manage109/rename/execute', {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      });
+      const r = res.result || res;
+      if (renameModalCtx.mode === 'single' && payload.new_folder) {
+        if (m109Selected.has(payload.old_folder)) {
+          m109Selected.delete(payload.old_folder);
+          m109Selected.add(payload.new_folder);
+        }
+        m109ActiveStem = payload.new_folder;
+      }
+      document.getElementById('table-rename-modal')?.classList.remove('open');
+      if (res.scan) {
+        renderM109Table(res.scan);
+      } else if (m109Tables.length > 0) {
+        runM109Scan().catch(() => {});
+      }
+      const failed = Number(r.failed_count || 0);
+      const summaryMsg =
+        `Rename complete: ${Number(r.renamed_dirs || 0)} folder(s), ` +
+        `${Number(r.renamed_table_media || 0)} table media, ` +
+        `${Number(r.renamed_popper_media || 0)} Popper media, ` +
+        `${Number(r.updated_infos || 0)} .info, ` +
+        `${Number(r.updated_popper_rows || 0)} Popper DB row(s)` +
+        (failed > 0 ? ` (${failed} failed)` : '') +
+        (r.backup_path ? ` · backup: ${r.backup_path}` : '') + '.';
+      showBanner(summaryMsg, failed > 0 ? 'warn' : 'ok');
+    } catch (err) {
+      showBanner(err.message, 'err');
+      applyBtn.disabled = false;
+      applyBtn.textContent = 'Apply Rename';
     }
   });
 

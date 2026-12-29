@@ -765,6 +765,7 @@ def render_config_ini(
     central_rom_dir: str = "",
     vpx109_exe: str = "",
     title_sort_style: str = "preserve",
+    library_sort_tables: bool = False,
     vps_sync_fields: Sequence[str] | None = None,
     vps_fill_blank_only: bool = False,
     save_vni_key: bool = False,
@@ -847,6 +848,8 @@ def render_config_ini(
             f"html_report = {'true' if html_report else 'false'}",
             "# .info Title article order: preserve | library ('Addams Family, The') | strict ('The Addams Family')",
             f"title_sort_style = {resolved_title_style}",
+            "# Library sort table folders & .info titles ('The Addams Family' -> 'Addams Family, The')",
+            f"library_sort_tables = {'true' if library_sort_tables else 'false'}",
             "# VPS metadata categories to sync into .info and Popper: title,authors,manufacturer,year,ipdb,type,theme,designer,players,features",
             f"vps_sync_fields = {','.join(resolved_vps_sync_fields)}",
             f"vps_fill_blank_only = {'true' if vps_fill_blank_only else 'false'}",
@@ -921,6 +924,7 @@ def load_config_ini(path: Path) -> ConfigOverrides:
                 "generate_nix",
                 "pup_off_fallback",
                 "html_report",
+                "library_sort_tables",
                 "vps_fill_blank_only",
                 "save_vni_key",
                 "remove_pac",
@@ -1021,6 +1025,12 @@ def apply_config_to_args(
         and hasattr(args, "title_sort_style")
     ):
         args.title_sort_style = _normalize_title_sort_style(str(cfg.options["title_sort_style"]))
+    if (
+        "library_sort_tables" in cfg.options
+        and "library_sort_tables" not in explicit_dests
+        and hasattr(args, "library_sort_tables")
+    ):
+        args.library_sort_tables = bool(cfg.options["library_sort_tables"])
     if (
         "save_vni_key" in cfg.options
         and "save_vni_key" not in explicit_dests

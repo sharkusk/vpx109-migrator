@@ -379,6 +379,7 @@
           <div class="m109-bulk-sep"></div>
           <button type="button" class="m109-bulk-item" data-bulk="media-sync-2way" id="btn-m109-media-sync-2way" role="menuitem">Two-Way Media Sync&hellip;</button>
           <button type="button" class="m109-bulk-item" data-bulk="sync-media" role="menuitem">Sync Popper Media &amp; .info&hellip;</button>
+          <button type="button" class="m109-bulk-item" data-bulk="bulk-rename-tables" role="menuitem">Bulk Rename Tables (Library Sort / A&ndash;Z)&hellip;</button>
           <button type="button" class="m109-bulk-item" data-bulk="popper-add" role="menuitem">Add to Popper 10.9&hellip; <span class="muted" id="m109-bulk-cnt-pop"></span></button>
           <button type="button" class="m109-bulk-item" data-bulk="popper-launch-script" role="menuitem">Popper 10.9 Launch Script (PuP Off)&hellip;</button>
           <button type="button" class="m109-bulk-item" data-bulk="convert-pac" role="menuitem">Convert Encrypted .pac&hellip; <span class="muted" id="m109-bulk-cnt-pac"></span></button>
@@ -695,6 +696,23 @@
       <div class="field">
         <label for="opt-dmd_origin"><span>DMD Monitor Origin (<code>X,Y</code>) <button type="button" class="info-btn" data-info="dmd_origin" title="Details about DMD monitor origin" aria-label="Details about DMD monitor origin">i</button></span></label>
         <input id="opt-dmd_origin" type="text" placeholder="Auto on Windows / VPinballX.ini (e.g. 6400,0)">
+      </div>
+    </div>
+
+    <div class="sv-subbox" id="settings-library-sort-box" style="margin-bottom:12px;">
+      <div class="row" style="justify-content:space-between; align-items:flex-start; gap:10px; flex-wrap:wrap;">
+        <div style="flex:1; min-width:260px;">
+          <label class="toggle" style="font-size:13px; font-weight:600;">
+            <input id="opt-library_sort_tables" type="checkbox">
+            <span>Library Sort Tables</span>
+          </label>
+          <div class="muted" style="font-size:11.5px; margin-top:6px;">
+            Sorts table folders, media, Popper paths, and <code>.info</code> titles with leading articles at the end (e.g. &ldquo;The Addams Family (Bally 1992)&rdquo; &rarr; &ldquo;Addams Family, The (Bally 1992)&rdquo;). Original <code>.vpx</code> filenames are kept unchanged.
+          </div>
+        </div>
+        <div style="display:flex; align-items:center;">
+          <button id="btn-settings-bulk-rename" type="button" class="btn-sm">Bulk Rename Existing Tables (Library Sort)&hellip;</button>
+        </div>
       </div>
     </div>
 
@@ -1308,6 +1326,57 @@
     <div class="modal-actions">
       <button id="btn-msync-close" type="button">Close</button>
       <button id="btn-msync-apply" type="button" class="btn-ok" disabled>Apply Selected Sync</button>
+    </div>
+  </div>
+</div>
+
+<div id="table-rename-modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="rename-modal-title">
+  <div class="modal modal-wide" style="max-width:820px;">
+    <h3 id="rename-modal-title">Rename Table Folder</h3>
+    <div id="rename-modal-sub" class="muted" style="font-size:12.5px; margin-bottom:10px;"></div>
+
+    <div id="rename-single-wrap" class="sv-subbox" style="margin-bottom:10px; display:none;">
+      <div class="field">
+        <label for="rename-folder-input"><span>New Folder Name (original <code>.vpx</code> filename stays unchanged)</span></label>
+        <input id="rename-folder-input" type="text" autocomplete="off" spellcheck="false" placeholder="e.g. Addams Family, The (Bally 1992)">
+      </div>
+      <div id="rename-suggest-chips" class="inst-rom-alias-chips" style="margin-top:8px;"></div>
+    </div>
+
+    <div id="rename-bulk-wrap" class="sv-subbox" style="margin-bottom:10px; display:none;">
+      <div class="field">
+        <label for="rename-bulk-style"><span>Folder &amp; Title Sort Style</span></label>
+        <select id="rename-bulk-style">
+          <option value="library">Library Sort (&quot;The X&quot; &rarr; &quot;X, The&quot;)</option>
+          <option value="strict">Strict A&ndash;Z (&quot;X, The&quot; &rarr; &quot;The X&quot;)</option>
+        </select>
+      </div>
+      <div id="rename-bulk-scope" class="muted" style="font-size:12px; margin-top:6px;"></div>
+    </div>
+
+    <div class="sv-subbox" style="display:flex; flex-direction:column; gap:6px;">
+      <label class="toggle" style="font-size:12.5px;">
+        <input id="rename-opt-table-media" type="checkbox" checked>
+        <span>Rename table <code>medias/</code> files &amp; update <code>.nix</code> references</span>
+      </label>
+      <label class="toggle" style="font-size:12.5px;">
+        <input id="rename-opt-popper" type="checkbox" checked>
+        <span>Rename Popper <code>POPMedia</code> &amp; update <code>PUPDatabase.db</code> paths</span>
+      </label>
+      <label class="toggle" style="font-size:12.5px;">
+        <input id="rename-opt-info" type="checkbox" checked>
+        <span>Update <code>.info</code> Title &amp; Popper <code>GameDisplay</code></span>
+      </label>
+    </div>
+
+    <div id="rename-preview-box" class="modal-meta" style="max-height:42vh; overflow-y:auto;">
+      <div class="muted">Click <strong>Preview Changes</strong> to inspect planned renames.</div>
+    </div>
+
+    <div class="modal-actions">
+      <button id="btn-rename-preview" type="button">Preview Changes</button>
+      <button id="btn-rename-cancel" type="button">Cancel</button>
+      <button id="btn-rename-apply" type="button" class="btn-ok" disabled>Apply Rename</button>
     </div>
   </div>
 </div>

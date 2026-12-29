@@ -104,8 +104,15 @@ from ..installer import (
     list_rom_variant_candidates,
     plan_table_install,
     resolve_central_roms,
+    suggest_folder_name,
     suggest_unique_folder_name,
     suggest_variant_tag,
+)
+from ..rename_ops import (
+    execute_table_renames,
+    plan_bulk_sort_renames,
+    plan_table_renames,
+    suggest_library_sort_folder,
 )
 from ..media_sync import (
     execute_two_way_media_sync,
@@ -216,6 +223,7 @@ from ..popper import (
     migration_state_path,
     restore_retired_table,
     save_last_scan_options,
+    save_migration_state,
     set_table_verification_state,
     update_popper_109_launch_script,
 )
@@ -6528,5 +6536,151 @@ def run_self_test() -> int:
 
         bpro_after_sync = scan_109_tables(bpro_tables, bpro_ctx)[0]
         assert bpro_after_sync.b2s_needs_pro_ini_sync is False
+
+        # 35. Library Sort Tables & Atomic Table Directory Renames (single + bulk)
+        assert suggest_library_sort_folder("The Addams Family (Bally 1992)", "library") == "Addams Family, The (Bally 1992)"
+        assert suggest_library_sort_folder("The Addams Family (Bally 1992) [VPW]", "library") == "Addams Family, The (Bally 1992) [VPW]"
+        assert suggest_library_sort_folder("An American Tail (1991)", "library") == "American Tail, An (1991)"
+        assert suggest_library_sort_folder("A Space Odyssey (1970)", "library") == "Space Odyssey, A (1970)"
+        assert suggest_library_sort_folder("Addams Family, The (Bally 1992)", "strict") == "The Addams Family (Bally 1992)"
+        assert suggest_library_sort_folder("Addams Family, The (Bally 1992) [Gold]", "strict") == "The Addams Family (Bally 1992) [Gold]"
+
+        assert suggest_folder_name(title="The Addams Family", manufacturer="Bally", year=1992, library_sort=True) == "Addams Family, The (Bally 1992)"
+        assert suggest_folder_name(title="The Addams Family", manufacturer="Bally", year=1992, library_sort=False) == "The Addams Family (Bally 1992)"
+
+        lib_ini_path = exe_root / "library_sort_roundtrip.ini"
+        lib_ini_txt = render_config_ini({}, dest_tables=str(bpro_tables), library_sort_tables=True)
+        assert "library_sort_tables = true" in lib_ini_txt
+        lib_ini_path.write_text(lib_ini_txt, encoding="utf-8")
+        assert load_config_ini(lib_ini_path).options.get("library_sort_tables") is True
+        lib_ini_path.write_text(render_config_ini({}, dest_tables=str(bpro_tables), library_sort_tables=False), encoding="utf-8")
+        assert load_config_ini(lib_ini_path).options.get("library_sort_tables") is False
+
+        ren_root = exe_root / "rename_e2e"
+        ren_dest = ren_root / "VP109" / "Tables"
+        ren_108_tables = ren_root / "VP108" / "Tables"
+        ren_pop_dir = ren_root / "PinUPSystem"
+        ren_pmedia = ren_pop_dir / "POPMedia" / "Visual Pinball X"
+        ren_pmedia_bg = ren_pmedia / "BackGlass"
+        ren_pmedia_bg.mkdir(parents=True, exist_ok=True)
+        ren_108_tables.mkdir(parents=True, exist_ok=True)
+
+        taf_old_name = "The Addams Family (Bally 1992)"
+        taf_new_name = "Addams Family, The (Bally 1992)"
+        taf_dir = ren_dest / taf_old_name
+        taf_medias = taf_dir / "medias"
+        taf_medias.mkdir(parents=True, exist_ok=True)
+        taf_vpx = taf_dir / "TAF_VPW_v2.vpx"
+        taf_vpx.write_bytes(build_compound_file({"GameStg": {"GameData": b'Const cGameName = "taf_l7"\n'}}))
+
+        taf_pop_bg = ren_pmedia_bg / f"{taf_old_name}.png"
+        taf_pop_bg.write_bytes(b"fake-bg-png-data")
+        taf_tbl_bg = taf_medias / f"(Backglass) {taf_old_name}.png"
+        os.link(taf_pop_bg, taf_tbl_bg)
+        orig_bg_ino = taf_pop_bg.stat().st_ino
+        assert taf_pop_bg.stat().st_nlink == 2
+
+        taf_nix = taf_dir / f"{taf_old_name}.nix"
+        taf_nix.write_text(f"Image: ./medias/(Backglass) {taf_old_name}.png\n", encoding="utf-8")
+        taf_info = taf_dir / f"{taf_old_name}.info"
+        taf_info.write_text(json.dumps({"Info": {"Title": "The Addams Family"}}, indent=2), encoding="utf-8")
+
+        # Collision pair: "The Shadow (Bally 1994)" cannot bulk-rename because "Shadow, The (Bally 1994)" already exists
+        for sh_name, sh_vpx in (("The Shadow (Bally 1994)", "Shadow_A.vpx"), ("Shadow, The (Bally 1994)", "Shadow_B.vpx")):
+            sh_dir = ren_dest / sh_name
+            sh_dir.mkdir(parents=True, exist_ok=True)
+            (sh_dir / sh_vpx).write_bytes(build_compound_file({"GameStg": {"GameData": b'Const cGameName = "ts_lx6"\n'}}))
+
+        ren_db = ren_pop_dir / "PUPDatabase.db"
+        rconn = sqlite3.connect(str(ren_db))
+        try:
+            rconn.executescript(
+                """
+                CREATE TABLE Emulators (EMUID INTEGER PRIMARY KEY, EmuName TEXT, DirGames TEXT, DirMedia TEXT);
+                CREATE TABLE Games (
+                    GameID INTEGER PRIMARY KEY, EMUID INTEGER, GameName TEXT,
+                    GameFileName TEXT, GameDisplay TEXT, DateUpdated TEXT
+                );
+                """
+            )
+            rconn.execute("INSERT INTO Emulators VALUES (1, 'Visual Pinball X', ?, ?)", (str(ren_108_tables), str(ren_pmedia)))
+            rconn.execute("INSERT INTO Emulators VALUES (2, 'Visual Pinball X 10.9', ?, ?)", (str(ren_dest), str(ren_pmedia)))
+            rconn.execute(
+                "INSERT INTO Games (GameID, EMUID, GameName, GameFileName, GameDisplay) VALUES (10, 1, ?, ?, ?)",
+                (taf_old_name, f"{taf_old_name}.vpx", "The Addams Family"),
+            )
+            rconn.execute(
+                "INSERT INTO Games (GameID, EMUID, GameName, GameFileName, GameDisplay) VALUES (20, 2, ?, ?, ?)",
+                (taf_old_name, f"{taf_old_name}\\TAF_VPW_v2.vpx", "The Addams Family"),
+            )
+            rconn.commit()
+        finally:
+            rconn.close()
+
+        save_migration_state(
+            ren_dest,
+            {taf_old_name.casefold(): {"stem": taf_old_name, "status": "verified", "note": "ok"}},
+        )
+
+        bulk_plan = plan_bulk_sort_renames(
+            ren_dest,
+            style="library",
+            popper_db=ren_db,
+            popper_media=ren_pmedia,
+        )
+        assert bulk_plan["summary"]["conflicts"] == 1, bulk_plan
+        assert bulk_plan["summary"]["actionable"] == 1, bulk_plan
+        taf_item = next(it for it in bulk_plan["items"] if it["old_folder"] == taf_old_name)
+        assert taf_item["status"] == "ready" and taf_item["new_folder"] == taf_new_name, taf_item
+        sh_item = next(it for it in bulk_plan["items"] if it["old_folder"] == "The Shadow (Bally 1994)")
+        assert sh_item["status"] == "conflict", sh_item
+
+        ren_exec = execute_table_renames(bulk_plan, dest_tables=ren_dest, popper_db=ren_db, dry_run=False)
+        assert ren_exec["failed_count"] == 0, ren_exec
+        assert ren_exec["renamed_dirs"] == 1, ren_exec
+        assert ren_exec["renamed_table_media"] == 1, ren_exec
+        assert ren_exec["renamed_popper_media"] == 1, ren_exec
+        assert ren_exec["updated_infos"] == 1, ren_exec
+        assert ren_exec["updated_popper_rows"] == 2, ren_exec
+
+        taf_new_dir = ren_dest / taf_new_name
+        assert taf_new_dir.is_dir() and not taf_dir.exists()
+        assert (taf_new_dir / "TAF_VPW_v2.vpx").is_file(), "Original .vpx filename must stay unchanged"
+        assert (taf_new_dir / "medias" / f"(Backglass) {taf_new_name}.png").is_file()
+        assert f"./medias/(Backglass) {taf_new_name}.png" in (taf_new_dir / f"{taf_old_name}.nix").read_text(encoding="utf-8")
+        new_info_doc = json.loads((taf_new_dir / f"{taf_new_name}.info").read_text(encoding="utf-8"))
+        assert new_info_doc["Info"]["Title"] == "Addams Family, The", new_info_doc
+        new_pop_bg = ren_pmedia_bg / f"{taf_new_name}.png"
+        assert new_pop_bg.is_file() and not taf_pop_bg.exists()
+        assert new_pop_bg.stat().st_ino == orig_bg_ino, "Hardlink inode must be preserved"
+        assert (ren_dest / "The Shadow (Bally 1994)" / "Shadow_A.vpx").is_file(), "Conflicting folder must stay untouched"
+
+        chk_rconn = sqlite3.connect(str(ren_db))
+        try:
+            row_108 = chk_rconn.execute("SELECT GameName, GameFileName FROM Games WHERE GameID = 10").fetchone()
+            row_109 = chk_rconn.execute("SELECT GameName, GameFileName, GameDisplay FROM Games WHERE GameID = 20").fetchone()
+            assert row_108 == (taf_new_name, f"{taf_old_name}.vpx"), row_108
+            assert row_109 == (taf_new_name, f"{taf_new_name}\\TAF_VPW_v2.vpx", "Addams Family, The"), row_109
+        finally:
+            chk_rconn.close()
+
+        new_ms = load_migration_state(ren_dest)
+        assert taf_old_name.casefold() not in new_ms
+        assert new_ms[taf_new_name.casefold()]["stem"] == taf_new_name
+        assert new_ms[taf_new_name.casefold()]["status"] == "verified"
+
+        # Single manual rename + title_sort_style="strict"
+        single_plan = plan_table_renames(
+            ren_dest,
+            [(taf_new_name, "The Addams Family (Bally 1992)")],
+            popper_db=ren_db,
+            popper_media=ren_pmedia,
+            title_sort_style="strict",
+        )
+        assert single_plan["summary"]["actionable"] == 1
+        single_exec = execute_table_renames(single_plan, dest_tables=ren_dest, popper_db=ren_db, dry_run=False)
+        assert single_exec["failed_count"] == 0 and single_exec["renamed_dirs"] == 1
+        assert (ren_dest / taf_old_name / "TAF_VPW_v2.vpx").is_file()
+        assert json.loads((ren_dest / taf_old_name / f"{taf_old_name}.info").read_text(encoding="utf-8"))["Info"]["Title"] == "The Addams Family"
     print("self-test passed")
     return 0

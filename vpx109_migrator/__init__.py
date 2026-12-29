@@ -472,4 +472,10 @@ from .media_sync import (
     execute_two_way_media_sync,
     plan_two_way_media_sync,
 )
+from .rename_ops import (
+    execute_table_renames,
+    plan_bulk_sort_renames,
+    plan_table_renames,
+    suggest_library_sort_folder,
+)
 from .tests.test_core import run_self_test

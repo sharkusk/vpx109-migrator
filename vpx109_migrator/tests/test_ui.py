@@ -1086,6 +1086,7 @@ def run_ui_self_test() -> int:
                     },
                     "options": {
                         "title_sort_style": "library",
+                        "library_sort_tables": True,
                         "save_vni_key": True,
                         "remove_pac": False,
                         "vps_sync_fields": ["title", "year", "features"],
@@ -1098,6 +1099,7 @@ def run_ui_self_test() -> int:
             assert upd_res["paths"]["downloads_dir"] == str(custom_dl_dir), upd_res["paths"]
             assert upd_res["paths"]["central_rom_dir"] == str(custom_rom_dir), upd_res["paths"]
             assert upd_res["options"]["title_sort_style"] == "library", upd_res["options"]
+            assert upd_res["options"]["library_sort_tables"] is True, upd_res["options"]
             assert upd_res["options"]["save_vni_key"] is True, upd_res["options"]
             assert upd_res["options"]["remove_pac"] is False, upd_res["options"]
             assert upd_res["options"]["vps_sync_fields"] == ["title", "year", "features"], upd_res["options"]
@@ -1126,6 +1128,7 @@ def run_ui_self_test() -> int:
             assert reloaded_settings.paths.get("downloads_dir") == str(custom_dl_dir), reloaded_settings.paths
             assert reloaded_settings.paths.get("central_rom_dir") == str(custom_rom_dir), reloaded_settings.paths
             assert reloaded_settings.options.get("title_sort_style") == "library", reloaded_settings.options
+            assert reloaded_settings.options.get("library_sort_tables") is True, reloaded_settings.options
             assert reloaded_settings.options.get("save_vni_key") is True, reloaded_settings.options
             assert reloaded_settings.options.get("remove_pac") is False, reloaded_settings.options
             assert reloaded_settings.options.get("vps_sync_fields") == ["title", "year", "features"], reloaded_settings.options
@@ -1157,6 +1160,128 @@ def run_ui_self_test() -> int:
             assert st_after["default_downloads_dir"], st_after
             assert isinstance(st_after.get("nixie_defaults"), dict), st_after
             assert st_after["nixie_defaults"]["has_dmd_default"] is True, st_after["nixie_defaults"]
+
+            # 9b2. Install/VPS session with library_sort_tables=True + Manage 10.9 single/bulk rename APIs
+            tz_vpx_bytes = core.build_compound_file(
+                {"GameStg": {"GameData": b'Const cGameName = "tz_94h"\n'}}
+            )
+            tz_vpx_file = root / "The Twilight Zone.vpx"
+            tz_vpx_file.write_bytes(tz_vpx_bytes)
+            tz_start = post_json(
+                "/api/install/session/start",
+                {
+                    "dest_tables": str(dest_dir),
+                    "library_sort_tables": True,
+                    "paths": [str(tz_vpx_file)],
+                },
+            )
+            assert tz_start["library_sort_tables"] is True, tz_start
+            assert tz_start["suggested_folder_name"] == "Twilight Zone, The", tz_start
+            tz_upd_ls = post_json(
+                "/api/install/session/update",
+                {"library_sort_tables": False},
+            )
+            assert tz_upd_ls["library_sort_tables"] is False, tz_upd_ls
+            assert tz_upd_ls["suggested_folder_name"] == "The Twilight Zone", tz_upd_ls
+            tz_upd_ls2 = post_json(
+                "/api/install/session/update",
+                {"library_sort_tables": True},
+            )
+            assert tz_upd_ls2["suggested_folder_name"] == "Twilight Zone, The", tz_upd_ls2
+            # Also verify VPS catalog lookup / manual vps_meta preview + execute with library_sort_tables=True
+            tz_prev = post_json(
+                "/api/install/session/preview",
+                {
+                    "library_sort_tables": True,
+                    "update_popper": False,
+                    "vps_meta": {
+                        "title": "The Twilight Zone",
+                        "manufacturer": "Bally",
+                        "year": 1993,
+                    },
+                },
+            )
+            assert tz_prev["plan"]["folder_name"] == "Twilight Zone, The (Bally 1993)", tz_prev["plan"]
+            assert tz_prev["plan"]["vps_meta"]["title_sort_style"] == "library", tz_prev["plan"]
+            tz_exec = post_json(
+                "/api/install/session/execute",
+                {
+                    "library_sort_tables": True,
+                    "update_popper": False,
+                    "run_scoreview_setup": False,
+                },
+            )
+            assert tz_exec["result"]["ok"] is True, tz_exec
+            assert (dest_dir / "Twilight Zone, The (Bally 1993)" / "The Twilight Zone.vpx").is_file()
+            post_json("/api/install/session/stop", {})
+
+            # Manage 10.9 Rename API (bulk library sort + manual single rename + 400 validation)
+            gw_old = "The Getaway High Speed II (Williams 1992)"
+            gw_lib = "Getaway High Speed II, The (Williams 1992)"
+            gw_custom = "Getaway Custom (Williams 1992)"
+            gw_dir = dest_dir / gw_old
+            (gw_dir / "medias").mkdir(parents=True, exist_ok=True)
+            (gw_dir / "Getaway_VPW.vpx").write_bytes(
+                core.build_compound_file({"GameStg": {"GameData": b'Const cGameName = "gw_l5"\n'}})
+            )
+            (gw_dir / "medias" / f"(Backglass) {gw_old}.png").write_bytes(_mini_png(8, 8))
+            (gw_dir / f"{gw_old}.info").write_text(
+                json.dumps({"Info": {"Title": "The Getaway High Speed II"}}, indent=2),
+                encoding="utf-8",
+            )
+            post_json(
+                "/api/manage109/scan",
+                {"dest_tables": str(dest_dir), "popper_db": str(popper_db), "popper_media": str(pop_media)},
+            )
+
+            ren_bulk_prev = post_json(
+                "/api/manage109/rename/preview",
+                {"mode": "bulk", "style": "library", "stems": [gw_old]},
+            )
+            assert ren_bulk_prev["plan"]["summary"]["dir_renames"] == 1, ren_bulk_prev
+            assert ren_bulk_prev["plan"]["items"][0]["new_folder"] == gw_lib, ren_bulk_prev
+
+            ren_bulk_exec = post_json(
+                "/api/manage109/rename/execute",
+                {"mode": "bulk", "style": "library", "stems": [gw_old]},
+            )
+            assert ren_bulk_exec["result"]["failed_count"] == 0, ren_bulk_exec
+            assert ren_bulk_exec["result"]["renamed_dirs"] == 1, ren_bulk_exec
+            assert (dest_dir / gw_lib / "Getaway_VPW.vpx").is_file()
+            assert (dest_dir / gw_lib / "medias" / f"(Backglass) {gw_lib}.png").is_file()
+            assert "scan" in ren_bulk_exec
+            assert any(t["folder_name"] == gw_lib for t in ren_bulk_exec["scan"]["tables"]), ren_bulk_exec["scan"]
+
+            ren_single_prev = post_json(
+                "/api/manage109/rename/preview",
+                {
+                    "mode": "single",
+                    "old_folder": gw_lib,
+                    "new_folder": gw_custom,
+                    "title_sort_style": "strict",
+                },
+            )
+            assert ren_single_prev["plan"]["items"][0]["status"] == "ready", ren_single_prev
+            ren_single_exec = post_json(
+                "/api/manage109/rename/execute",
+                {
+                    "mode": "single",
+                    "old_folder": gw_lib,
+                    "new_folder": gw_custom,
+                    "title_sort_style": "strict",
+                },
+            )
+            assert ren_single_exec["result"]["failed_count"] == 0, ren_single_exec
+            assert ren_single_exec["result"]["renamed_dirs"] == 1, ren_single_exec
+            assert (dest_dir / gw_custom / "Getaway_VPW.vpx").is_file()
+            assert (dest_dir / gw_custom / "medias" / f"(Backglass) {gw_custom}.png").is_file()
+            assert any(t["folder_name"] == gw_custom for t in ren_single_exec["scan"]["tables"])
+
+            try:
+                post_json("/api/manage109/rename/preview", {"mode": "single", "old_folder": gw_custom, "new_folder": ""})
+                raise AssertionError("Expected 400 when new_folder is empty")
+            except urllib.error.HTTPError as err:
+                assert err.code == 400, err.code
 
             # 9d. Direct table launch via POST /api/manage109/play (normal, PuP-Off, missing exe, path traversal)
             play_stem = "Attack from Mars (Bally 1995)"

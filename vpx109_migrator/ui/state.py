@@ -189,6 +189,7 @@ class MigratorAppState:
         args.save_vni_key = bool(options.get("save_vni_key", False))
         args.no_html = not bool(options.get("html_report", True))
         args.title_sort_style = str(options.get("title_sort_style") or "preserve").strip().lower()
+        args.library_sort_tables = bool(options.get("library_sort_tables", False))
         args.execute = bool(execute)
         args.dry_run = not execute
 
@@ -367,6 +368,7 @@ class MigratorAppState:
                 central_rom_dir=self.paths.get("central_rom_dir", ""),
                 vpx109_exe=self.paths.get("vpx109_exe", ""),
                 title_sort_style=str(self.options.get("title_sort_style", "preserve") or "preserve"),
+                library_sort_tables=bool(self.options.get("library_sort_tables", False)),
                 vps_sync_fields=self.options.get("vps_sync_fields"),
                 vps_fill_blank_only=bool(self.options.get("vps_fill_blank_only", False)),
                 save_vni_key=bool(self.options.get("save_vni_key", False)),
@@ -3509,6 +3511,7 @@ class MigratorAppState:
         watch_downloads: bool = False,
         preserve_existing_rom: bool = True,
         rom_alias_target: str = "",
+        library_sort_tables: bool | None = None,
         paths: Sequence[str] = (),
     ) -> dict[str, Any]:
         """Start a new guided table install/upgrade session (stopping any prior session)."""
@@ -3543,6 +3546,11 @@ class MigratorAppState:
         )
         clean_folder_name = (folder_name or "").strip()
         with self.lock:
+            eff_lib_sort = (
+                bool(library_sort_tables)
+                if library_sort_tables is not None
+                else bool(self.options.get("library_sort_tables", False))
+            )
             self.install_session = {
                 "id": session_id,
                 "watcher": None,
@@ -3561,6 +3569,7 @@ class MigratorAppState:
                 "popper_media": p_media,
                 "preserve_existing_rom": bool(preserve_existing_rom),
                 "rom_alias_target": (rom_alias_target or "").strip(),
+                "library_sort_tables": eff_lib_sort,
                 "last_plan": None,
                 "completed": False,
                 "last_completed": None,
@@ -3602,6 +3611,12 @@ class MigratorAppState:
             rom_alias_target = str(sess.get("rom_alias_target") or "").strip()
             if rom_alias_target.casefold().endswith(".zip"):
                 rom_alias_target = rom_alias_target[:-4].strip()
+            sess_lib_sort = sess.get("library_sort_tables")
+            eff_lib_sort = (
+                bool(sess_lib_sort)
+                if sess_lib_sort is not None
+                else bool(self.options.get("library_sort_tables", False))
+            )
             last_plan = sess.get("last_plan")
             completed = bool(sess.get("completed"))
             last_completed = sess.get("last_completed")
@@ -3628,6 +3643,7 @@ class MigratorAppState:
                 manufacturer=str(vps_meta.get("manufacturer") or ""),
                 year=vps_meta.get("year"),
                 vpx_stem=vpx_stem,
+                library_sort=eff_lib_sort,
             )
 
         active_folder = (existing_folder or sess_folder_name or suggested_folder).strip()
@@ -3844,6 +3860,7 @@ class MigratorAppState:
             "staged_items": [it.to_dict() for it in items],
             "warnings": warnings,
             "preserve_existing_rom": preserve_existing_rom,
+            "library_sort_tables": eff_lib_sort,
             "has_plan": last_plan is not None,
             "last_plan": last_plan,
             "completed": completed,
@@ -3977,6 +3994,7 @@ class MigratorAppState:
         preserve_existing_rom: bool = True,
         rom_alias_target: str | None = None,
         title_sort_style: str | None = None,
+        library_sort_tables: bool | None = None,
         sync_fields: Sequence[str] | None = None,
         fill_blank_only: bool | None = None,
         hardlink_media: bool | None = None,
@@ -4007,6 +4025,13 @@ class MigratorAppState:
                 title_sort_style
                 or str(self.options.get("title_sort_style", "preserve") or "preserve")
             )
+            if library_sort_tables is not None:
+                sess["library_sort_tables"] = bool(library_sort_tables)
+                eff_lib_sort = bool(library_sort_tables)
+            elif sess.get("library_sort_tables") is not None:
+                eff_lib_sort = bool(sess["library_sort_tables"])
+            else:
+                eff_lib_sort = bool(self.options.get("library_sort_tables", False))
             eff_sync_fields = core.normalize_vps_sync_fields(
                 sync_fields if sync_fields is not None else self.options.get("vps_sync_fields")
             )
@@ -4076,10 +4101,12 @@ class MigratorAppState:
             preserve_existing_rom=bool(preserve_existing_rom),
             rom_alias_target=eff_rom_alias_target,
             title_sort_style=eff_title_style,
+            library_sort_tables=eff_lib_sort,
             sync_fields=eff_sync_fields,
             fill_blank_only=eff_fill_blank,
             hardlink_media=eff_hardlink_media,
         )
+        plan["library_sort_tables"] = eff_lib_sort
         with self.lock:
             if self.install_session is not None:
                 self.install_session["last_plan"] = plan
@@ -4105,6 +4132,7 @@ class MigratorAppState:
         preserve_existing_rom: bool = True,
         rom_alias_target: str | None = None,
         title_sort_style: str | None = None,
+        library_sort_tables: bool | None = None,
         sync_fields: Sequence[str] | None = None,
         fill_blank_only: bool | None = None,
         hardlink_media: bool | None = None,
@@ -4120,6 +4148,16 @@ class MigratorAppState:
             prev_preserve = bool(sess.get("preserve_existing_rom", True))
             prev_alias_target = str(sess.get("rom_alias_target") or "").strip()
             prev_mode = str(sess.get("mode") or ("upgrade" if sess.get("existing_folder") else "new")).strip().casefold()
+            prev_lib_sort = (
+                bool(sess["library_sort_tables"])
+                if sess.get("library_sort_tables") is not None
+                else bool(self.options.get("library_sort_tables", False))
+            )
+            eff_lib_sort = (
+                bool(library_sort_tables)
+                if library_sort_tables is not None
+                else prev_lib_sort
+            )
             eff_title_style = (
                 title_sort_style
                 or str(self.options.get("title_sort_style", "preserve") or "preserve")
@@ -4157,6 +4195,7 @@ class MigratorAppState:
             or (rom_alias_target is not None and rom_alias_target.strip() != prev_alias_target)
             or (plan is not None and prev_alias_target != plan_alias_target)
             or (plan is not None and eff_title_style.strip().lower() != plan_title_style.strip().lower())
+            or (plan is not None and bool(plan.get("library_sort_tables", prev_lib_sort)) != eff_lib_sort)
             or (plan is not None and plan.get("sync_fields") != eff_sync_fields)
             or (plan is not None and bool(plan.get("fill_blank_only", False)) != eff_fill_blank)
             or (plan is not None and bool(plan.get("hardlink_media", False)) != eff_hardlink_media)
@@ -4178,6 +4217,7 @@ class MigratorAppState:
                 preserve_existing_rom=bool(preserve_existing_rom),
                 rom_alias_target=rom_alias_target,
                 title_sort_style=eff_title_style,
+                library_sort_tables=eff_lib_sort,
                 sync_fields=eff_sync_fields,
                 fill_blank_only=eff_fill_blank,
                 hardlink_media=eff_hardlink_media,
@@ -4773,3 +4813,119 @@ class MigratorAppState:
             "command": cmd,
             "pid": pid,
         }
+
+    def manage109_rename_preview(
+        self,
+        *,
+        mode: str = "bulk",
+        style: str = "library",
+        stems: Sequence[str] | None = None,
+        old_folder: str = "",
+        new_folder: str = "",
+        rename_table_media: bool = True,
+        rename_popper_media: bool = True,
+        update_info: bool = True,
+        title_sort_style: str | None = None,
+    ) -> dict[str, Any]:
+        """Build a dry-run preview plan for single or bulk VPX 10.9 table folder renames."""
+        dest = self._resolve_active_dest_tables()
+        if not dest.is_dir():
+            raise ValueError(f"VPX 10.9 Tables folder does not exist: {dest}")
+        db = self._resolved_popper_db()
+        pmedia = self._resolved_popper_media()
+
+        eff_mode = str(mode or "bulk").strip().casefold()
+        if eff_mode == "single":
+            old_clean = (old_folder or "").strip()
+            new_clean = (new_folder or "").strip()
+            if not old_clean or not new_clean:
+                raise ValueError("Both old_folder and new_folder are required for single table rename.")
+            with self.lock:
+                lib_sort = bool(self.options.get("library_sort_tables", False))
+            eff_title_style = (
+                (title_sort_style or ("library" if lib_sort else "preserve")).strip().lower()
+                or "preserve"
+            )
+            plan = core.plan_table_renames(
+                dest,
+                [(old_clean, new_clean)],
+                popper_db=db,
+                popper_media=pmedia,
+                rename_table_media=bool(rename_table_media),
+                rename_popper_media=bool(rename_popper_media),
+                update_info=bool(update_info),
+                title_sort_style=eff_title_style,
+            )
+        elif eff_mode == "bulk":
+            eff_style = "strict" if str(style or "").strip().casefold() == "strict" else "library"
+            plan = core.plan_bulk_sort_renames(
+                dest,
+                style=eff_style,
+                stems=list(stems or ()),
+                popper_db=db,
+                popper_media=pmedia,
+                rename_table_media=bool(rename_table_media),
+                rename_popper_media=bool(rename_popper_media),
+                update_info=bool(update_info),
+            )
+        else:
+            raise ValueError(f"Invalid rename mode: {mode!r} (expected 'single' or 'bulk').")
+        return {"plan": plan}
+
+    def manage109_rename_execute(
+        self,
+        *,
+        mode: str = "bulk",
+        style: str = "library",
+        stems: Sequence[str] | None = None,
+        old_folder: str = "",
+        new_folder: str = "",
+        selected_folders: Sequence[str] | None = None,
+        rename_table_media: bool = True,
+        rename_popper_media: bool = True,
+        update_info: bool = True,
+        title_sort_style: str | None = None,
+    ) -> dict[str, Any]:
+        """Execute single or bulk VPX 10.9 table folder renames and refresh cached state."""
+        dest = self._resolve_active_dest_tables()
+        db = self._resolved_popper_db()
+        preview = self.manage109_rename_preview(
+            mode=mode,
+            style=style,
+            stems=stems,
+            old_folder=old_folder,
+            new_folder=new_folder,
+            rename_table_media=rename_table_media,
+            rename_popper_media=rename_popper_media,
+            update_info=update_info,
+            title_sort_style=title_sort_style,
+        )
+        plan = preview["plan"]
+        if selected_folders is not None:
+            sel_cf = {str(s).strip().casefold() for s in selected_folders if str(s).strip()}
+            plan["items"] = [
+                it
+                for it in (plan.get("items") or [])
+                if str(it.get("old_folder") or "").strip().casefold() in sel_cf
+            ]
+        try:
+            res = core.execute_table_renames(
+                plan, dest_tables=dest, popper_db=db, dry_run=False
+            )
+        except RuntimeError as exc:
+            raise ValueError(str(exc)) from exc
+
+        payload: dict[str, Any] = {"result": res, "plan": plan}
+        with self.lock:
+            ctx = self.manage109_ctx
+            ini_check = self.last_vpx109_ini_check
+            has_plans = bool(self.last_plans)
+        if ctx is not None:
+            fresh = self._refresh_manage109_tables(ctx)
+            payload["scan"] = self._manage109_summary(
+                ctx.dest_tables, fresh, ctx, ini_check
+            )
+        if has_plans:
+            with self.lock:
+                self._refresh_transition_meta()
+        return payload
