@@ -1,6 +1,6 @@
 # VPX 10.9 Developer Guide & Technical Discoveries
 
-*Last updated for `v1.2.0` · **Tested against:** Visual Pinball X 10.9.0 Release Candidate 4 (RC4, Windows x64 BGFX, commit `60138bc76`; previously validated on RC2 `24fe1d6c7`).*
+*Last updated for `v1.3.0` · **Tested against:** Visual Pinball X 10.9.0 Release Candidate 4 (RC4, Windows x64 BGFX, commit `60138bc76`; previously validated on RC2 `24fe1d6c7`).*
 
 This guide documents empirical behaviors, file formats, coordinate systems, and workarounds discovered while migrating and managing full multi-screen PinUP Popper cabinets on **Visual Pinball X 10.9.0 RC4**. It focuses strictly on **how VPX 10.9 and its plugins work** and the **methods used to solve real-world display, B2S, PuP-Pack, Nixie, ROM, and DOF problems** so other tools can adopt or integrate these techniques directly.
 
@@ -19,7 +19,15 @@ This guide documents empirical behaviors, file formats, coordinate systems, and 
 - **First-launch display registration:** Launching VPX 10.9 once on the cabinet writes each connected monitor's ID string (e.g. `Name [X, Y]`) into `VPinballX.ini`. Tools inspecting or configuring displays should recommend a single first launch so monitor IDs and origins are already populated.
 
 ### Per-Table Folder Layout (`Tables\<TableName>\`)
-VPX 10.9 supports self-contained per-table folders so each table carries its own ROMs, saves, colorizations, PuP-Packs, display configs, and media without global collisions:
+VPX 10.9 supports self-contained per-table folders so each table carries its own ROMs, saves, colorizations, PuP-Pack, display configs, and media without global collisions.
+
+#### Companion File Resolution Order: `<vpx_stem>` -> `<folder_name>`
+Verified directly in **Visual Pinball X 10.9.0 RC4** (`60138bc76`, `B2SServer::FindB2SFile`, `NixiePlugin.cpp`, `TableCatalog::FindInfoFile`, `TableCatalog::SelectMediaSet`, `docs/FileLayout.md`): VPX 10.9 and PinUP Popper support naming shared companion files and media sets after either the `.vpx` filename stem (`<vpx_stem>`) or its parent folder name (`<folder_name>`):
+- **Backglasses, INIs, Nixie, & Info:** `<folder_name>.directb2s`, `<folder_name>.ini`, `<folder_name>.nix`, and `<folder_name>.info`.
+- **Popper Media:** `medias/(Type) <folder_name>.*` (e.g., `medias/(Playfield) ACME Pinball (1995).mp4`).
+
+**Benefit:** This layout allows preserving versioned `.vpx` filenames (e.g. `ACME_v1.2.vpx` moving to `ACME_v1.3.vpx`) inside `Tables\<folder_name>\` with **zero companion or Popper media renames on upgrade**.
+*Note:* Replaced or retired `.vpx` version files must be archived **outside** `Tables\` (e.g. in an archive folder), because `TableCatalog` and Popper scan table directories recursively and will index multiple `.vpx` files if left inside the active table folder.
 
 ```text
 Tables\<TableName>\

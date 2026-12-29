@@ -11,7 +11,9 @@ import tempfile
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
+import zipfile
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
@@ -655,12 +657,192 @@ def run_ui_self_test() -> int:
             )
             reloaded_ui_cfg = core.load_config_ini(excl_ini)
             assert reloaded_ui_cfg.exclude_entries == ["Medieval Madness (Williams 1997)"], reloaded_ui_cfg.exclude_entries
+
+            # 9. v1.3.0 VPS, Installer, and Two-Way Media Sync endpoints
+            vps_cache_dir = dest_dir.parent / "_cache"
+            vps_cache_dir.mkdir(parents=True, exist_ok=True)
+            ui_vps_games = [
+                {
+                    "id": "afm1995",
+                    "name": "Attack from Mars",
+                    "manufacturer": "Bally",
+                    "year": 1995,
+                    "ipdbUrl": "https://www.ipdb.org/machine.cgi?id=3781",
+                    "romFiles": [{"id": "r_afm", "version": "afm_113b"}],
+                    "tableFiles": [
+                        {
+                            "id": "tf_afm_1",
+                            "authors": ["G5k"],
+                            "version": "1.0",
+                            "updatedAt": 1000,
+                            "tableFormat": "VPX",
+                            "urls": [{"url": "https://example.com/afm-1"}],
+                        },
+                        {
+                            "id": "tf_afm_2",
+                            "authors": ["VPW"],
+                            "version": "1.2",
+                            "updatedAt": 3000,
+                            "tableFormat": "VPX",
+                            "urls": [{"url": "https://example.com/afm-2"}],
+                        },
+                    ],
+                },
+                {
+                    "id": "mm1997",
+                    "name": "Medieval Madness",
+                    "manufacturer": "Williams",
+                    "year": 1997,
+                    "romFiles": [{"id": "r_mm", "version": "mm_109c"}],
+                    "tableFiles": [
+                        {
+                            "id": "tf_mm_1",
+                            "authors": ["VPW"],
+                            "version": "1.0",
+                            "updatedAt": 2000,
+                            "tableFormat": "VPX",
+                        }
+                    ],
+                },
+                {
+                    "id": "mb1998",
+                    "name": "Monster Bash",
+                    "manufacturer": "Williams",
+                    "year": 1998,
+                    "ipdbUrl": "https://www.ipdb.org/machine.cgi?id=4441",
+                    "romFiles": [{"id": "r_mb", "version": "mb_10"}],
+                    "tableFiles": [
+                        {
+                            "id": "tf_mb_1",
+                            "authors": ["VPW"],
+                            "version": "1.0",
+                            "updatedAt": 2500,
+                            "tableFormat": "VPX",
+                        }
+                    ],
+                },
+            ]
+            (vps_cache_dir / "vpsdb.json").write_text(json.dumps(ui_vps_games), encoding="utf-8")
+            (vps_cache_dir / "vps_meta.json").write_text(json.dumps({"last_updated": 5000}), encoding="utf-8")
+
+            with urllib.request.urlopen(base + "/api/vps/status") as r:
+                vps_st = json.loads(r.read().decode("utf-8"))
+            assert vps_st["loaded"] is True and vps_st["games_count"] == 3, vps_st
+            assert vps_st["last_updated"] == 5000, vps_st
+
+            with urllib.request.urlopen(base + "/api/vps/search?q=" + urllib.parse.quote("Medieval")) as r:
+                vps_srch = json.loads(r.read().decode("utf-8"))
+            assert vps_srch["loaded"] is True and any(g["id"] == "mm1997" for g in vps_srch["results"]), vps_srch
+
+            with urllib.request.urlopen(base + "/api/vps/game?id=mm1997") as r:
+                vps_g = json.loads(r.read().decode("utf-8"))
+            assert vps_g["game"]["name"] == "Medieval Madness", vps_g
+
+            sugg_res = post_json("/api/manage109/vps-suggest", {"stem": "Attack from Mars (Bally 1995)"})
+            assert isinstance(sugg_res.get("vpx_info"), dict), sugg_res
+            assert sugg_res["suggestions"] and sugg_res["suggestions"][0]["vps_id"] == "afm1995", sugg_res
+
+            link_res = post_json(
+                "/api/manage109/vps-link",
+                {
+                    "stem": "Attack from Mars (Bally 1995)",
+                    "vps_id": "afm1995",
+                    "vps_file_id": "tf_afm_1",
+                },
+            )
+            assert link_res["vps_status"]["linked"] is True, link_res
+            assert link_res["vps_status"]["vps_id"] == "afm1995", link_res
+            assert link_res["vps_status"]["status"] == "alt-newer", link_res
+
+            # Installer session endpoints
+            (roms_dir / "mb_10.zip").write_bytes(b"PK\x05\x06" + b"\x00" * 18)
+            mb_vpx_bytes = core.build_compound_file(
+                {
+                    "TableInfo": {"TableName": "Monster Bash".encode("utf-16-le")},
+                    "GameStg": {"GameData": b'Const cGameName = "mb_10"\n'},
+                }
+            )
+            mb_zip = root / "mb_install.zip"
+            with zipfile.ZipFile(mb_zip, "w") as zf:
+                zf.writestr("Monster Bash VPW v1.0.vpx", mb_vpx_bytes)
+                zf.writestr("mb.directb2s", "<DirectB2SData></DirectB2SData>")
+                zf.writestr("wheel.png", _mini_png(8, 8))
+
+            inst_start = post_json(
+                "/api/install/session/start",
+                {
+                    "vps_id": "mb1998",
+                    "vps_file_id": "tf_mb_1",
+                    "dest_tables": str(dest_dir),
+                    "central_rom_dir": str(roms_dir),
+                    "popper_db": str(popper_db),
+                    "popper_media": str(pop_media),
+                },
+            )
+            assert inst_start["active"] is True, inst_start
+
+            inst_add = post_json("/api/install/session/add-files", {"paths": [str(mb_zip)]})
+            assert len(inst_add["staged_items"]) == 3, inst_add
+
+            with urllib.request.urlopen(base + "/api/install/session/status") as r:
+                inst_status = json.loads(r.read().decode("utf-8"))
+            assert inst_status["active"] is True, inst_status
+            assert inst_status["suggested_folder_name"] == "Monster Bash (Williams 1998)", inst_status
+            assert inst_status["rom_plan"] is not None and any(
+                c["name"] == "mb_10.zip" for c in inst_status["rom_plan"]["found_central"]
+            ), inst_status["rom_plan"]
+
+            inst_prev = post_json("/api/install/session/preview", {})
+            assert inst_prev["plan"]["folder_name"] == "Monster Bash (Williams 1998)", inst_prev
+            assert inst_prev["plan"]["is_upgrade"] is False, inst_prev
+
+            inst_exec = post_json("/api/install/session/execute", {"run_scoreview_setup": False})
+            assert inst_exec["result"]["ok"] is True, inst_exec
+            mb_dest_dir = dest_dir / "Monster Bash (Williams 1998)"
+            assert (mb_dest_dir / "Monster Bash VPW v1.0.vpx").is_file()
+            assert (mb_dest_dir / "Monster Bash (Williams 1998).directb2s").is_file()
+            assert (mb_dest_dir / "pinmame" / "roms" / "mb_10.zip").is_file()
+
+            inst_stop = post_json("/api/install/session/stop", {})
+            assert inst_stop["active"] is False, inst_stop
+
+            # Two-Way Media Sync endpoints (Popper GameName is 'AFM' in fixture DB)
+            (pop_media / "BackGlass").mkdir(parents=True, exist_ok=True)
+            (pop_media / "BackGlass" / "AFM.mp4").write_bytes(b"bg-mp4-ui")
+            afm_medias_dir = dest_dir / "Attack from Mars (Bally 1995)" / "medias"
+            afm_medias_dir.mkdir(parents=True, exist_ok=True)
+            (afm_medias_dir / "(Topper) Attack from Mars (Bally 1995).png").write_bytes(b"topper-png-ui")
+
+            ms_prev = post_json(
+                "/api/manage109/media-sync/preview",
+                {
+                    "stems": ["Attack from Mars (Bally 1995)"],
+                    "popper_media": str(pop_media),
+                    "popper_db": str(popper_db),
+                    "dest_tables": str(dest_dir),
+                },
+            )
+            assert ms_prev["summary"]["to_109"] >= 1 and ms_prev["summary"]["to_popper"] >= 1, ms_prev
+
+            ms_exec = post_json(
+                "/api/manage109/media-sync/execute",
+                {
+                    "stems": ["Attack from Mars (Bally 1995)"],
+                    "popper_media": str(pop_media),
+                    "popper_db": str(popper_db),
+                    "dest_tables": str(dest_dir),
+                },
+            )
+            assert ms_exec["failed_count"] == 0, ms_exec
+            assert ms_exec["copied_to_109"] >= 1 and ms_exec["copied_to_popper"] >= 1, ms_exec
+            assert (afm_medias_dir / "(Backglass) Attack from Mars (Bally 1995).mp4").read_bytes() == b"bg-mp4-ui"
+            assert (pop_media / "Topper" / "AFM.png").read_bytes() == b"topper-png-ui"
         finally:
             httpd.shutdown()
             httpd.server_close()
             t.join(timeout=2)
 
-        # 9. Verify LAN PIN gate & cookie unlock
+        # 10. Verify LAN PIN gate & cookie unlock
         lan_state = MigratorAppState(
             scan_root=root, no_config=True, lan_mode=True, access_pin="246810", require_pin_always=True
         )

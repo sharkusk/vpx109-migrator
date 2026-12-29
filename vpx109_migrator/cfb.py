@@ -430,3 +430,59 @@ def read_vpreg_storages(path: Path) -> dict[str, tuple[str, dict[str, bytes]]]:
     finally:
         compound_ole.close()
     return result
+
+
+_VPX_TABLEINFO_FIELDS = (
+    "TableName",
+    "AuthorName",
+    "TableVersion",
+    "ReleaseDate",
+    "TableDescription",
+    "TableBlurb",
+    "AuthorWebSite",
+    "AuthorEmail",
+    "TableRules",
+)
+
+
+def _decode_vpx_tableinfo_bytes(raw: bytes) -> str:
+    """Decode a VPX ``TableInfo/*`` stream (UTF-16LE, falling back to UTF-8/latin-1)."""
+    if not raw:
+        return ""
+    if len(raw) >= 2 and (len(raw) % 2 == 0) and (b"\x00" in raw or raw[:2] == b"\xff\xfe"):
+        try:
+            text = raw.decode("utf-16-le", errors="ignore").lstrip("\ufeff")
+            return text.replace("\x00", "").strip()
+        except Exception:
+            pass
+    try:
+        return raw.decode("utf-8").replace("\x00", "").strip()
+    except UnicodeDecodeError:
+        return raw.decode("latin-1", errors="replace").replace("\x00", "").strip()
+
+
+def read_vpx_table_info(path: Path) -> dict[str, str]:
+    """Read ``TableInfo/*`` metadata streams from a ``.vpx`` OLE compound file.
+
+    Returns a dict containing any non-empty fields among ``TableName``, ``AuthorName``,
+    ``TableVersion``, ``ReleaseDate``, ``TableDescription``, ``TableBlurb``,
+    ``AuthorWebSite``, ``AuthorEmail``, and ``TableRules``.
+    """
+    if not path.is_file() or not is_cfb_file(path):
+        return {}
+    wanted_cf = {name.casefold(): name for name in _VPX_TABLEINFO_FIELDS}
+    out: dict[str, str] = {}
+    try:
+        with CompoundFileReader(path) as compound:
+            for entry in compound.listdir():
+                if len(entry) != 2 or entry[0].casefold() != "tableinfo":
+                    continue
+                canon = wanted_cf.get(entry[1].casefold())
+                if canon is None:
+                    continue
+                val = _decode_vpx_tableinfo_bytes(compound.read_stream(entry))
+                if val:
+                    out[canon] = val
+    except Exception:
+        return {}
+    return out

@@ -11,6 +11,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import time
 import zipfile
 from pathlib import Path
 
@@ -19,6 +20,7 @@ from ..cfb import (
     build_compound_file,
     empty_compound_file,
     olefile,
+    read_vpx_table_info,
     read_vpreg_storages,
 )
 from ..cli import _explicit_cli_dests, build_parser, run, run_interactive
@@ -78,10 +80,37 @@ from ..manage109 import (
     execute_109_plans,
     manage_109_b2s_overlays_action,
     manage_109_convert_pac_action,
+    manage_109_save_vps_link_action,
     manage_109_update_dmd_position_action,
     plan_109_display_actions,
     resolve_109_dmd_preview_media,
     scan_109_tables,
+)
+from ..installer import (
+    classify_staged_paths,
+    execute_table_install,
+    plan_table_install,
+    resolve_central_roms,
+)
+from ..media_sync import (
+    execute_two_way_media_sync,
+    plan_two_way_media_sync,
+)
+from ..vps import (
+    VpsCatalog,
+    evaluate_table_vps_status,
+    read_info_vps_fields,
+    suggest_vps_matches,
+)
+from ..vpupatch import (
+    BKT,
+    DEL,
+    EQL,
+    ESC,
+    INS,
+    MOD,
+    VpuPatchMismatchError,
+    apply_vpu_patch,
 )
 from ..pac_bridge import (
     find_pac_converter,
@@ -4279,5 +4308,576 @@ def run_self_test() -> int:
         hs_st = scan_109_tables(ds_dest_mig, ds_ctx, only=["HighSpeed_Serum2S"])[0]
         assert hs_st.has_colorization is True and hs_st.has_dmd is True and hs_st.dmd_visible is True, hs_st
         assert hs_st.scoreview_mode == "global-default-dmd" and hs_st.needs_attention is False, hs_st
+
+        # 21) v1.3.0: TableInfo, folder-name companions, VPS dual-level updates, VPU JojoDiff patching,
+        #     Table Installer/Upgrader + Popper upsert, and Two-Way Media Sync
+        v13_root = tbase / "v13_test"
+        v13_dest = v13_root / "VPX109" / "Tables"
+        v13_roms = v13_root / "CentralROMs"
+        v13_pop_media = v13_root / "PinUPSystem" / "POPMedia" / "Visual Pinball X"
+        v13_pop_db = v13_root / "PinUPSystem" / "PUPDatabase.db"
+        v13_cache = v13_dest.parent / "_cache"
+        for d in (v13_dest, v13_roms, v13_pop_media / "Wheel", v13_pop_media / "BackGlass", v13_pop_media / "Topper", v13_cache):
+            d.mkdir(parents=True, exist_ok=True)
+
+        # 21a. read_vpx_table_info() on synthetic CFB with UTF-16LE TableInfo streams
+        ti_vpx_path = v13_root / "tableinfo_sample.vpx"
+        ti_vpx_path.write_bytes(
+            build_compound_file(
+                {
+                    "TableInfo": {
+                        "TableName": "Medieval Madness".encode("utf-16-le"),
+                        "AuthorName": "VPW".encode("utf-16-le"),
+                        "TableVersion": "1.0.1".encode("utf-16-le"),
+                        "ReleaseDate": "2024-05-01".encode("utf-16-le"),
+                    },
+                    "GameStg": {"GameData": b'Const cGameName = "mm_109c"\n'},
+                }
+            )
+        )
+        ti_parsed = read_vpx_table_info(ti_vpx_path)
+        assert ti_parsed == {
+            "TableName": "Medieval Madness",
+            "AuthorName": "VPW",
+            "TableVersion": "1.0.1",
+            "ReleaseDate": "2024-05-01",
+        }, ti_parsed
+
+        # 21b. Folder-name companion resolution in scan_109_tables
+        mm_folder_name = "Medieval Madness (Williams 1997)"
+        mm_dir = v13_dest / mm_folder_name
+        mm_dir.mkdir(parents=True, exist_ok=True)
+        (mm_dir / "Medieval Madness VPW v1.0.1.vpx").write_bytes(ti_vpx_path.read_bytes())
+        (mm_dir / f"{mm_folder_name}.directb2s").write_text(
+            '<DirectB2SData Version="1.3"><DMDType Value="0" /></DirectB2SData>',
+            encoding="utf-8",
+        )
+        (mm_dir / f"{mm_folder_name}.ini").write_text("[ScoreView]\nPriority.B2S = 40\n", encoding="utf-8")
+        (mm_dir / f"{mm_folder_name}.nix").write_text("[Nix]\nVersion = 1\n", encoding="utf-8")
+        (mm_dir / f"{mm_folder_name}.info").write_text(
+            json.dumps(
+                {
+                    "Info": {"Title": "Old MM Title", "ROM": "mm_109c"},
+                    "VPX": {"TableHash": "keep-vpx-hash"},
+                    "User": {"Tags": ["Favorite"], "StartCount": 5},
+                },
+                indent=2,
+            ),
+            encoding="utf-8",
+        )
+        v13_ctx = build_manage109_context(v13_dest)
+        mm_scanned = scan_109_tables(v13_dest, v13_ctx, only=[mm_folder_name])
+        assert len(mm_scanned) == 1, mm_scanned
+        mm_st = mm_scanned[0]
+        assert mm_st.folder_name == mm_folder_name, mm_st
+        assert mm_st.companion_stem == mm_folder_name, mm_st
+        assert mm_st.stem == "Medieval Madness VPW v1.0.1", mm_st
+        assert mm_st.has_info is True and mm_st.has_nix is True, mm_st
+        assert mm_st.b2s_path == mm_dir / f"{mm_folder_name}.directb2s", mm_st.b2s_path
+        assert mm_st.vpx_info == ti_parsed, mm_st.vpx_info
+
+        # 21c. VPS-DB & Dual-Level Update Tracking (vps.py + manage_109_save_vps_link_action)
+        vps_games = [
+            {
+                "id": "mm1997",
+                "name": "Medieval Madness",
+                "manufacturer": "Williams",
+                "year": 1997,
+                "ipdbUrl": "https://www.ipdb.org/machine.cgi?id=4032",
+                "romFiles": [{"id": "r1", "version": "mm_109c"}],
+                "tableFiles": [
+                    {
+                        "id": "tf_author_a",
+                        "authors": ["Author A"],
+                        "version": "1.0",
+                        "updatedAt": 1000,
+                        "tableFormat": "VPX",
+                        "urls": [{"url": "https://example.com/mm-a"}],
+                    },
+                    {
+                        "id": "tf_vpw",
+                        "authors": ["VPW"],
+                        "version": "1.2",
+                        "updatedAt": 3000,
+                        "tableFormat": "VPX",
+                        "urls": [{"url": "https://example.com/mm-vpw"}],
+                    },
+                    {
+                        "id": "tf_vpu",
+                        "authors": ["Remixer"],
+                        "version": "1.1",
+                        "updatedAt": 2500,
+                        "tableFormat": "VPX",
+                        "features": ["VPU Patch"],
+                        "comment": "VPU Remix patch",
+                        "parentId": "tf_author_a",
+                        "urls": [{"url": "https://example.com/mm-vpu"}],
+                    },
+                    {
+                        "id": "tf_broken",
+                        "authors": ["BrokenAuthor"],
+                        "version": "9.9",
+                        "updatedAt": 9999,
+                        "tableFormat": "VPX",
+                        "broken": True,
+                    },
+                    {
+                        "id": "tf_fp",
+                        "authors": ["FPAuthor"],
+                        "version": "5.0",
+                        "updatedAt": 8888,
+                        "tableFormat": "FP",
+                    },
+                ],
+            }
+        ]
+        (v13_cache / "vpsdb.json").write_text(json.dumps(vps_games), encoding="utf-8")
+        (v13_cache / "vps_meta.json").write_text(json.dumps({"last_updated": 3500}), encoding="utf-8")
+        vps_cat = VpsCatalog.from_cache(v13_cache)
+        assert vps_cat.last_updated == 3500 and len(vps_cat.games) == 1
+
+        sugg = suggest_vps_matches(
+            vps_cat,
+            folder_name=mm_folder_name,
+            vpx_stem="Medieval Madness Author A v1.0",
+            rom="mm_109c",
+            table_info={"TableName": "Medieval Madness", "AuthorName": "Author A", "TableVersion": "1.0"},
+        )
+        assert len(sugg) == 1 and sugg[0]["vps_id"] == "mm1997", sugg
+        assert sugg[0]["confidence"] == "exact" and "exact-rom" in sugg[0]["match_reasons"], sugg[0]
+        assert sugg[0]["best_file_id"] == "tf_author_a", sugg[0]
+
+        st_alt_newer = evaluate_table_vps_status(
+            vps_cat,
+            vps_id="mm1997",
+            vps_file_id="tf_author_a",
+            installed_version="1.0",
+            installed_updated_at=1000,
+        )
+        assert st_alt_newer["matched_update_available"] is False, st_alt_newer
+        assert st_alt_newer["alt_newer_available"] is True, st_alt_newer
+        assert st_alt_newer["status"] == "alt-newer", st_alt_newer
+        alt_ids = [r["file_id"] for r in st_alt_newer["alt_newer_releases"]]
+        assert alt_ids == ["tf_vpw", "tf_vpu"], alt_ids  # ignores broken and FP
+
+        st_manual_upd = evaluate_table_vps_status(
+            vps_cat,
+            vps_id="mm1997",
+            vps_file_id="tf_author_a",
+            installed_version="0.9",
+            installed_updated_at=1000,
+            manual_version=True,
+        )
+        assert st_manual_upd["matched_update_available"] is True and st_manual_upd["status"] == "update", st_manual_upd
+
+        st_game_only = evaluate_table_vps_status(
+            vps_cat,
+            vps_id="mm1997",
+            vps_file_id="",
+        )
+        assert st_game_only["status"] == "game-only", st_game_only
+        assert st_game_only["alt_newer_available"] is False, st_game_only
+        hint_ids = [r["file_id"] for r in st_game_only["alt_newer_releases"]]
+        assert hint_ids == ["tf_vpw", "tf_vpu", "tf_author_a"], hint_ids
+
+        st_no_vpu = evaluate_table_vps_status(
+            vps_cat,
+            vps_id="mm1997",
+            vps_file_id="tf_author_a",
+            installed_version="1.0",
+            installed_updated_at=1000,
+            exclude_vpu_patch=True,
+        )
+        assert [r["file_id"] for r in st_no_vpu["alt_newer_releases"]] == ["tf_vpw"], st_no_vpu
+
+        # manage_109_save_vps_link_action preserves VPX and User blocks and updates migration_state.json
+        v13_ctx.vps_catalog = vps_cat
+        link_res = manage_109_save_vps_link_action(
+            v13_dest,
+            v13_ctx,
+            mm_folder_name,
+            vps_id="mm1997",
+            vps_file_id="tf_author_a",
+        )
+        assert link_res["vps_status"]["status"] == "alt-newer", link_res
+        saved_info_doc = json.loads((mm_dir / f"{mm_folder_name}.info").read_text(encoding="utf-8"))
+        assert saved_info_doc["VPX"] == {"TableHash": "keep-vpx-hash"}, saved_info_doc
+        assert saved_info_doc["User"] == {"Tags": ["Favorite"], "StartCount": 5}, saved_info_doc
+        assert saved_info_doc["Info"]["VPSId"] == "mm1997", saved_info_doc
+        assert saved_info_doc["Info"]["VPSFileId"] == "tf_author_a", saved_info_doc
+        assert saved_info_doc["Info"]["Version"] == "1.0", saved_info_doc
+        mig_raw = json.loads(migration_state_path(v13_dest).read_text(encoding="utf-8"))["tables"]
+        assert mig_raw[mm_folder_name.casefold()]["vps_id"] == "mm1997", mig_raw
+        assert mig_raw[mm_folder_name.casefold()]["vps_file_id"] == "tf_author_a", mig_raw
+
+        # 21d. Pure-Python JojoDiff VPU Patcher (vpupatch.py)
+        def _jdiff_len(n: int) -> bytes:
+            assert n >= 1
+            if n <= 252:
+                return bytes((n - 1,))
+            if n <= 508:
+                return bytes((252, n - 253))
+            if n <= 65535:
+                return bytes((253,)) + struct.pack(">H", n)
+            return bytes((254,)) + struct.pack(">I", n)
+
+        def _jdiff_escape(data: bytes) -> bytes:
+            return data.replace(bytes((ESC,)), bytes((ESC, ESC)))
+
+        def _build_synthetic_vpu_dif(base_bytes: bytes, target_bytes: bytes, marker_token: bytes) -> bytes:
+            """Build a valid JojoDiff .dif covering EQL, MOD, INS, DEL, BKT, and ESC ESC."""
+            assert len(base_bytes) == len(target_bytes)
+            b_idx = base_bytes.index(marker_token)
+            t_idx = b_idx
+            # Verify bytes outside the marker line are identical
+            seg_end = base_bytes.index(b"\n", b_idx) + 1
+            assert base_bytes[:b_idx] == target_bytes[:t_idx]
+            assert base_bytes[seg_end:] == target_bytes[seg_end:]
+            b_seg = base_bytes[b_idx:seg_end]
+            t_seg = target_bytes[t_idx:seg_end]
+            assert len(b_seg) == len(t_seg) and len(b_seg) >= 24
+
+            out = bytearray()
+            # 1) EQL up to marker start
+            if b_idx > 0:
+                out.extend((ESC, EQL))
+                out.extend(_jdiff_len(b_idx))
+            # 2) MOD first 6 bytes (contains ESC byte 0xA7 so ESC ESC escaping is exercised)
+            mod_part = t_seg[:6]
+            out.extend((ESC, MOD))
+            out.extend(_jdiff_escape(mod_part))
+            # 3) DEL next 10 bytes from base
+            out.extend((ESC, DEL))
+            out.extend(_jdiff_len(10))
+            # 4) BKT 4 bytes and EQL 4 bytes (net pos_org unchanged at b_idx + 16), then DEL 2 more?
+            # Simpler: BKT 4 -> EQL 4 advances right back to pos_org = b_idx + 16,
+            # while emitting those 4 base bytes into output!
+            # We match target_bytes[t_idx + 6 : t_idx + 10] to base_bytes[b_idx + 12 : b_idx + 16].
+            out.extend((ESC, BKT))
+            out.extend(_jdiff_len(4))
+            out.extend((ESC, EQL))
+            out.extend(_jdiff_len(4))
+            # 5) INS remaining bytes of target segment (len(t_seg) - 10) and DEL remaining base bytes (len(b_seg) - 16)
+            rem_ins = t_seg[10:]
+            out.extend((ESC, INS))
+            out.extend(_jdiff_escape(rem_ins))
+            rem_del = len(b_seg) - 16
+            if rem_del > 0:
+                out.extend((ESC, DEL))
+                out.extend(_jdiff_len(rem_del))
+            # 6) EQL tail of file
+            tail_len = len(base_bytes) - seg_end
+            if tail_len > 0:
+                out.extend((ESC, EQL))
+                out.extend(_jdiff_len(tail_len))
+            return bytes(out)
+
+        # Notice: bytes[12:16] of base_seg is b"COPY", which BKT 4 + EQL 4 copies into target[6:10]!
+        base_script_line = b"' PATCH_LINECOPY1234_TAIL_BASE_PAD______\n"
+        targ_script_line = b"' \xa7MODCOPY_INS_REMIX_VPU_LINE_1234______\n"
+        assert len(base_script_line) == len(targ_script_line)
+        base_cfb_bytes = build_compound_file(
+            {
+                "TableInfo": {"TableName": "PatchTable".encode("utf-16-le")},
+                "GameStg": {"GameData": b'Const cGameName = "mm_109c"\n' + base_script_line},
+            }
+        )
+        targ_cfb_bytes = build_compound_file(
+            {
+                "TableInfo": {"TableName": "PatchTable".encode("utf-16-le")},
+                "GameStg": {"GameData": b'Const cGameName = "mm_109c"\n' + targ_script_line},
+            }
+        )
+        patch_base_p = v13_root / "base_patch.vpx"
+        patch_dif_p = v13_root / "remix.dif"
+        patch_out_p = v13_root / "patched_out.vpx"
+        patch_base_p.write_bytes(base_cfb_bytes)
+        dif_bytes = _build_synthetic_vpu_dif(base_cfb_bytes, targ_cfb_bytes, b"' PATCH_LINE")
+        assert bytes((ESC, ESC)) in dif_bytes, "Expected ESC ESC escaping in synthetic patch"
+        patch_dif_p.write_bytes(dif_bytes)
+
+        res_patch = apply_vpu_patch(patch_base_p, patch_dif_p, patch_out_p, validate_vpx=True)
+        assert res_patch == patch_out_p and patch_out_p.read_bytes() == targ_cfb_bytes
+
+        # Mismatched base (truncated AND wrong same-size non-CFB) must raise VpuPatchMismatchError and leave no output
+        bad_short = v13_root / "wrong_short.vpx"
+        bad_short.write_bytes(b"too-short")
+        bad_out = v13_root / "should_not_exist.vpx"
+        try:
+            apply_vpu_patch(bad_short, patch_dif_p, bad_out, validate_vpx=True)
+            raise AssertionError("Expected VpuPatchMismatchError for short base file")
+        except VpuPatchMismatchError:
+            pass
+        assert not bad_out.exists(), "Failed patch must not leave stray output file"
+
+        bad_corrupt = v13_root / "wrong_same_size.vpx"
+        bad_corrupt.write_bytes(b"X" * len(base_cfb_bytes))
+        try:
+            apply_vpu_patch(bad_corrupt, patch_dif_p, bad_out, validate_vpx=True)
+            raise AssertionError("Expected VpuPatchMismatchError for invalid CFB output")
+        except VpuPatchMismatchError:
+            pass
+        assert not bad_out.exists(), "Failed CFB validation must not leave stray output file"
+
+        # 21e. Guided Table Installer & Upgrader + Central ROM Bank + Popper Upsert (installer.py & popper.py)
+        (v13_roms / "mm_109c.zip").write_bytes(b"PK\x05\x06" + b"\x00" * 18)
+        (v13_roms / "poto_a32.zip").write_bytes(b"PK\x05\x06" + b"\x00" * 18)
+        alias_check = resolve_central_roms("poto", [v13_roms])
+        assert alias_check["alias_entry"] == ("poto", "poto_a32"), alias_check
+        assert [c["name"] for c in alias_check["found_central"]] == ["poto_a32.zip"], alias_check
+
+        # Fresh SQLite PUPDatabase.db matching Popper's Emulators, Games, PlayLists, PlayListDetails schema
+        pconn = sqlite3.connect(str(v13_pop_db))
+        try:
+            pconn.executescript(
+                """
+                CREATE TABLE Emulators (
+                    EMUID INTEGER PRIMARY KEY AUTOINCREMENT,
+                    EmuName TEXT, Description TEXT, EmuDisplay TEXT,
+                    DirGames TEXT, DirMedia TEXT, DirMediaShare TEXT,
+                    DirGamesShare TEXT, DirRoms TEXT, DirRomsShare TEXT,
+                    EmuLaunchDir TEXT, GamesExt TEXT, ImageExt TEXT, VideoExt TEXT,
+                    Visible INTEGER, LaunchScript TEXT, PostScript TEXT,
+                    KeepDisplays TEXT, EscapeKeyCode INTEGER, EmuVolume INTEGER,
+                    CanPause INTEGER, AutoScanStartup INTEGER, SafeLaunch INTEGER,
+                    SafeReturn INTEGER, IgnoreFileScan TEXT
+                );
+                CREATE TABLE Games (
+                    GameID INTEGER PRIMARY KEY AUTOINCREMENT,
+                    EMUID INTEGER, GameName TEXT, GameFileName TEXT, GameDisplay TEXT,
+                    GameType TEXT, GameTheme TEXT, GameYear INTEGER, Manufact TEXT,
+                    NumPlayers INTEGER, Author TEXT, GAMEVER TEXT, IPDBNum TEXT,
+                    DesignedBy TEXT, CUSTOM2 TEXT,
+                    TAGS TEXT, ROM TEXT, VISIBLE INTEGER, ALTEXE TEXT,
+                    DateAdded TEXT, DateUpdated TEXT, GKeepDisplays TEXT, WEBGameID TEXT
+                );
+                CREATE TABLE PlayLists (
+                    PlayListID INTEGER PRIMARY KEY AUTOINCREMENT,
+                    PlayName TEXT, PlayDisplay TEXT, Visible INTEGER,
+                    DisplayOrder INTEGER, PlayListParent INTEGER,
+                    PlayListType INTEGER, PlayListSQL TEXT, UseDefaults INTEGER,
+                    UglyList INTEGER, HideSysLists INTEGER
+                );
+                CREATE TABLE PlayListDetails (
+                    UniqueID INTEGER PRIMARY KEY AUTOINCREMENT,
+                    PlayListID INTEGER, GameID INTEGER, Visible INTEGER,
+                    DisplayOrder INTEGER, LastPlayed TEXT, NumPlayed INTEGER, isFav INTEGER
+                );
+                INSERT INTO Emulators (EMUID, EmuName, DirGames, DirMedia, EmuLaunchDir, GamesExt, Visible, KeepDisplays)
+                VALUES (1, 'Visual Pinball X', 'C:\\VPX\\Tables', 'C:\\PinUPSystem\\POPMedia\\Visual Pinball X', 'C:\\VPX', 'vpx', 1, '5');
+                INSERT INTO PlayLists (PlayListID, PlayName, PlayDisplay, Visible, PlayListType)
+                VALUES (1, 'Favorites', 'Favorites', 1, 0);
+                """
+            )
+            pconn.commit()
+        finally:
+            pconn.close()
+
+        inst_dest = v13_root / "InstallDest" / "Tables"
+        inst_dest.mkdir(parents=True, exist_ok=True)
+        inst_v1_vpx = build_compound_file(
+            {
+                "TableInfo": {
+                    "TableName": "Medieval Madness".encode("utf-16-le"),
+                    "AuthorName": "VPW".encode("utf-16-le"),
+                    "TableVersion": "1.0.1".encode("utf-16-le"),
+                },
+                "GameStg": {"GameData": b'Const cGameName = "mm_109c"\n' + base_script_line},
+            }
+        )
+        inst_zip = v13_root / "mm_vpw_101.zip"
+        with zipfile.ZipFile(inst_zip, "w") as zf:
+            zf.writestr("Medieval Madness VPW v1.0.1.vpx", inst_v1_vpx)
+            zf.writestr("mm.directb2s", "<DirectB2SData><DMDType Value=\"0\" /></DirectB2SData>")
+            zf.writestr("wheel.png", tiny_png)
+
+        stage_root1 = v13_root / "stage1"
+        items1, warn1 = classify_staged_paths([inst_zip], staging_root=stage_root1)
+        assert not warn1 and len(items1) == 3, (items1, warn1)
+        plan1 = plan_table_install(
+            inst_dest,
+            items1,
+            vps_meta={
+                "title": "Medieval Madness",
+                "manufacturer": "Williams",
+                "year": 1997,
+                "version": "1.0.1",
+                "authors": ["VPW"],
+                "vps_id": "mm1997",
+                "vps_file_id": "tf_vpw",
+                "updated_at": 2000,
+                "ipdb_id": "4032",
+            },
+            central_rom_dirs=[v13_roms],
+            popper_db=v13_pop_db,
+            popper_media=v13_pop_media,
+            popper_playlists=[1],
+        )
+        assert plan1["is_upgrade"] is False and plan1["folder_name"] == mm_folder_name, plan1
+        assert plan1["vpx_filename"] == "Medieval Madness VPW v1.0.1.vpx", plan1
+        res1 = execute_table_install(plan1, run_scoreview_setup=False)
+        assert res1["ok"] is True, res1
+
+        inst_mm_dir = inst_dest / mm_folder_name
+        assert (inst_mm_dir / "Medieval Madness VPW v1.0.1.vpx").is_file()
+        assert (inst_mm_dir / f"{mm_folder_name}.directb2s").is_file()
+        assert (inst_mm_dir / f"{mm_folder_name}.info").is_file()
+        assert (inst_mm_dir / "medias" / f"(Wheel) {mm_folder_name}.png").read_bytes() == tiny_png
+        assert (inst_mm_dir / "pinmame" / "roms" / "mm_109c.zip").is_file()
+        assert (v13_pop_media / "Wheel" / f"{mm_folder_name}.png").read_bytes() == tiny_png
+
+        pconn = sqlite3.connect(str(v13_pop_db))
+        try:
+            row1 = pconn.execute(
+                "SELECT GameID, GameName, GameFileName, GAMEVER FROM Games WHERE GameName = ?",
+                (mm_folder_name,),
+            ).fetchone()
+            assert row1 is not None, "Expected Popper Games row inserted"
+            gid1, gname1, gfile1, gver1 = row1
+            assert gname1 == mm_folder_name, row1
+            assert gfile1 == f"{mm_folder_name}\\Medieval Madness VPW v1.0.1.vpx", row1
+            assert gver1 == "1.0.1", row1
+        finally:
+            pconn.close()
+
+        # Upgrade to Medieval Madness VPW v1.0.2.vpx -> archives v1.0.1 outside Tables/, preserves companions, updates Popper row in place
+        inst_v2_vpx_bytes = build_compound_file(
+            {
+                "TableInfo": {
+                    "TableName": "Medieval Madness".encode("utf-16-le"),
+                    "AuthorName": "VPW".encode("utf-16-le"),
+                    "TableVersion": "1.0.2".encode("utf-16-le"),
+                },
+                "GameStg": {"GameData": b'Const cGameName = "mm_109c"\n' + base_script_line},
+            }
+        )
+        v2_src_p = v13_root / "Medieval Madness VPW v1.0.2.vpx"
+        v2_src_p.write_bytes(inst_v2_vpx_bytes)
+        items2, warn2 = classify_staged_paths([v2_src_p], staging_root=v13_root / "stage2")
+        assert not warn2 and len(items2) == 1
+        plan2 = plan_table_install(
+            inst_dest,
+            items2,
+            existing_folder=mm_folder_name,
+            vps_meta={"version": "1.0.2", "updated_at": 3000},
+            central_rom_dirs=[v13_roms],
+            popper_db=v13_pop_db,
+            popper_media=v13_pop_media,
+        )
+        assert plan2["is_upgrade"] is True, plan2
+        res2 = execute_table_install(plan2, run_scoreview_setup=False)
+        assert res2["ok"] is True and len(res2["archived_files"]) == 1, res2
+        prev_mm_dir = inst_dest.parent / "_previous_versions" / mm_folder_name
+        assert any(p.name.endswith("_Medieval Madness VPW v1.0.1.vpx") for p in prev_mm_dir.iterdir())
+        assert not (inst_mm_dir / "Medieval Madness VPW v1.0.1.vpx").exists()
+        assert (inst_mm_dir / "Medieval Madness VPW v1.0.2.vpx").is_file()
+        assert (inst_mm_dir / f"{mm_folder_name}.directb2s").is_file()
+        assert (inst_mm_dir / "medias" / f"(Wheel) {mm_folder_name}.png").is_file()
+
+        pconn = sqlite3.connect(str(v13_pop_db))
+        try:
+            rows2 = pconn.execute(
+                "SELECT GameID, GameName, GameFileName, GAMEVER FROM Games WHERE GameName = ?",
+                (mm_folder_name,),
+            ).fetchall()
+            assert len(rows2) == 1 and rows2[0][0] == gid1, rows2
+            assert rows2[0][2] == f"{mm_folder_name}\\Medieval Madness VPW v1.0.2.vpx", rows2
+            assert rows2[0][3] == "1.0.2", rows2
+        finally:
+            pconn.close()
+
+        # Auto VPU-Patch upgrade using a .dif patch against the installed v1.0.2 .vpx
+        inst_v3_patched_bytes = build_compound_file(
+            {
+                "TableInfo": {
+                    "TableName": "Medieval Madness".encode("utf-16-le"),
+                    "AuthorName": "VPW".encode("utf-16-le"),
+                    "TableVersion": "1.0.2".encode("utf-16-le"),
+                },
+                "GameStg": {"GameData": b'Const cGameName = "mm_109c"\n' + targ_script_line},
+            }
+        )
+        v3_dif_p = v13_root / "Medieval Madness Remix v1.0.3.dif"
+        v3_dif_p.write_bytes(_build_synthetic_vpu_dif(inst_v2_vpx_bytes, inst_v3_patched_bytes, b"' PATCH_LINE"))
+        items3, warn3 = classify_staged_paths([v3_dif_p], staging_root=v13_root / "stage3")
+        assert not warn3 and len(items3) == 1 and items3[0].kind == "vpu_patch", items3
+        plan3 = plan_table_install(
+            inst_dest,
+            items3,
+            existing_folder=mm_folder_name,
+            vps_meta={"version": "1.0.3", "updated_at": 4000},
+            central_rom_dirs=[v13_roms],
+            popper_db=v13_pop_db,
+            popper_media=v13_pop_media,
+        )
+        assert plan3["vpu_patch_info"] is not None and plan3["vpu_patch_info"]["size_fits"] is True, plan3["vpu_patch_info"]
+        res3 = execute_table_install(plan3, run_scoreview_setup=False)
+        assert res3["ok"] is True and res3["patched_vpx"].endswith("Medieval Madness Remix v1.0.3.vpx"), res3
+        assert (inst_mm_dir / "Medieval Madness Remix v1.0.3.vpx").read_bytes() == inst_v3_patched_bytes
+        assert any(p.name.endswith("_Medieval Madness VPW v1.0.2.vpx") for p in prev_mm_dir.iterdir())
+        v3_info = read_info_vps_fields(inst_mm_dir / f"{mm_folder_name}.info")
+        assert v3_info["base_file"].endswith("_Medieval Madness VPW v1.0.2.vpx"), v3_info
+
+        # 21f. Two-Way Media Sync (media_sync.py)
+        ms_root = v13_root / "media_sync_test"
+        ms_dest = ms_root / "VPX109" / "Tables"
+        ms_pop_media = ms_root / "POPMedia" / "Visual Pinball X"
+        ms_foo_dir = ms_dest / "Foo"
+        ms_foo_medias = ms_foo_dir / "medias"
+        for d in (ms_foo_medias, ms_pop_media / "BackGlass", ms_pop_media / "Topper", ms_pop_media / "Wheel"):
+            d.mkdir(parents=True, exist_ok=True)
+        (ms_foo_dir / "Foo.vpx").write_bytes(b"foo-vpx")
+
+        # Popper-only -> 10.9 (BackGlass/Foo.mp4 -> medias/(Backglass) Foo.mp4)
+        (ms_pop_media / "BackGlass" / "Foo.mp4").write_bytes(b"bg-mp4-data")
+        # 10.9-only -> Popper (medias/(Topper) Foo.png -> Topper/Foo.png)
+        (ms_foo_medias / "(Topper) Foo.png").write_bytes(b"topper-png-data")
+        # (Nixie) Foo.png must NEVER sync to Popper
+        (ms_foo_medias / "(Nixie) Foo.png").write_bytes(b"nixie-never-sync")
+        # Conflict with 'newest' policy & extension upgrade (.png -> .mp4 archived to _replaced_media/)
+        old_wheel = ms_foo_medias / "(Wheel) Foo.png"
+        old_wheel.write_bytes(b"old-wheel-png")
+        new_wheel = ms_pop_media / "Wheel" / "Foo.mp4"
+        new_wheel.write_bytes(b"new-wheel-mp4")
+        now_ts = time.time()
+        os.utime(old_wheel, (now_ts - 120.0, now_ts - 120.0))
+        os.utime(new_wheel, (now_ts, now_ts))
+
+        ms_entries = [{"folder_name": "Foo", "stem": "Foo", "table_dir": ms_foo_dir}]
+        ms_plan = plan_two_way_media_sync(
+            ms_dest,
+            ms_pop_media,
+            table_entries=ms_entries,
+            direction="both",
+            conflict_policy="newest",
+            archive_superseded=True,
+        )
+        assert all(it.slot != "nixie" and "(Nixie)" not in str(it.source_path or "") for it in ms_plan.items), ms_plan.items
+        by_slot = {it.slot: it for it in ms_plan.items}
+        assert by_slot["backglass"].action == "copy_to_109", by_slot["backglass"]
+        assert by_slot["topper"].action == "copy_to_popper", by_slot["topper"]
+        assert by_slot["wheel"].action == "copy_to_109" and by_slot["wheel"].superseded_paths == [old_wheel], by_slot["wheel"]
+
+        ms_exec = execute_two_way_media_sync(ms_plan, dry_run=False)
+        assert ms_exec.failed_count == 0 and ms_exec.copied_to_109 == 2 and ms_exec.copied_to_popper == 1, ms_exec
+        assert ms_exec.archived_count == 1, ms_exec
+        assert (ms_foo_medias / "(Backglass) Foo.mp4").read_bytes() == b"bg-mp4-data"
+        assert (ms_pop_media / "Topper" / "Foo.png").read_bytes() == b"topper-png-data"
+        assert not (ms_pop_media / "Nixie").exists()
+        assert (ms_foo_medias / "(Wheel) Foo.mp4").read_bytes() == b"new-wheel-mp4"
+        assert not old_wheel.exists()
+        assert (ms_dest / "_replaced_media" / "Foo" / "(Wheel) Foo.png").read_bytes() == b"old-wheel-png"
+
+        # Post-sync re-plan shows everything in_sync
+        ms_replan = plan_two_way_media_sync(
+            ms_dest,
+            ms_pop_media,
+            table_entries=ms_entries,
+            direction="both",
+            conflict_policy="newest",
+            archive_superseded=True,
+        )
+        assert ms_replan.to_109_count == 0 and ms_replan.to_popper_count == 0, ms_replan.items
+        assert ms_replan.in_sync_count == 3, ms_replan.items
     print("self-test passed")
     return 0

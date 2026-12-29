@@ -44,19 +44,23 @@ vpx109_migrator/
 ├── planner.py                 # Full 10.8 -> 10.9 cabinet scan, share detection, transfer planning
 ├── executor.py                # Atomic copy/hardlink/move/create/update/extract executor, nix_cleanup, B2S overlay reapply/remove
 ├── reporting.py               # CSV + searchable dark-mode offline HTML report generator + Post-Migration Checklist
-├── manage109.py               # Direct 10.9 folder scanner & actions (zero 10.8 dependency) + --switch-fulldmd CLI
+├── manage109.py               # Direct 10.9 folder scanner & actions (zero 10.8 dependency), folder-name companion lookup, VPS link persistence
+├── vps.py                     # Virtual Pinball Spreadsheet (vps-db) local cache, search, auto-matcher (TableInfo + ROM), manual version overrides, dual-level update evaluator
+├── vpupatch.py                # Pure-Python JojoDiff (.dif) VPU Remix binary patcher + MS-CFB/script VPX validator
+├── installer.py               # Guided Table Installer/Upgrader, bundled 7-Zip (tools/7z.exe + 7z.dll) archive extractor, Downloads watcher, Central ROM Bank resolver
+├── media_sync.py              # Bidirectional POPMedia <-> VPX 10.9 medias/ + .info metadata sync engine
 ├── cli.py                     # Argument parser, interactive wizard, CLI dispatch
 ├── pac_bridge.py              # Pure-MIT subprocess bridge to standalone GPL-3.0 tools/pac_convert.py (key passed via VNI_KEY env)
 ├── ui/
 │   ├── __init__.py
 │   ├── helpers.py             # Serialization helpers, folder browser, state formatting
-│   ├── state.py               # Thread-safe WebSession state, background job runner, migration_state.json persistence
+│   ├── state.py               # Thread-safe WebSession state, background job runner, VPS/Installer/MediaSync sessions, migration_state.json persistence
 │   ├── server.py              # HTTP server, PIN auth + CSRF cookies, REST API routes, allowlisted /static/ serving
 │   └── static/
-│       ├── index.html         # Two-mode Web UI (Migrate 10.8->10.9 + Manage 10.9) + modals
+│       ├── index.html         # Three-tab Web UI (Migrate 10.8->10.9 | Manage 10.9 | Install / VPS) + modals
 │       ├── login.html         # Remote --lan 6-digit PIN unlock page
 │       ├── app.css            # Dark-mode styling
-│       └── app.js             # Frontend state, inline Manage 10.9 controls, INFO_TOPICS (`i` modals), dynamic INI panel mounting
+│       └── app.js             # Frontend state, Manage 10.9 inspector/VPS match modal, Install/VPS tab, Two-Way Media Sync modal, INFO_TOPICS (`i` modals)
 └── tests/
     ├── test_core.py           # Core migration, CFB, ScoreView, B2S overlay, PuP, Popper, retirement tests
     ├── test_ui.py             # Live HTTP Web UI API, Manage 10.9, CSRF, and /static/ path-traversal tests

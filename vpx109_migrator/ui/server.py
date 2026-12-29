@@ -312,6 +312,53 @@ def make_handler(state: MigratorAppState, shutdown_fn: Any) -> type[BaseHTTPRequ
                     Path(cp).read_bytes(), "text/csv; charset=utf-8", filename=Path(cp).name
                 )
                 return
+            if path == "/api/vps/status":
+                try:
+                    qs = parse_qs(parsed.query)
+                    dest_ov = (qs.get("dest_tables") or [""])[0].strip() or None
+                    self._send_json(state.get_vps_status(dest_tables=dest_ov))
+                except ValueError as exc:
+                    self._send_json({"error": str(exc)}, HTTPStatus.BAD_REQUEST)
+                return
+            if path == "/api/vps/search":
+                qs = parse_qs(parsed.query)
+                q_val = (qs.get("q") or qs.get("query") or [""])[0]
+                rom_val = (qs.get("rom") or [""])[0]
+                fmt_val = (qs.get("format") or qs.get("table_format") or ["VPX"])[0]
+                lim_raw = (qs.get("limit") or ["50"])[0].strip()
+                try:
+                    lim_val = max(1, min(500, int(lim_raw))) if lim_raw else 50
+                except ValueError:
+                    self._send_json({"error": "limit must be an integer."}, HTTPStatus.BAD_REQUEST)
+                    return
+                self._send_json(
+                    state.vps_search(
+                        query=q_val,
+                        rom=rom_val,
+                        table_format=fmt_val,
+                        limit=lim_val,
+                    )
+                )
+                return
+            if path == "/api/vps/game":
+                qs = parse_qs(parsed.query)
+                vps_id = (qs.get("vps_id") or qs.get("id") or [""])[0].strip()
+                if not vps_id:
+                    self._send_json({"error": "vps_id is required."}, HTTPStatus.BAD_REQUEST)
+                    return
+                try:
+                    self._send_json(state.vps_game_details(vps_id))
+                except ValueError as exc:
+                    status = (
+                        HTTPStatus.NOT_FOUND
+                        if "not found" in str(exc).casefold()
+                        else HTTPStatus.BAD_REQUEST
+                    )
+                    self._send_json({"error": str(exc)}, status)
+                return
+            if path == "/api/install/session/status":
+                self._send_json(state.install_session_status())
+                return
             self._send_json({"error": "Not found"}, HTTPStatus.NOT_FOUND)
 
         def do_POST(self) -> None:
@@ -630,6 +677,216 @@ def make_handler(state: MigratorAppState, shutdown_fn: Any) -> type[BaseHTTPRequ
                     )
                     self._send_json(res)
                     return
+                if path == "/api/vps/refresh":
+                    res = state.vps_refresh(
+                        force=bool(body.get("force", False)),
+                        dest_tables=body.get("dest_tables"),
+                    )
+                    self._send_json(res)
+                    return
+                if path == "/api/manage109/vps-suggest":
+                    res = state.manage109_vps_suggest(str(body.get("stem") or ""))
+                    self._send_json(res)
+                    return
+                if path == "/api/manage109/vps-link":
+                    upd_raw = body.get("updated_at")
+                    year_raw = body.get("year")
+                    authors_raw = body.get("authors")
+                    if isinstance(authors_raw, list):
+                        authors_val = [str(a).strip() for a in authors_raw if str(a).strip()]
+                    elif isinstance(authors_raw, str):
+                        authors_val = [a.strip() for a in authors_raw.split(",") if a.strip()]
+                    else:
+                        authors_val = []
+                    res = state.manage109_vps_link(
+                        str(body.get("stem") or ""),
+                        vps_id=str(body.get("vps_id") or ""),
+                        vps_file_id=str(body.get("vps_file_id") or ""),
+                        version=str(body.get("version") or ""),
+                        updated_at=(
+                            int(upd_raw)
+                            if (upd_raw is not None and upd_raw != "" and not isinstance(upd_raw, bool))
+                            else None
+                        ),
+                        manual_version=bool(body.get("manual_version", False)),
+                        authors=authors_val,
+                        title=str(body.get("title") or ""),
+                        manufacturer=str(body.get("manufacturer") or ""),
+                        year=(
+                            int(year_raw)
+                            if (year_raw is not None and year_raw != "" and not isinstance(year_raw, bool))
+                            else None
+                        ),
+                        ipdb_id=str(body.get("ipdb_id") or ""),
+                        update_popper=bool(body.get("update_popper", False)),
+                    )
+                    self._send_json(res)
+                    return
+                if path == "/api/install/session/start":
+                    paths_arg = body.get("paths")
+                    if paths_arg is not None and not isinstance(paths_arg, list):
+                        raise ValueError("paths must be a list.")
+                    vps_meta_s = body.get("vps_meta") if isinstance(body.get("vps_meta"), dict) else {}
+                    res = state.install_session_start(
+                        vps_id=str(body.get("vps_id") or vps_meta_s.get("vps_id") or ""),
+                        vps_file_id=str(body.get("vps_file_id") or vps_meta_s.get("vps_file_id") or ""),
+                        existing_folder=str(body.get("existing_folder") or ""),
+                        downloads_dir=body.get("downloads_dir"),
+                        central_rom_dir=body.get("central_rom_dir"),
+                        dest_tables=body.get("dest_tables"),
+                        popper_db=body.get("popper_db"),
+                        popper_media=body.get("popper_media"),
+                        watch_downloads=bool(body.get("watch_downloads", False)),
+                        paths=[str(p) for p in (paths_arg or [])],
+                    )
+                    self._send_json(res)
+                    return
+                if path == "/api/install/session/add-files":
+                    paths_arg = body.get("paths")
+                    if paths_arg is None and isinstance(body.get("path"), str):
+                        paths_arg = [body["path"]]
+                    if not isinstance(paths_arg, list):
+                        raise ValueError("paths must be a list.")
+                    res = state.install_session_add_files([str(p) for p in paths_arg])
+                    self._send_json(res)
+                    return
+                if path == "/api/install/session/remove-item":
+                    item_id = str(body.get("id") or body.get("item_id") or "").strip()
+                    res = state.install_session_remove_item(item_id)
+                    self._send_json(res)
+                    return
+                if path in {"/api/install/session/update-item", "/api/install/session/update"}:
+                    item_id = str(body.get("id") or body.get("item_id") or "").strip()
+                    if item_id and bool(body.get("remove", False)):
+                        res = state.install_session_remove_item(item_id)
+                    elif item_id:
+                        res = state.install_session_update_item(
+                            item_id,
+                            kind=body.get("kind") if "kind" in body else None,
+                            slot=body.get("slot") if "slot" in body else None,
+                            enabled=bool(body["enabled"]) if "enabled" in body else None,
+                        )
+                    else:
+                        with state.lock:
+                            sess = state.install_session
+                            if sess is not None:
+                                if "enable_all" in body:
+                                    en_val = bool(body["enable_all"])
+                                    for it in sess.get("staged_items") or []:
+                                        it.enabled = en_val
+                                if "base_vpx_override" in body:
+                                    sess["base_vpx_override"] = str(body.get("base_vpx_override") or "").strip()
+                        res = state.install_session_status()
+                    self._send_json(res)
+                    return
+                if path == "/api/install/session/watch":
+                    res = state.install_session_set_watch(
+                        bool(body.get("watching", True)),
+                        downloads_dir=body.get("downloads_dir"),
+                    )
+                    self._send_json(res)
+                    return
+                if path == "/api/install/session/preview":
+                    pl_raw = body.get("popper_playlists") or []
+                    if not isinstance(pl_raw, list):
+                        raise ValueError("popper_playlists must be a list.")
+                    vps_meta_raw = body.get("vps_meta")
+                    if vps_meta_raw is not None and not isinstance(vps_meta_raw, dict):
+                        raise ValueError("vps_meta must be an object.")
+                    res = state.install_session_preview(
+                        folder_name=str(body.get("folder_name") or ""),
+                        keep_original_vpx_name=bool(body.get("keep_original_vpx_name", True)),
+                        existing_folder=body.get("existing_folder") if "existing_folder" in body else None,
+                        base_vpx_override=body.get("base_vpx_override") if "base_vpx_override" in body else None,
+                        vps_id=body.get("vps_id") if "vps_id" in body else None,
+                        vps_file_id=body.get("vps_file_id") if "vps_file_id" in body else None,
+                        vps_meta=vps_meta_raw,
+                        update_popper=bool(body.get("update_popper", True)),
+                        popper_playlists=[int(pid) for pid in pl_raw],
+                        sync_media_to_popper=bool(body.get("sync_media_to_popper", True)),
+                        pac_key=str(body.get("pac_key") or ""),
+                    )
+                    self._send_json(res)
+                    return
+                if path == "/api/install/session/execute":
+                    pl_raw = body.get("popper_playlists") or []
+                    if not isinstance(pl_raw, list):
+                        raise ValueError("popper_playlists must be a list.")
+                    vps_meta_raw = body.get("vps_meta")
+                    if vps_meta_raw is not None and not isinstance(vps_meta_raw, dict):
+                        raise ValueError("vps_meta must be an object.")
+                    res = state.install_session_execute(
+                        folder_name=str(body.get("folder_name") or ""),
+                        keep_original_vpx_name=bool(body.get("keep_original_vpx_name", True)),
+                        existing_folder=body.get("existing_folder") if "existing_folder" in body else None,
+                        base_vpx_override=body.get("base_vpx_override") if "base_vpx_override" in body else None,
+                        vps_id=body.get("vps_id") if "vps_id" in body else None,
+                        vps_file_id=body.get("vps_file_id") if "vps_file_id" in body else None,
+                        vps_meta=vps_meta_raw,
+                        update_popper=bool(body.get("update_popper", True)),
+                        popper_playlists=[int(pid) for pid in pl_raw],
+                        sync_media_to_popper=bool(body.get("sync_media_to_popper", True)),
+                        pac_key=str(body.get("pac_key") or ""),
+                        run_scoreview_setup=bool(body.get("run_scoreview_setup", True)),
+                        replan=bool(body.get("replan", False)),
+                    )
+                    self._send_json(res)
+                    return
+                if path in {"/api/install/session/stop", "/api/install/session/clear"}:
+                    self._send_json(state.install_session_stop())
+                    return
+                if path == "/api/manage109/media-sync/preview":
+                    stems_arg = body.get("stems")
+                    if stems_arg is not None and not isinstance(stems_arg, list):
+                        raise ValueError("stems must be a list.")
+                    res = state.media_sync_preview(
+                        stems=[str(s) for s in stems_arg] if stems_arg is not None else None,
+                        direction=str(body.get("direction") or "both"),
+                        conflict_policy=str(body.get("conflict_policy") or "newest"),
+                        archive_superseded=bool(body.get("archive_superseded", True)),
+                        include_metadata=bool(body.get("include_metadata", False)),
+                        popper_media=body.get("popper_media"),
+                        popper_db=body.get("popper_db"),
+                        dest_tables=body.get("dest_tables"),
+                    )
+                    self._send_json(res)
+                    return
+                if path == "/api/manage109/media-sync/execute":
+                    sel_arg = body.get("selected_ids")
+                    if sel_arg is not None and not isinstance(sel_arg, list):
+                        raise ValueError("selected_ids must be a list.")
+                    stems_arg = body.get("stems")
+                    if stems_arg is not None and not isinstance(stems_arg, list):
+                        raise ValueError("stems must be a list.")
+                    res = state.media_sync_execute(
+                        selected_ids=[str(sid) for sid in sel_arg] if sel_arg is not None else None,
+                        stems=[str(s) for s in stems_arg] if stems_arg is not None else None,
+                        direction=(
+                            str(body["direction"])
+                            if "direction" in body and body["direction"] is not None
+                            else None
+                        ),
+                        conflict_policy=(
+                            str(body["conflict_policy"])
+                            if "conflict_policy" in body and body["conflict_policy"] is not None
+                            else None
+                        ),
+                        archive_superseded=(
+                            bool(body["archive_superseded"])
+                            if "archive_superseded" in body and body["archive_superseded"] is not None
+                            else None
+                        ),
+                        include_metadata=(
+                            bool(body["include_metadata"])
+                            if "include_metadata" in body and body["include_metadata"] is not None
+                            else None
+                        ),
+                        popper_media=body.get("popper_media") if "popper_media" in body else None,
+                        popper_db=body.get("popper_db") if "popper_db" in body else None,
+                        dest_tables=body.get("dest_tables") if "dest_tables" in body else None,
+                    )
+                    self._send_json(res)
+                    return
                 if path == "/api/open-file":
                     target_raw = (body.get("path") or "").strip()
                     if not target_raw:
@@ -681,6 +938,7 @@ def serve_web_ui(
     server_holder: list[ThreadingHTTPServer] = []
 
     def stop_server() -> None:
+        state.stop()
         if server_holder:
             server_holder[0].shutdown()
 
@@ -721,6 +979,7 @@ def serve_web_ui(
     except KeyboardInterrupt:
         print("\nStopping Web UI server...")
     finally:
+        state.stop()
         httpd.server_close()
     return 0
 

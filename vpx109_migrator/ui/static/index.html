@@ -24,6 +24,7 @@
 <div class="tab-bar" role="tablist">
   <button type="button" class="tab-btn active" id="tab-btn-migrate" data-tab="migrate" role="tab" aria-selected="true">Migrate (10.8 &rarr; 10.9)</button>
   <button type="button" class="tab-btn" id="tab-btn-manage" data-tab="manage" role="tab" aria-selected="false">Manage 10.9</button>
+  <button type="button" class="tab-btn" id="tab-btn-install" data-tab="install" role="tab" aria-selected="false">Install / VPS</button>
 </div>
 
 <div id="tab-migrate">
@@ -565,6 +566,8 @@
       <div id="m109-filter-pills" class="row" style="gap:5px; flex-wrap:wrap;"></div>
       <div style="flex:1;"></div>
       <button id="btn-m109-toggle-setup" type="button" class="btn-sm">Defaults &amp; Paths &#9662;</button>
+      <button id="btn-m109-vps-refresh" type="button" class="btn-sm" title="Refresh local VPS-DB catalog cache">Refresh VPS-DB</button>
+      <span id="m109-vps-cache-status" class="muted" style="font-size:11.5px;"></span>
       <button id="btn-m109-rescan" type="button" class="btn-sm">Rescan</button>
       <div class="m109-bulk-wrap">
         <button id="btn-m109-bulk-toggle" type="button" class="btn-primary btn-sm">Bulk Actions &#9662;</button>
@@ -576,6 +579,7 @@
           <button type="button" class="m109-bulk-item" data-bulk="b2s-reapply" role="menuitem">Apply / Re-apply 3-Screen B2S Overlays&hellip; <span class="muted" id="m109-bulk-cnt-b2s"></span></button>
           <button type="button" class="m109-bulk-item" data-bulk="b2s-remove" role="menuitem">Remove 3-Screen B2S Overlays&hellip;</button>
           <div class="m109-bulk-sep"></div>
+          <button type="button" class="m109-bulk-item" data-bulk="media-sync-2way" id="btn-m109-media-sync-2way" role="menuitem">Two-Way Media Sync&hellip;</button>
           <button type="button" class="m109-bulk-item" data-bulk="sync-media" role="menuitem">Sync Popper Media &amp; .info&hellip;</button>
           <button type="button" class="m109-bulk-item" data-bulk="popper-add" role="menuitem">Add to Popper 10.9&hellip; <span class="muted" id="m109-bulk-cnt-pop"></span></button>
           <button type="button" class="m109-bulk-item" data-bulk="convert-pac" role="menuitem">Convert Encrypted .pac&hellip; <span class="muted" id="m109-bulk-cnt-pac"></span></button>
@@ -612,6 +616,171 @@
       </aside>
     </div>
   </section>
+</div>
+
+<div id="tab-install" style="display:none;">
+  <section class="panel" id="inst-paths-panel">
+    <div class="panel-header">
+      <div class="row">
+        <h2 style="margin:0;">Guided Table Installer / Upgrader</h2>
+        <span class="badge b-popper">VPS-DB + Downloads Watcher</span>
+        <span id="inst-7zip-badge" class="badge b-empty">7-Zip: checking&hellip;</span>
+      </div>
+      <div class="row" style="gap:8px;">
+        <span id="inst-vps-cache-status" class="muted" style="font-size:12px;">VPS-DB: not loaded</span>
+        <button id="btn-inst-vps-refresh" type="button" class="btn-sm">Refresh VPS-DB</button>
+      </div>
+    </div>
+    <div class="inst-paths-grid">
+      <div class="field">
+        <label><span>VPX 10.9 Tables Folder</span><span class="status-dot">required</span></label>
+        <div class="input-row">
+          <input id="inst-dest_tables" type="text" placeholder="C:\VisualPinball109\Tables">
+          <button type="button" class="btn-sm browse-btn" data-browse-input="inst-dest_tables" data-kind="dir">Browse&hellip;</button>
+        </div>
+      </div>
+      <div class="field">
+        <label><span>Downloads Folder</span><span class="status-dot">watcher</span></label>
+        <div class="input-row">
+          <input id="inst-downloads_dir" type="text" placeholder="Downloads folder">
+          <button type="button" class="btn-sm browse-btn" data-browse-input="inst-downloads_dir" data-kind="dir">Browse&hellip;</button>
+        </div>
+      </div>
+      <div class="field">
+        <label><span>Central ROM Directory</span><span class="status-dot">optional</span></label>
+        <div class="input-row">
+          <input id="inst-central_rom_dir" type="text" placeholder="C:\VisualPinball\VPinMAME\roms">
+          <button type="button" class="btn-sm browse-btn" data-browse-input="inst-central_rom_dir" data-kind="dir">Browse&hellip;</button>
+        </div>
+      </div>
+      <div class="field">
+        <label><span>Popper Database (<code>PUPDatabase.db</code>)</span><span class="status-dot">optional</span></label>
+        <div class="input-row">
+          <input id="inst-popper_db" type="text" placeholder="C:\PinUPSystem\PUPDatabase.db">
+          <button type="button" class="btn-sm browse-btn" data-browse-input="inst-popper_db" data-kind="file">Browse&hellip;</button>
+        </div>
+      </div>
+      <div class="field">
+        <label><span>Popper Media (<code>POPMedia</code>)</span><span class="status-dot">optional</span></label>
+        <div class="input-row">
+          <input id="inst-popper_media" type="text" placeholder="C:\PinUPSystem\POPMedia\Visual Pinball X">
+          <button type="button" class="btn-sm browse-btn" data-browse-input="inst-popper_media" data-kind="dir">Browse&hellip;</button>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <div class="inst-split">
+    <section class="panel inst-catalog" id="inst-catalog-pane">
+      <div class="panel-header" style="margin-bottom:8px;">
+        <h2 style="margin:0;">VPS-DB Catalog Browser</h2>
+        <button id="btn-inst-local-only" type="button" class="btn-sm">+ Install from Local Files (No VPS)</button>
+      </div>
+      <div class="input-row" style="margin-bottom:10px;">
+        <input id="inst-vps-q" type="search" placeholder="Search VPS-DB by game, ROM, manufacturer...">
+        <select id="inst-vps-fmt" style="width:auto; min-width:74px;">
+          <option value="VPX" selected>VPX</option>
+          <option value="">All</option>
+        </select>
+        <button id="btn-inst-vps-search" type="button" class="btn-primary btn-sm">Search</button>
+      </div>
+      <div id="inst-vps-results" class="inst-vps-results">
+        <div class="muted" style="padding:14px; text-align:center;">Search VPS-DB above or refresh the catalog cache to browse releases.</div>
+      </div>
+      <div id="inst-vps-detail" class="inst-vps-detail" style="display:none;"></div>
+    </section>
+
+    <section class="panel inst-workspace" id="inst-workspace-pane">
+      <div class="panel-header" style="margin-bottom:8px;">
+        <div id="inst-mode-header" class="row" style="gap:8px;">
+          <span class="badge b-popper">New Table Install</span>
+          <span class="muted" style="font-size:12.5px;">Stage a VPS release or local files below.</span>
+        </div>
+        <button id="btn-inst-clear" type="button" class="btn-sm">Clear / Cancel Session</button>
+      </div>
+
+      <div class="inst-watch-bar">
+        <div class="row" style="gap:8px;">
+          <button id="btn-inst-watch-toggle" type="button" class="btn-sm">
+            <span id="inst-watch-dot" class="watch-dot"></span>
+            <span id="inst-watch-label">Start Watching Downloads</span>
+          </button>
+          <span id="inst-watch-hint" class="muted" style="font-size:11.5px;">Auto-detects completed downloads &amp; archives.</span>
+        </div>
+        <button id="btn-inst-add-files" type="button" class="btn-primary btn-sm">+ Add Local Files / Archives&hellip;</button>
+      </div>
+
+      <div id="inst-vpu-banner" class="inst-vpu-banner" style="display:none;"></div>
+
+      <div class="table-wrap inst-staged-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th class="chk-col"><input id="inst-staged-all" type="checkbox" checked title="Toggle all staged items"></th>
+              <th>File</th>
+              <th>Origin</th>
+              <th>Kind</th>
+              <th>Media Slot</th>
+              <th class="size-col">Size</th>
+              <th style="width:38px;"></th>
+            </tr>
+          </thead>
+          <tbody id="inst-staged-tbody">
+            <tr><td colspan="7" class="muted" style="text-align:center; padding:16px;">No files staged yet. Watch Downloads or click <strong>+ Add Local Files / Archives&hellip;</strong></td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="inst-summary-box">
+        <div class="grid-2" style="gap:10px; margin-bottom:10px;">
+          <div class="field">
+            <label><span>Table Folder Name</span><span class="status-dot"><code>Tables/&lt;Folder&gt;/</code></span></label>
+            <input id="inst-folder-name" type="text" placeholder="Table Name (Manufacturer Year)">
+          </div>
+          <div class="field" style="justify-content:flex-end;">
+            <label class="toggle" style="font-size:12.5px;">
+              <input id="inst-keep-vpx-name" type="checkbox" checked>
+              <span>Keep original <code>.vpx</code> filename</span>
+            </label>
+            <div class="muted" style="font-size:11px; margin-top:3px;">Companion <code>.directb2s</code>/<code>.ini</code>/<code>.nix</code>/<code>.info</code>/<code>medias/</code> use folder name.</div>
+          </div>
+        </div>
+
+        <div id="inst-vpu-status-box" class="inst-status-box" style="display:none;"></div>
+
+        <div id="inst-rom-status-box" class="inst-status-box">
+          <div class="row" style="justify-content:space-between;">
+            <strong style="font-size:12px;">Central ROM Status</strong>
+            <span id="inst-rom-badge" class="badge b-empty">No ROM detected</span>
+          </div>
+          <div id="inst-rom-detail" class="muted" style="font-size:11.5px; margin-top:3px;"></div>
+        </div>
+
+        <div class="inst-status-box">
+          <div class="row" style="gap:12px; flex-wrap:wrap;">
+            <label class="toggle" style="font-size:12.5px;">
+              <input id="inst-update-popper" type="checkbox" checked>
+              <span>Update <code>PUPDatabase.db</code> (PinUP Popper 10.9)</span>
+            </label>
+            <label class="toggle" style="font-size:12.5px;">
+              <input id="inst-sync-popper-media" type="checkbox" checked>
+              <span>Sync staged media to <code>POPMedia</code></span>
+            </label>
+          </div>
+          <div id="inst-playlists-section" style="margin-top:8px;">
+            <div class="muted" style="font-size:11.5px; margin-bottom:4px;">Static Popper Playlists:</div>
+            <div id="inst-playlists-wrap" class="inst-playlists-wrap">
+              <span class="muted" style="font-size:11.5px;">Configure <code>PUPDatabase.db</code> to load playlists.</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="row" style="justify-content:flex-end; margin-top:10px;">
+          <button id="btn-inst-preview" type="button" class="btn-ok">Preview Install / Upgrade&hellip;</button>
+        </div>
+      </div>
+    </section>
+  </div>
 </div>
 
 <div id="m109-bulk-switch-modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="m109-bulk-switch-title">
@@ -819,6 +988,135 @@
     <div id="info-modal-body" class="info-body"></div>
     <div class="modal-actions">
       <button id="btn-info-close" type="button" class="btn-primary">Got it</button>
+    </div>
+  </div>
+</div>
+
+<div id="vps-match-modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="vps-match-title">
+  <div class="modal modal-wide" style="max-width:860px;">
+    <h3 id="vps-match-title">Link / Match VPS Entry</h3>
+    <div id="vps-match-sub" class="muted" style="font-size:12.5px; margin-bottom:10px;"></div>
+
+    <div id="vps-match-context" class="vps-context-card"></div>
+
+    <div style="margin-top:10px;">
+      <div class="input-row" style="margin-bottom:8px;">
+        <input id="vps-match-q" type="search" placeholder="Search VPS-DB manually by title, ROM, or VPSId...">
+        <button id="btn-vps-match-search" type="button" class="btn-primary btn-sm">Search VPS</button>
+      </div>
+      <div id="vps-match-candidates" class="vps-cand-list"></div>
+    </div>
+
+    <div id="vps-match-releases-wrap" class="vps-releases-wrap" style="display:none;">
+      <div class="row" style="justify-content:space-between; margin-bottom:6px;">
+        <strong id="vps-match-selected-game-title" style="font-size:13px;">Select Release</strong>
+        <span id="vps-match-selected-game-id" class="muted" style="font-size:11.5px;"></span>
+      </div>
+      <div id="vps-match-releases" class="vps-release-list"></div>
+    </div>
+
+    <div class="vps-manual-box">
+      <label class="toggle" style="font-size:12.5px; margin-bottom:8px;">
+        <input id="vps-match-manual-chk" type="checkbox">
+        <span><strong>Override installed version manually</strong></span>
+      </label>
+      <div class="grid-2" style="gap:10px;">
+        <div class="field">
+          <label><span>Installed Version</span></label>
+          <input id="vps-match-ver" type="text" placeholder="e.g. 1.4.2">
+        </div>
+        <div class="field">
+          <label><span>Installed Date (<code>YYYY-MM-DD</code>, optional)</span></label>
+          <input id="vps-match-date" type="text" placeholder="YYYY-MM-DD">
+        </div>
+      </div>
+      <label class="toggle" style="font-size:12px; margin-top:8px;">
+        <input id="vps-match-popper-chk" type="checkbox">
+        <span>Also update PinUP Popper <code>WEBGameID</code> / <code>GAMEVER</code></span>
+      </label>
+    </div>
+
+    <div class="modal-actions">
+      <button id="btn-vps-match-unlink" type="button" class="btn-danger" style="margin-right:auto;">Unlink VPS</button>
+      <button id="btn-vps-match-cancel" type="button">Cancel</button>
+      <button id="btn-vps-match-save" type="button" class="btn-ok" disabled>Save VPS Link</button>
+    </div>
+  </div>
+</div>
+
+<div id="install-preview-modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="install-preview-title">
+  <div class="modal modal-wide" style="max-width:780px;">
+    <h3 id="install-preview-title">Install / Upgrade Preview</h3>
+    <div id="install-preview-sub" class="muted" style="font-size:12.5px; margin-bottom:8px;"></div>
+    <div id="install-preview-details" class="modal-meta">Building install plan&hellip;</div>
+    <div class="modal-actions">
+      <button id="btn-install-preview-cancel" type="button">Cancel</button>
+      <button id="btn-install-confirm-go" type="button" class="btn-ok" disabled>Confirm &amp; Install</button>
+    </div>
+  </div>
+</div>
+
+<div id="media-sync-modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="media-sync-title">
+  <div class="modal modal-wide" style="max-width:920px;">
+    <h3 id="media-sync-title">Two-Way Media Sync (Popper &harr; VPX 10.9)</h3>
+    <div id="media-sync-sub" class="muted" style="font-size:12.5px; margin-bottom:10px;"></div>
+
+    <div class="msync-controls">
+      <div class="field">
+        <label><span>Direction</span></label>
+        <select id="msync-direction">
+          <option value="both" selected>Two-Way (Popper &harr; VPX 10.9)</option>
+          <option value="to_109">Popper &rarr; VPX 10.9 Only</option>
+          <option value="to_popper">VPX 10.9 &rarr; Popper Only</option>
+        </select>
+      </div>
+      <div class="field">
+        <label><span>Conflict Policy</span></label>
+        <select id="msync-policy">
+          <option value="newest" selected>Newest Wins (default)</option>
+          <option value="popper">Popper Wins</option>
+          <option value="vpx109">VPX 10.9 Wins</option>
+          <option value="skip">Skip Conflicts (Missing Only)</option>
+        </select>
+      </div>
+      <div class="field" style="justify-content:flex-end; gap:5px;">
+        <label class="toggle" style="font-size:12px;">
+          <input id="msync-archive-superseded" type="checkbox" checked>
+          <span>Archive superseded extensions (.png &rarr; .mp4)</span>
+        </label>
+        <label class="toggle" style="font-size:12px;">
+          <input id="msync-include-meta" type="checkbox">
+          <span>Also sync <code>.info</code> &harr; Popper DB metadata</span>
+        </label>
+      </div>
+      <div style="display:flex; align-items:flex-end;">
+        <button id="btn-msync-refresh" type="button" class="btn-primary btn-sm">Refresh Preview</button>
+      </div>
+    </div>
+
+    <div id="msync-summary" class="msync-summary"></div>
+    <div id="msync-warnings" style="margin-bottom:8px;"></div>
+
+    <div class="table-wrap" style="max-height:44vh; overflow-y:auto;">
+      <table>
+        <thead>
+          <tr>
+            <th class="chk-col"><input id="msync-chk-all" type="checkbox" checked title="Toggle all actionable rows"></th>
+            <th>Table</th>
+            <th>Slot</th>
+            <th>Direction</th>
+            <th>Source / Dest &amp; Timestamps</th>
+          </tr>
+        </thead>
+        <tbody id="msync-tbody">
+          <tr><td colspan="5" class="muted" style="text-align:center; padding:18px;">Click Refresh Preview to compare media.</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="modal-actions">
+      <button id="btn-msync-cancel" type="button">Cancel</button>
+      <button id="btn-msync-apply" type="button" class="btn-ok" disabled>Apply Selected Sync</button>
     </div>
   </div>
 </div>

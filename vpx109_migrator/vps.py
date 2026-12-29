@@ -1,0 +1,1336 @@
+"""Virtual Pinball Spreadsheet (vps-db) cache, search, auto-matcher, and update tracker."""
+
+from __future__ import annotations
+
+from difflib import SequenceMatcher
+import gzip
+import json
+from pathlib import Path
+import re
+import time
+from typing import Any, Sequence
+import urllib.error
+import urllib.parse
+import urllib.request
+
+from .models import _atomic_write_bytes, read_text
+
+VPS_LAST_UPDATED_URL = (
+    "https://raw.githubusercontent.com/VirtualPinballSpreadsheet/vps-db/main/lastUpdated.json"
+)
+VPS_DB_URL = (
+    "https://raw.githubusercontent.com/VirtualPinballSpreadsheet/vps-db/main/db/vpsdb.json"
+)
+
+_USER_AGENT = "vpx109-migrator"
+_CACHE_DB_NAME = "vpsdb.json"
+_CACHE_META_NAME = "vps_meta.json"
+
+_IPDB_URL_ID_RE = re.compile(r"[?&]id=(\d+)", re.IGNORECASE)
+_YEAR_RE = re.compile(r"\b(19\d{2}|20\d{2})\b")
+_PAREN_GROUP_RE = re.compile(r"[\(\[\{]([^\)\]\}]*)[\)\]\}]")
+_VERSION_TOKEN_RE = re.compile(r"\bv?(\d+(?:\.\d+)+[a-z]?)\b", re.IGNORECASE)
+_NON_ALNUM_RE = re.compile(r"[^a-z0-9]+")
+
+# Tokens commonly found in VPX filenames/folders that are not part of a table's title.
+_NOISE_TOKENS = frozenset(
+    {
+        "vpx",
+        "vp10",
+        "vpw",
+        "mod",
+        "vr",
+        "4k",
+        "hd",
+        "fss",
+        "nfozzy",
+        "fleep",
+        "lut",
+        "physics",
+        "b2s",
+        "pup",
+        "rom",
+        "altcolor",
+        "altsound",
+        "table",
+        "release",
+        "final",
+        "update",
+        "patch",
+        "vpu",
+    }
+)
+
+
+def default_vps_cache_dir(dest_tables: Path) -> Path:
+    """Return the default ``_cache`` sibling directory next to ``dest_tables``."""
+
+    return Path(dest_tables).parent / "_cache"
+
+
+def _str(value: Any) -> str:
+    return str(value).strip() if value is not None else ""
+
+
+def _int_or_none(value: Any) -> int | None:
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        return int(value)
+    text = str(value).strip()
+    if not text:
+        return None
+    try:
+        return int(float(text))
+    except ValueError:
+        return None
+
+
+def _as_list(value: Any) -> list[Any]:
+    if isinstance(value, list):
+        return value
+    if isinstance(value, tuple):
+        return list(value)
+    return []
+
+
+def _normalize_authors(value: Any) -> list[str]:
+    if isinstance(value, str):
+        parts = [p.strip() for p in re.split(r"[,;&]+", value) if p.strip()]
+        return parts
+    if isinstance(value, (list, tuple)):
+        out: list[str] = []
+        for item in value:
+            text = _str(item)
+            if text:
+                out.append(text)
+        return out
+    return []
+
+
+def _extract_urls(value: Any) -> list[str]:
+    """Return non-broken URL strings from a VPS ``urls`` field."""
+
+    valid: list[str] = []
+    fallback: list[str] = []
+    for entry in _as_list(value):
+        if isinstance(entry, str):
+            url = entry.strip()
+            if url:
+                valid.append(url)
+        elif isinstance(entry, dict):
+            url = _str(entry.get("url"))
+            if not url:
+                continue
+            if entry.get("broken"):
+                fallback.append(url)
+            else:
+                valid.append(url)
+    return valid if valid else fallback
+
+
+def _extract_ipdb_id(game: dict[str, Any]) -> str:
+    direct = _str(game.get("ipdbId") or game.get("ipdb_id"))
+    if direct:
+        return direct
+    ipdb_url = _str(game.get("ipdbUrl"))
+    if ipdb_url:
+        match = _IPDB_URL_ID_RE.search(ipdb_url)
+        if match:
+            return match.group(1)
+    return ""
+
+
+def _is_vpu_patch(table_file: dict[str, Any]) -> bool:
+    parent_id = _str(table_file.get("parentId"))
+    if parent_id and parent_id.casefold() != "root":
+        return True
+    for feat in _as_list(table_file.get("features")):
+        if "vpu patch" in _str(feat).casefold():
+            return True
+    return False
+
+
+def _is_vr_only(table_file: dict[str, Any]) -> bool:
+    feats = {_str(f).casefold() for f in _as_list(table_file.get("features")) if _str(f)}
+    comment_low = _str(table_file.get("comment")).casefold()
+    if "hybrid" in feats or "hybrid" in comment_low:
+        return False
+    if "vr only" in comment_low or "vr-only" in comment_low:
+        return True
+    if "vr" in feats and not (feats & {"cabinet", "desktop", "fs", "fss", "2d"}):
+        return True
+    return False
+
+
+def _normalize_version(version: str) -> str:
+    text = (version or "").strip().casefold()
+    text = re.sub(r"^(?:ver(?:sion)?|v)\s*\.?\s*(?=\d)", "", text)
+    text = re.sub(r"\s+", " ", text)
+    return text
+
+
+def _normalize_title_text(text: str) -> str:
+    raw = (text or "").strip().casefold()
+    if not raw:
+        return ""
+    if raw.endswith(", the"):
+        raw = "the " + raw[:-5].strip()
+    elif raw.endswith(", a"):
+        raw = "a " + raw[:-3].strip()
+    elif raw.endswith(", an"):
+        raw = "an " + raw[:-4].strip()
+    raw = raw.replace("&", " and ")
+    cleaned = _NON_ALNUM_RE.sub(" ", raw)
+    return re.sub(r"\s+", " ", cleaned).strip()
+
+
+def _tokenize_title(text: str) -> list[str]:
+    norm = _normalize_title_text(text)
+    if not norm:
+        return []
+    return [tok for tok in norm.split(" ") if tok]
+
+
+def _strip_article_tokens(tokens: list[str]) -> list[str]:
+    if tokens and tokens[0] in ("the", "a", "an"):
+        return tokens[1:]
+    return tokens
+
+
+def _download_bytes(url: str, timeout: int = 30) -> bytes:
+    req = urllib.request.Request(
+        url,
+        headers={
+            "Accept-Encoding": "gzip",
+            "User-Agent": _USER_AGENT,
+        },
+    )
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        data = resp.read()
+        encoding = _str(resp.headers.get("Content-Encoding")).casefold()
+    if "gzip" in encoding or data[:2] == b"\x1f\x8b":
+        data = gzip.decompress(data)
+    return data
+
+
+def refresh_vps_db(cache_dir: Path, *, force: bool = False, timeout: int = 30) -> dict[str, Any]:
+    """Check upstream ``lastUpdated.json`` and refresh ``vpsdb.json`` atomically if needed."""
+
+    cache_dir = Path(cache_dir)
+    db_path = cache_dir / _CACHE_DB_NAME
+    meta_path = cache_dir / _CACHE_META_NAME
+
+    ts_raw = _download_bytes(VPS_LAST_UPDATED_URL, timeout=timeout)
+    ts_val = json.loads(ts_raw.decode("utf-8-sig"))
+    remote_ts = _int_or_none(ts_val)
+    if remote_ts is None:
+        raise ValueError(f"Invalid lastUpdated.json payload: {ts_val!r}")
+
+    if not force and db_path.is_file() and meta_path.is_file():
+        try:
+            meta = json.loads(read_text(meta_path))
+            if isinstance(meta, dict) and _int_or_none(meta.get("last_updated")) == remote_ts:
+                count = _int_or_none(meta.get("games"))
+                if count is None:
+                    existing = json.loads(read_text(db_path))
+                    if isinstance(existing, list):
+                        count = len(existing)
+                if count is not None:
+                    return {
+                        "updated": False,
+                        "games": count,
+                        "last_updated": remote_ts,
+                        "cache_path": str(db_path),
+                    }
+        except (OSError, ValueError, TypeError):
+            pass
+
+    db_raw = _download_bytes(VPS_DB_URL, timeout=timeout)
+    parsed = json.loads(db_raw.decode("utf-8-sig"))
+    if not isinstance(parsed, list):
+        raise ValueError("Expected vpsdb.json root to be a JSON list")
+
+    clean_bytes = db_raw
+    if clean_bytes.startswith(b"\xef\xbb\xbf"):
+        clean_bytes = clean_bytes[3:]
+    _atomic_write_bytes(db_path, clean_bytes)
+
+    meta_payload = {
+        "last_updated": remote_ts,
+        "games": len(parsed),
+        "fetched_at": int(time.time() * 1000),
+        "source_url": VPS_DB_URL,
+    }
+    _atomic_write_bytes(
+        meta_path,
+        (json.dumps(meta_payload, indent=2, ensure_ascii=False) + "\n").encode("utf-8"),
+    )
+    return {
+        "updated": True,
+        "games": len(parsed),
+        "last_updated": remote_ts,
+        "cache_path": str(db_path),
+    }
+
+
+def _summarize_table_file(
+    table_file: dict[str, Any],
+    *,
+    parent_summary: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    parent_id = _str(table_file.get("parentId"))
+    if parent_id.casefold() == "root":
+        parent_id = ""
+    return {
+        "file_id": _str(table_file.get("id")),
+        "version": _str(table_file.get("version")),
+        "updated_at": _int_or_none(table_file.get("updatedAt")),
+        "created_at": _int_or_none(table_file.get("createdAt")),
+        "authors": _normalize_authors(table_file.get("authors")),
+        "comment": _str(table_file.get("comment")),
+        "features": [_str(f) for f in _as_list(table_file.get("features")) if _str(f)],
+        "urls": _extract_urls(table_file.get("urls")),
+        "table_format": _str(table_file.get("tableFormat")),
+        "broken": bool(table_file.get("broken")),
+        "img_url": _str(table_file.get("imgUrl")),
+        "is_vpu_patch": _is_vpu_patch(table_file),
+        "is_vr_only": _is_vr_only(table_file),
+        "parent_id": parent_id,
+        "parent_summary": parent_summary,
+    }
+
+
+def _summarize_release_item(table_file: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "file_id": _str(table_file.get("id")),
+        "version": _str(table_file.get("version")),
+        "updated_at": _int_or_none(table_file.get("updatedAt")),
+        "authors": _normalize_authors(table_file.get("authors")),
+        "comment": _str(table_file.get("comment")),
+        "features": [_str(f) for f in _as_list(table_file.get("features")) if _str(f)],
+        "urls": _extract_urls(table_file.get("urls")),
+        "is_vpu_patch": _is_vpu_patch(table_file),
+    }
+
+
+def _summarize_companion_items(items: Any) -> list[dict[str, Any]]:
+    out: list[dict[str, Any]] = []
+    for item in _as_list(items):
+        if not isinstance(item, dict):
+            continue
+        out.append(
+            {
+                "id": _str(item.get("id")),
+                "version": _str(item.get("version")),
+                "authors": _normalize_authors(item.get("authors")),
+                "updated_at": _int_or_none(item.get("updatedAt")),
+                "comment": _str(item.get("comment")),
+                "urls": _extract_urls(item.get("urls")),
+            }
+        )
+    out.sort(key=lambda r: r.get("updated_at") or 0, reverse=True)
+    return out
+
+
+def _game_roms(game: dict[str, Any]) -> list[str]:
+    roms: list[str] = []
+    seen: set[str] = set()
+    for rf in _as_list(game.get("romFiles")):
+        if not isinstance(rf, dict):
+            continue
+        ver = _str(rf.get("version"))
+        if ver.casefold().endswith(".zip"):
+            ver = ver[:-4].strip()
+        if not ver:
+            continue
+        key = ver.casefold()
+        if key not in seen:
+            seen.add(key)
+            roms.append(ver)
+    return roms
+
+
+class VpsCatalog:
+    """In-memory indexed Virtual Pinball Spreadsheet catalog."""
+
+    def __init__(
+        self,
+        source: Path | Sequence[dict[str, Any]] = (),
+        *,
+        last_updated: int | None = None,
+        cache_path: Path | None = None,
+    ) -> None:
+        self.last_updated = last_updated
+        self.cache_path = cache_path
+        raw_games: Sequence[dict[str, Any]]
+        if isinstance(source, Path):
+            loaded_games, loaded_ts, db_file = self._load_from_path(source)
+            raw_games = loaded_games
+            if self.last_updated is None:
+                self.last_updated = loaded_ts
+            if self.cache_path is None:
+                self.cache_path = db_file
+        else:
+            raw_games = source
+
+        self.games: list[dict[str, Any]] = []
+        self._by_id: dict[str, dict[str, Any]] = {}
+        self._by_id_ci: dict[str, dict[str, Any]] = {}
+        self._files_by_id: dict[str, tuple[dict[str, Any], dict[str, Any]]] = {}
+        self._files_by_id_ci: dict[str, tuple[dict[str, Any], dict[str, Any]]] = {}
+        self._by_rom: dict[str, list[dict[str, Any]]] = {}
+        self._game_meta: dict[str, dict[str, Any]] = {}
+
+        for entry in raw_games:
+            if not isinstance(entry, dict):
+                continue
+            gid = _str(entry.get("id"))
+            if not gid:
+                continue
+            self.games.append(entry)
+            self._by_id[gid] = entry
+            self._by_id_ci.setdefault(gid.casefold(), entry)
+
+            for tf in _as_list(entry.get("tableFiles")):
+                if not isinstance(tf, dict):
+                    continue
+                fid = _str(tf.get("id"))
+                if fid:
+                    self._files_by_id[fid] = (entry, tf)
+                    self._files_by_id_ci.setdefault(fid.casefold(), (entry, tf))
+
+            roms = _game_roms(entry)
+            rom_keys: set[str] = set()
+            for rom_name in roms:
+                key = rom_name.casefold()
+                rom_keys.add(key)
+                bucket = self._by_rom.setdefault(key, [])
+                if not bucket or bucket[-1] is not entry:
+                    if all(existing is not entry for existing in bucket):
+                        bucket.append(entry)
+
+            name = _str(entry.get("name"))
+            norm_name = _normalize_title_text(name)
+            tokens = _tokenize_title(name)
+            mfg = _str(entry.get("manufacturer"))
+            norm_mfg = _normalize_title_text(mfg)
+            year = _int_or_none(entry.get("year"))
+            self._game_meta[gid] = {
+                "name": name,
+                "norm_name": norm_name,
+                "tokens": tokens,
+                "core_tokens": _strip_article_tokens(tokens),
+                "core_name": " ".join(_strip_article_tokens(tokens)),
+                "mfg": mfg,
+                "norm_mfg": norm_mfg,
+                "year": year,
+                "roms": roms,
+                "rom_keys": rom_keys,
+            }
+
+    @staticmethod
+    def _load_from_path(path: Path) -> tuple[list[dict[str, Any]], int | None, Path]:
+        target = Path(path)
+        meta_path: Path | None = None
+        if target.is_dir():
+            meta_path = target / _CACHE_META_NAME
+            target = target / _CACHE_DB_NAME
+        else:
+            candidate_meta = target.parent / _CACHE_META_NAME
+            if candidate_meta.is_file():
+                meta_path = candidate_meta
+        payload = json.loads(read_text(target))
+        if not isinstance(payload, list):
+            raise ValueError(f"Expected JSON list in {target}")
+        ts: int | None = None
+        if meta_path is not None and meta_path.is_file():
+            try:
+                meta = json.loads(read_text(meta_path))
+                if isinstance(meta, dict):
+                    ts = _int_or_none(meta.get("last_updated"))
+            except (OSError, ValueError, TypeError):
+                ts = None
+        return payload, ts, target
+
+    @classmethod
+    def from_cache(cls, cache_dir: Path) -> VpsCatalog:
+        """Load a ``VpsCatalog`` from ``cache_dir / 'vpsdb.json'``."""
+
+        return cls(Path(cache_dir))
+
+    def get_game(self, vps_id: str) -> dict[str, Any] | None:
+        key = _str(vps_id)
+        if not key:
+            return None
+        return self._by_id.get(key) or self._by_id_ci.get(key.casefold())
+
+    def get_table_file(self, file_id: str) -> tuple[dict[str, Any], dict[str, Any]] | None:
+        key = _str(file_id)
+        if not key:
+            return None
+        return self._files_by_id.get(key) or self._files_by_id_ci.get(key.casefold())
+
+    def games_for_rom(self, rom: str) -> list[dict[str, Any]]:
+        key = _str(rom).casefold()
+        if key.endswith(".zip"):
+            key = key[:-4].strip()
+        if not key:
+            return []
+        return list(self._by_rom.get(key, ()))
+
+    def resolve_vpu_patch_parent(
+        self, table_file: dict[str, Any]
+    ) -> tuple[dict[str, Any], dict[str, Any]] | None:
+        parent_id = _str(table_file.get("parentId"))
+        if not parent_id or parent_id.casefold() == "root":
+            return None
+        return self.get_table_file(parent_id)
+
+    def _summarize_game(
+        self, game: dict[str, Any], *, table_format: str = "VPX"
+    ) -> dict[str, Any]:
+        gid = _str(game.get("id"))
+        meta = self._game_meta.get(gid, {})
+        fmt_cf = (table_format or "").strip().casefold()
+
+        vpx_count = 0
+        latest_updated = _int_or_none(game.get("updatedAt")) or 0
+        tf_summaries: list[dict[str, Any]] = []
+        for tf in _as_list(game.get("tableFiles")):
+            if not isinstance(tf, dict):
+                continue
+            tf_fmt = _str(tf.get("tableFormat"))
+            if tf_fmt.casefold() == "vpx":
+                vpx_count += 1
+            tf_updated = _int_or_none(tf.get("updatedAt")) or 0
+            if tf_updated > latest_updated:
+                latest_updated = tf_updated
+            if fmt_cf and tf_fmt.casefold() != fmt_cf:
+                continue
+            tf_summaries.append(_summarize_table_file(tf))
+        tf_summaries.sort(key=lambda item: item.get("updated_at") or 0, reverse=True)
+
+        return {
+            "id": gid,
+            "name": _str(game.get("name")),
+            "manufacturer": _str(game.get("manufacturer")),
+            "year": _int_or_none(game.get("year")),
+            "ipdb_id": _extract_ipdb_id(game),
+            "img_url": _str(game.get("imgUrl")),
+            "vpx_count": vpx_count,
+            "latest_updated_at": latest_updated or None,
+            "roms": list(meta.get("roms") or _game_roms(game)),
+            "table_files": tf_summaries,
+        }
+
+    def format_game_details(self, game: dict[str, Any]) -> dict[str, Any]:
+        """Return full structured game metadata, table files with parent info, and companions."""
+
+        gid = _str(game.get("id"))
+        table_files_out: list[dict[str, Any]] = []
+        for tf in _as_list(game.get("tableFiles")):
+            if not isinstance(tf, dict):
+                continue
+            parent_summary: dict[str, Any] | None = None
+            resolved_parent = self.resolve_vpu_patch_parent(tf)
+            if resolved_parent is not None:
+                p_game, p_tf = resolved_parent
+                parent_summary = {
+                    "game_id": _str(p_game.get("id")),
+                    "game_name": _str(p_game.get("name")),
+                    "file_id": _str(p_tf.get("id")),
+                    "version": _str(p_tf.get("version")),
+                    "authors": _normalize_authors(p_tf.get("authors")),
+                    "updated_at": _int_or_none(p_tf.get("updatedAt")),
+                    "table_format": _str(p_tf.get("tableFormat")),
+                }
+            table_files_out.append(_summarize_table_file(tf, parent_summary=parent_summary))
+        table_files_out.sort(key=lambda item: item.get("updated_at") or 0, reverse=True)
+
+        return {
+            "id": gid,
+            "name": _str(game.get("name")),
+            "manufacturer": _str(game.get("manufacturer")),
+            "year": _int_or_none(game.get("year")),
+            "ipdb_id": _extract_ipdb_id(game),
+            "ipdb_url": _str(game.get("ipdbUrl")),
+            "img_url": _str(game.get("imgUrl")),
+            "type": _str(game.get("type")),
+            "theme": [_str(t) for t in _as_list(game.get("theme")) if _str(t)],
+            "designers": _normalize_authors(game.get("designers")),
+            "players": _int_or_none(game.get("players")),
+            "updated_at": _int_or_none(game.get("updatedAt")),
+            "table_files": table_files_out,
+            "b2s": _summarize_companion_items(game.get("b2sFiles")),
+            "roms": _summarize_companion_items(game.get("romFiles")),
+            "pup_packs": _summarize_companion_items(game.get("pupPackFiles")),
+            "alt_color": _summarize_companion_items(game.get("altColorFiles")),
+            "alt_sound": _summarize_companion_items(game.get("altSoundFiles")),
+            "pov": _summarize_companion_items(game.get("povFiles")),
+            "wheel_art": _summarize_companion_items(game.get("wheelArtFiles")),
+            "topper": _summarize_companion_items(game.get("topperFiles")),
+        }
+
+    def search_games(
+        self,
+        query: str = "",
+        *,
+        rom: str = "",
+        table_format: str = "VPX",
+        limit: int = 50,
+    ) -> list[dict[str, Any]]:
+        """Search and rank games by ROM, name prefix/tokens, manufacturer, and year."""
+
+        fmt_cf = (table_format or "").strip().casefold()
+        rom_key = _str(rom).casefold()
+        if rom_key.endswith(".zip"):
+            rom_key = rom_key[:-4].strip()
+
+        q_raw = (query or "").strip()
+        q_norm = _normalize_title_text(q_raw)
+        q_tokens = _tokenize_title(q_raw)
+        q_core_tokens = _strip_article_tokens(q_tokens)
+        q_core = " ".join(q_core_tokens)
+        q_cf = q_raw.casefold()
+
+        scored: list[tuple[float, int, str, dict[str, Any]]] = []
+        for game in self.games:
+            gid = _str(game.get("id"))
+            meta = self._game_meta[gid]
+            tfs = _as_list(game.get("tableFiles"))
+            if fmt_cf:
+                has_fmt = any(
+                    isinstance(tf, dict) and _str(tf.get("tableFormat")).casefold() == fmt_cf
+                    for tf in tfs
+                )
+                if not has_fmt:
+                    continue
+
+            score = 0.0
+            rom_keys: set[str] = meta["rom_keys"]
+            if rom_key:
+                if rom_key in rom_keys:
+                    score += 500.0
+                elif any(rk.startswith(rom_key) or rom_key.startswith(rk) for rk in rom_keys):
+                    score += 180.0
+
+            if q_raw:
+                norm_name: str = meta["norm_name"]
+                core_name: str = meta["core_name"]
+                norm_mfg: str = meta["norm_mfg"]
+                year_str = str(meta["year"]) if meta["year"] is not None else ""
+
+                if q_cf in rom_keys:
+                    score += 450.0
+                if q_norm == norm_name or (q_core and q_core == core_name):
+                    score += 320.0
+                elif norm_name.startswith(q_norm) or (q_core and core_name.startswith(q_core)):
+                    score += 220.0
+                elif q_norm in norm_name or (q_core and q_core in core_name):
+                    score += 140.0
+
+                haystack_tokens = set(meta["tokens"])
+                if norm_mfg:
+                    haystack_tokens.update(norm_mfg.split(" "))
+                if year_str:
+                    haystack_tokens.add(year_str)
+                haystack_tokens.update(rom_keys)
+
+                if q_tokens:
+                    matched_toks = sum(1 for t in q_tokens if t in haystack_tokens)
+                    prefix_toks = sum(
+                        1
+                        for t in q_tokens
+                        if any(ht.startswith(t) for ht in haystack_tokens)
+                    )
+                    if matched_toks == len(q_tokens):
+                        score += 120.0 + matched_toks * 10.0
+                    elif prefix_toks == len(q_tokens):
+                        score += 90.0 + prefix_toks * 8.0
+                    elif matched_toks > 0 or prefix_toks > 0:
+                        score += matched_toks * 30.0 + prefix_toks * 15.0
+
+                if norm_mfg and (q_norm == norm_mfg or norm_mfg in q_norm):
+                    score += 35.0
+                if year_str and year_str in q_tokens:
+                    score += 25.0
+
+                if score <= 0.0 and rom_key == "":
+                    continue
+            elif rom_key and score <= 0.0:
+                continue
+
+            if not q_raw and not rom_key:
+                score = 1.0
+
+            latest = max(
+                [_int_or_none(game.get("updatedAt")) or 0]
+                + [
+                    _int_or_none(tf.get("updatedAt")) or 0
+                    for tf in tfs
+                    if isinstance(tf, dict)
+                ]
+            )
+            scored.append((score, latest, meta["name"].casefold(), game))
+
+        scored.sort(key=lambda item: (-item[0], -item[1], item[2]))
+        capped = scored[: max(0, int(limit))]
+        return [self._summarize_game(item[3], table_format=table_format) for item in capped]
+
+
+def parse_vps_ref(raw: str) -> tuple[str, str]:
+    """Parse ``'VPSId'``, ``'VPSId#VPSFileId'``, or a VPS URL into ``(vps_id, file_id)``."""
+
+    text = (raw or "").strip()
+    if not text:
+        return ("", "")
+
+    if "://" in text or "game=" in text.casefold():
+        parsed = urllib.parse.urlparse(text)
+        qs = urllib.parse.parse_qs(parsed.query)
+        vps_id = ""
+        for key in ("game", "gameId", "vpsId", "id"):
+            vals = qs.get(key)
+            if vals and vals[0].strip():
+                vps_id = vals[0].strip()
+                break
+        file_id = ""
+        for key in ("fileId", "file", "tableFile", "tableFileId"):
+            vals = qs.get(key)
+            if vals and vals[0].strip():
+                file_id = vals[0].strip()
+                break
+        if not file_id and parsed.fragment:
+            frag = parsed.fragment.strip()
+            if "=" in frag:
+                frag_qs = urllib.parse.parse_qs(frag)
+                for key in ("fileId", "file", "tableFile"):
+                    vals = frag_qs.get(key)
+                    if vals and vals[0].strip():
+                        file_id = vals[0].strip()
+                        break
+            elif frag and "/" not in frag:
+                file_id = frag
+        if vps_id:
+            return (vps_id, file_id)
+
+    if "#" in text:
+        left, right = text.split("#", 1)
+        return (left.strip(), right.strip())
+    return (text, "")
+
+
+def _clean_candidate_name(raw_name: str) -> tuple[str, list[str], int | None]:
+    """Extract cleaned title, parenthetical/bracket hint tokens, and year from a folder or stem."""
+
+    text = (raw_name or "").strip()
+    if not text:
+        return ("", [], None)
+    year: int | None = None
+    year_match = _YEAR_RE.search(text)
+    if year_match:
+        year = int(year_match.group(1))
+
+    extra_tokens: list[str] = []
+    for grp in _PAREN_GROUP_RE.findall(text):
+        extra_tokens.extend(_tokenize_title(grp))
+
+    stripped = _PAREN_GROUP_RE.sub(" ", text)
+    stripped = _VERSION_TOKEN_RE.sub(" ", stripped)
+    tokens = [
+        tok
+        for tok in _tokenize_title(stripped)
+        if tok not in _NOISE_TOKENS and not _YEAR_RE.fullmatch(tok)
+    ]
+    return (" ".join(tokens), extra_tokens, year)
+
+
+def _score_table_file_match(
+    table_file: dict[str, Any],
+    *,
+    vpx_stem: str,
+    folder_name: str,
+    table_info: dict[str, str],
+) -> tuple[float, list[str]]:
+    score = 0.0
+    reasons: list[str] = []
+
+    tf_authors = [_normalize_title_text(a) for a in _normalize_authors(table_file.get("authors"))]
+    tf_version_norm = _normalize_version(_str(table_file.get("version")))
+    tf_comment_norm = _normalize_title_text(_str(table_file.get("comment")))
+
+    combined_source = f"{folder_name} {vpx_stem}"
+    source_norm = _normalize_title_text(combined_source)
+    source_tokens = set(_tokenize_title(combined_source))
+
+    info_author = _normalize_title_text(table_info.get("AuthorName", ""))
+    info_author_tokens = set(_tokenize_title(table_info.get("AuthorName", "")))
+    info_version = _normalize_version(table_info.get("TableVersion", ""))
+    info_date = _str(table_info.get("ReleaseDate", ""))
+
+    # Author matching
+    author_hits = 0
+    for author in tf_authors:
+        if not author:
+            continue
+        author_toks = set(author.split(" "))
+        if info_author and (author == info_author or author in info_author or info_author in author):
+            score += 45.0
+            author_hits += 1
+        elif info_author_tokens and author_toks and author_toks.issubset(info_author_tokens):
+            score += 35.0
+            author_hits += 1
+        elif author in source_norm or (len(author_toks) >= 1 and author_toks.issubset(source_tokens)):
+            score += 25.0
+            author_hits += 1
+    if author_hits:
+        reasons.append("author")
+
+    # Version matching
+    stem_versions = {
+        _normalize_version(m.group(1)) for m in _VERSION_TOKEN_RE.finditer(combined_source)
+    }
+    if tf_version_norm:
+        if info_version and tf_version_norm == info_version:
+            score += 40.0
+            reasons.append("version")
+        elif tf_version_norm in stem_versions:
+            score += 30.0
+            reasons.append("version-stem")
+        elif info_version and (
+            tf_version_norm.startswith(info_version) or info_version.startswith(tf_version_norm)
+        ):
+            score += 18.0
+            reasons.append("version-prefix")
+
+    # Comment / edition hint matching (e.g. VPW, VR, Hybrid, FSS)
+    if tf_comment_norm:
+        comment_toks = {t for t in tf_comment_norm.split(" ") if len(t) >= 3}
+        overlap = comment_toks & source_tokens
+        if overlap:
+            score += min(20.0, len(overlap) * 6.0)
+            reasons.append("edition")
+
+    # ReleaseDate year proximity
+    tf_updated = _int_or_none(table_file.get("updatedAt")) or _int_or_none(table_file.get("createdAt"))
+    if info_date and tf_updated:
+        m = _YEAR_RE.search(info_date)
+        if m:
+            info_year = int(m.group(1))
+            try:
+                from datetime import datetime, timezone
+
+                tf_year = datetime.fromtimestamp(tf_updated / 1000.0, tz=timezone.utc).year
+                if tf_year == info_year:
+                    score += 10.0
+                    reasons.append("release-year")
+            except (OverflowError, OSError, ValueError):
+                pass
+
+    if not table_file.get("broken"):
+        score += 4.0
+    if not _is_vpu_patch(table_file):
+        score += 2.0
+
+    return (score, reasons)
+
+
+def suggest_vps_matches(
+    catalog: VpsCatalog,
+    *,
+    folder_name: str,
+    vpx_stem: str = "",
+    rom: str = "",
+    table_info: dict[str, str] | None = None,
+    existing_vps_id: str = "",
+    existing_file_id: str = "",
+    limit: int = 8,
+) -> list[dict[str, Any]]:
+    """Suggest and rank candidate VPS games and best matching VPX tableFiles."""
+
+    info_map = dict(table_info or {})
+    parsed_vps_id, parsed_file_id = parse_vps_ref(existing_vps_id)
+    target_vps_id = parsed_vps_id
+    target_file_id = _str(existing_file_id) or parsed_file_id
+
+    rom_key = _str(rom).casefold()
+    if rom_key.endswith(".zip"):
+        rom_key = rom_key[:-4].strip()
+
+    clean_folder, folder_extra, folder_year = _clean_candidate_name(folder_name)
+    clean_stem, stem_extra, stem_year = _clean_candidate_name(vpx_stem)
+    info_title = _str(info_map.get("TableName"))
+    clean_info_title, info_extra, info_year = _clean_candidate_name(info_title)
+
+    query_titles = [t for t in (clean_folder, clean_stem, clean_info_title) if t]
+    query_tokens_set = set()
+    for t in query_titles:
+        query_tokens_set.update(_strip_article_tokens(t.split(" ")))
+    extra_tokens_set = set(folder_extra + stem_extra + info_extra)
+    cand_year = folder_year or stem_year or info_year
+
+    candidates: list[tuple[float, dict[str, Any], str, list[str]]] = []
+    for game in catalog.games:
+        gid = _str(game.get("id"))
+        meta = catalog._game_meta[gid]
+        tfs = _as_list(game.get("tableFiles"))
+        vpx_files = [
+            tf
+            for tf in tfs
+            if isinstance(tf, dict) and _str(tf.get("tableFormat")).casefold() == "vpx"
+        ]
+        if not vpx_files and gid != target_vps_id:
+            continue
+
+        score = 0.0
+        reasons: list[str] = []
+
+        is_existing_id = bool(target_vps_id and gid.casefold() == target_vps_id.casefold())
+        if is_existing_id:
+            score += 1000.0
+            reasons.append("existing-vps-id")
+
+        has_exact_rom = bool(rom_key and rom_key in meta["rom_keys"])
+        if has_exact_rom:
+            score += 260.0
+            reasons.append("exact-rom")
+        elif rom_key and len(rom_key) >= 3:
+            rom_prefix = rom_key.split("_", 1)[0]
+            if len(rom_prefix) >= 3 and any(
+                rk == rom_prefix or rk.startswith(rom_prefix + "_") for rk in meta["rom_keys"]
+            ):
+                score += 65.0
+                reasons.append("rom-family")
+
+        core_name: str = meta["core_name"]
+        core_tokens: list[str] = meta["core_tokens"]
+        best_title_sim = 0.0
+        exact_title_hit = False
+        for qt in query_titles:
+            qt_core = " ".join(_strip_article_tokens(qt.split(" ")))
+            if not qt_core or not core_name:
+                continue
+            if qt_core == core_name:
+                exact_title_hit = True
+                best_title_sim = 1.0
+                break
+            if core_name in qt_core or qt_core in core_name:
+                ratio = SequenceMatcher(None, qt_core, core_name).ratio()
+                best_title_sim = max(best_title_sim, max(0.82, ratio))
+            else:
+                ratio = SequenceMatcher(None, qt_core, core_name).ratio()
+                best_title_sim = max(best_title_sim, ratio)
+
+        if exact_title_hit:
+            score += 200.0
+            reasons.append("exact-title")
+        elif best_title_sim >= 0.72:
+            score += best_title_sim * 150.0
+            reasons.append("title-similarity")
+
+        if core_tokens and query_tokens_set:
+            overlap = set(core_tokens) & query_tokens_set
+            if overlap:
+                cov = len(overlap) / max(1, len(core_tokens))
+                score += cov * 90.0
+                if not exact_title_hit and "title-similarity" not in reasons:
+                    reasons.append("token-overlap")
+
+        norm_mfg: str = meta["norm_mfg"]
+        if norm_mfg:
+            mfg_tokens = set(norm_mfg.split(" "))
+            if mfg_tokens and mfg_tokens.issubset(extra_tokens_set | query_tokens_set):
+                score += 35.0
+                reasons.append("manufacturer")
+
+        game_year = meta["year"]
+        if cand_year is not None and game_year is not None and cand_year == game_year:
+            score += 35.0
+            reasons.append("year")
+
+        if score < 40.0 and not is_existing_id and not has_exact_rom:
+            continue
+
+        if is_existing_id or (has_exact_rom and (exact_title_hit or best_title_sim >= 0.85)) or (
+            exact_title_hit and cand_year is not None and game_year == cand_year
+        ):
+            confidence = "exact"
+        elif has_exact_rom or score >= 170.0:
+            confidence = "high"
+        else:
+            confidence = "suggested"
+
+        candidates.append((score, game, confidence, reasons))
+
+    candidates.sort(key=lambda item: (-item[0], _str(item[1].get("name")).casefold()))
+    top = candidates[: max(0, int(limit))]
+
+    results: list[dict[str, Any]] = []
+    for score, game, confidence, reasons in top:
+        gid = _str(game.get("id"))
+        meta = catalog._game_meta[gid]
+        tfs = _as_list(game.get("tableFiles"))
+        vpx_files = [
+            tf
+            for tf in tfs
+            if isinstance(tf, dict) and _str(tf.get("tableFormat")).casefold() == "vpx"
+        ]
+        pool = vpx_files if vpx_files else [tf for tf in tfs if isinstance(tf, dict)]
+
+        best_file_summary: dict[str, Any] | None = None
+        best_file_id = ""
+        file_confidence = ""
+
+        if target_file_id:
+            for tf in pool:
+                if _str(tf.get("id")).casefold() == target_file_id.casefold():
+                    best_file_id = _str(tf.get("id"))
+                    best_file_summary = _summarize_table_file(tf)
+                    file_confidence = "exact"
+                    break
+
+        if best_file_summary is None and pool:
+            file_scored: list[tuple[float, int, dict[str, Any], list[str]]] = []
+            for tf in pool:
+                f_score, f_reasons = _score_table_file_match(
+                    tf,
+                    vpx_stem=vpx_stem,
+                    folder_name=folder_name,
+                    table_info=info_map,
+                )
+                f_ts = _int_or_none(tf.get("updatedAt")) or 0
+                file_scored.append((f_score, f_ts, tf, f_reasons))
+            file_scored.sort(key=lambda item: (-item[0], -item[1]))
+            top_f_score, _, top_tf, top_f_reasons = file_scored[0]
+            best_file_id = _str(top_tf.get("id"))
+            best_file_summary = _summarize_table_file(top_tf)
+            if "author" in top_f_reasons and (
+                "version" in top_f_reasons or "version-stem" in top_f_reasons
+            ):
+                file_confidence = "exact"
+            elif top_f_score >= 30.0:
+                file_confidence = "high"
+            else:
+                file_confidence = "suggested"
+
+        results.append(
+            {
+                "vps_id": gid,
+                "name": _str(game.get("name")),
+                "manufacturer": _str(game.get("manufacturer")),
+                "year": meta["year"],
+                "ipdb_id": _extract_ipdb_id(game),
+                "img_url": _str(game.get("imgUrl")),
+                "confidence": confidence,
+                "score": round(score, 2),
+                "match_reasons": reasons,
+                "best_file_id": best_file_id,
+                "file_confidence": file_confidence,
+                "best_file": best_file_summary,
+                "roms": list(meta["roms"]),
+                "vpx_count": len(vpx_files),
+            }
+        )
+    return results
+
+
+def evaluate_table_vps_status(
+    catalog: VpsCatalog | None,
+    *,
+    vps_id: str = "",
+    vps_file_id: str = "",
+    installed_version: str = "",
+    installed_updated_at: int | None = None,
+    manual_version: bool = False,
+    exclude_vpu_patch: bool = False,
+    exclude_vr_only: bool = False,
+) -> dict[str, Any]:
+    """Evaluate matched-file update status and newer alternative VPX releases."""
+
+    clean_vps_id = _str(vps_id)
+    clean_file_id = _str(vps_file_id)
+    clean_inst_ver = _str(installed_version)
+    inst_updated = _int_or_none(installed_updated_at)
+
+    base_result: dict[str, Any] = {
+        "linked": False,
+        "vps_id": clean_vps_id,
+        "vps_file_id": clean_file_id,
+        "game_name": "",
+        "manufacturer": "",
+        "year": None,
+        "installed_version": clean_inst_ver,
+        "installed_updated_at": inst_updated,
+        "manual_version": bool(manual_version),
+        "matched_file": None,
+        "matched_update_available": False,
+        "matched_update": None,
+        "alt_newer_count": 0,
+        "alt_newer_releases": [],
+        "alt_newer_available": False,
+        "status": "unlinked",
+    }
+
+    if catalog is None or not clean_vps_id:
+        return base_result
+
+    game = catalog.get_game(clean_vps_id)
+    if game is None:
+        return base_result
+
+    canonical_gid = _str(game.get("id"))
+    base_result["linked"] = True
+    base_result["vps_id"] = canonical_gid
+    base_result["game_name"] = _str(game.get("name"))
+    base_result["manufacturer"] = _str(game.get("manufacturer"))
+    base_result["year"] = _int_or_none(game.get("year"))
+
+    matched_raw: dict[str, Any] | None = None
+    if clean_file_id:
+        for tf in _as_list(game.get("tableFiles")):
+            if isinstance(tf, dict) and _str(tf.get("id")).casefold() == clean_file_id.casefold():
+                matched_raw = tf
+                base_result["vps_file_id"] = _str(tf.get("id"))
+                break
+
+    matched_summary: dict[str, Any] | None = None
+    matched_update_available = False
+    matched_update: dict[str, Any] | None = None
+
+    if matched_raw is not None:
+        parent_summary: dict[str, Any] | None = None
+        resolved_parent = catalog.resolve_vpu_patch_parent(matched_raw)
+        if resolved_parent is not None:
+            p_game, p_tf = resolved_parent
+            parent_summary = {
+                "game_id": _str(p_game.get("id")),
+                "game_name": _str(p_game.get("name")),
+                "file_id": _str(p_tf.get("id")),
+                "version": _str(p_tf.get("version")),
+                "authors": _normalize_authors(p_tf.get("authors")),
+                "updated_at": _int_or_none(p_tf.get("updatedAt")),
+                "table_format": _str(p_tf.get("tableFormat")),
+            }
+        matched_summary = _summarize_table_file(matched_raw, parent_summary=parent_summary)
+
+        live_ver = _str(matched_raw.get("version"))
+        live_updated = _int_or_none(matched_raw.get("updatedAt"))
+        if clean_inst_ver and live_ver:
+            if _normalize_version(live_ver) != _normalize_version(clean_inst_ver):
+                matched_update_available = True
+        if inst_updated is not None and live_updated is not None and live_updated > inst_updated:
+            matched_update_available = True
+
+        if matched_update_available:
+            matched_update = _summarize_release_item(matched_raw)
+
+    base_result["matched_file"] = matched_summary
+    base_result["matched_update_available"] = matched_update_available
+    base_result["matched_update"] = matched_update
+
+    # Build eligible alternative VPX releases under the same game.
+    eligible_alts: list[dict[str, Any]] = []
+    matched_fid_cf = _str(base_result["vps_file_id"]).casefold() if matched_raw is not None else ""
+    for tf in _as_list(game.get("tableFiles")):
+        if not isinstance(tf, dict):
+            continue
+        fid = _str(tf.get("id"))
+        if matched_fid_cf and fid.casefold() == matched_fid_cf:
+            continue
+        if _str(tf.get("tableFormat")).casefold() != "vpx":
+            continue
+        if tf.get("broken"):
+            continue
+        if exclude_vpu_patch and _is_vpu_patch(tf):
+            continue
+        if exclude_vr_only and _is_vr_only(tf):
+            continue
+        eligible_alts.append(tf)
+
+    if matched_summary is not None:
+        baseline_updated_at = (
+            inst_updated if inst_updated is not None else (matched_summary.get("updated_at") or 0)
+        )
+        newer = [
+            tf
+            for tf in eligible_alts
+            if (_int_or_none(tf.get("updatedAt")) or 0) > baseline_updated_at
+        ]
+        newer.sort(key=lambda tf: _int_or_none(tf.get("updatedAt")) or 0, reverse=True)
+        alt_newer_count = len(newer)
+        alt_newer_releases = [_summarize_release_item(tf) for tf in newer[:5]]
+        alt_newer_available = alt_newer_count > 0
+    elif inst_updated is not None:
+        newer = [
+            tf
+            for tf in eligible_alts
+            if (_int_or_none(tf.get("updatedAt")) or 0) > inst_updated
+        ]
+        newer.sort(key=lambda tf: _int_or_none(tf.get("updatedAt")) or 0, reverse=True)
+        alt_newer_count = len(newer)
+        alt_newer_releases = [_summarize_release_item(tf) for tf in newer[:5]]
+        alt_newer_available = alt_newer_count > 0
+    else:
+        # Linked game-only with no installed timestamp: show latest VPX releases as hints,
+        # without marking the table as having an update over an unknown baseline.
+        hints = sorted(
+            eligible_alts,
+            key=lambda tf: _int_or_none(tf.get("updatedAt")) or 0,
+            reverse=True,
+        )
+        alt_newer_count = 0
+        alt_newer_releases = [_summarize_release_item(tf) for tf in hints[:5]]
+        alt_newer_available = False
+
+    base_result["alt_newer_count"] = alt_newer_count
+    base_result["alt_newer_releases"] = alt_newer_releases
+    base_result["alt_newer_available"] = alt_newer_available
+
+    if matched_update_available:
+        status = "update"
+    elif alt_newer_available:
+        status = "alt-newer"
+    elif matched_summary is not None:
+        status = "up-to-date"
+    else:
+        status = "game-only"
+
+    base_result["status"] = status
+    return base_result
+
+
+def read_info_vps_fields(info_path: Path) -> dict[str, Any]:
+    """Read VPS-related fields from ``Info`` inside a table's ``.info`` JSON file."""
+
+    defaults: dict[str, Any] = {
+        "vps_id": "",
+        "vps_file_id": "",
+        "version": "",
+        "updated_at": None,
+        "manual_version": False,
+        "base_file": "",
+        "authors": [],
+        "title": "",
+        "manufacturer": "",
+        "year": None,
+        "ipdb_id": "",
+        "rom": "",
+    }
+    path = Path(info_path)
+    if not path.is_file():
+        return defaults
+    try:
+        doc = json.loads(read_text(path))
+    except (OSError, ValueError, TypeError):
+        return defaults
+    if not isinstance(doc, dict):
+        return defaults
+    info = doc.get("Info")
+    if not isinstance(info, dict):
+        return defaults
+
+    raw_vps_id = _str(info.get("VPSId"))
+    parsed_gid, parsed_fid = parse_vps_ref(raw_vps_id)
+    file_id = _str(info.get("VPSFileId")) or parsed_fid
+
+    return {
+        "vps_id": parsed_gid,
+        "vps_file_id": file_id,
+        "version": _str(info.get("Version")),
+        "updated_at": _int_or_none(info.get("VPSUpdatedAt")),
+        "manual_version": bool(info.get("VPSVersionManual")),
+        "base_file": _str(info.get("VPSBaseFile")),
+        "authors": _normalize_authors(info.get("Authors")),
+        "title": _str(info.get("Title")),
+        "manufacturer": _str(info.get("Manufacturer")),
+        "year": _int_or_none(info.get("Year")),
+        "ipdb_id": _str(info.get("IPDBId")),
+        "rom": _str(info.get("ROM")),
+    }
+
+
+def write_info_vps_link(
+    info_path: Path,
+    *,
+    title: str = "",
+    rom: str = "",
+    vps_id: str = "",
+    vps_file_id: str = "",
+    version: str = "",
+    updated_at: int | None = None,
+    manual_version: bool = False,
+    authors: Sequence[str] = (),
+    manufacturer: str = "",
+    year: int | None = None,
+    ipdb_id: str = "",
+    base_file: str = "",
+) -> None:
+    """Merge VPS link metadata into ``info_path`` atomically, preserving ``VPX`` and ``User``."""
+
+    path = Path(info_path)
+    doc: dict[str, Any] = {}
+    if path.is_file():
+        try:
+            loaded = json.loads(read_text(path))
+            if isinstance(loaded, dict):
+                doc = loaded
+        except (OSError, ValueError, TypeError):
+            doc = {}
+
+    info = doc.get("Info")
+    if not isinstance(info, dict):
+        info = {}
+        doc["Info"] = info
+
+    if _str(title):
+        info["Title"] = _str(title)
+    if _str(rom):
+        info["ROM"] = _str(rom)
+
+    clean_vps_id = _str(vps_id)
+    if clean_vps_id:
+        info["VPSId"] = clean_vps_id
+    else:
+        info.pop("VPSId", None)
+
+    clean_file_id = _str(vps_file_id)
+    if clean_file_id:
+        info["VPSFileId"] = clean_file_id
+    else:
+        info.pop("VPSFileId", None)
+
+    clean_version = _str(version)
+    if clean_version:
+        info["Version"] = clean_version
+
+    clean_updated = _int_or_none(updated_at)
+    if clean_updated is not None:
+        info["VPSUpdatedAt"] = clean_updated
+    else:
+        info.pop("VPSUpdatedAt", None)
+
+    if manual_version:
+        info["VPSVersionManual"] = True
+    else:
+        info.pop("VPSVersionManual", None)
+
+    clean_base_file = _str(base_file)
+    if clean_base_file:
+        info["VPSBaseFile"] = clean_base_file
+    else:
+        info.pop("VPSBaseFile", None)
+
+    clean_authors = [a.strip() for a in authors if _str(a)]
+    if clean_authors:
+        info["Authors"] = clean_authors
+    if _str(manufacturer):
+        info["Manufacturer"] = _str(manufacturer)
+    clean_year = _int_or_none(year)
+    if clean_year is not None:
+        info["Year"] = clean_year
+    if _str(ipdb_id):
+        info["IPDBId"] = _str(ipdb_id)
+
+    payload = (json.dumps(doc, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
+    _atomic_write_bytes(path, payload)

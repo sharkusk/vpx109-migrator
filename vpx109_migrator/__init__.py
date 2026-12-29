@@ -123,6 +123,7 @@ from .cfb import (
     empty_compound_file,
     is_cfb_file,
     olefile,
+    read_vpx_table_info,
     read_vpreg_storages,
 )
 from .script_parser import (
@@ -184,6 +185,7 @@ from .popper import (
     execute_popper_add_109,
     execute_retire_tables,
     is_popper_running,
+    list_popper_playlists,
     list_retired_batches,
     load_custom_dmd_presets,
     load_last_scan_options,
@@ -201,6 +203,7 @@ from .popper import (
     save_last_scan_options,
     save_migration_state,
     set_table_verification_state,
+    upsert_popper_109_game,
 )
 from .displays import (
     B2S_OVERLAY_SIDECAR_SUFFIX,
@@ -220,6 +223,7 @@ from .displays import (
     _parse_ini_int,
     _rect_contains_rect,
     build_scoreview_override,
+    detect_table_colorization,
     detect_windows_monitors,
     directb2s_dmd_image_size,
     directb2s_dmd_info,
@@ -398,6 +402,7 @@ from .manage109 import (
     manage_109_b2s_overlays_action,
     manage_109_convert_pac_action,
     manage_109_save_global_defaults_action,
+    manage_109_save_vps_link_action,
     manage_109_update_dmd_position_action,
     plan_109_display_actions,
     plan_109_pac_conversion,
@@ -416,5 +421,26 @@ from .scoreview import (
     ScoreViewPlanResult,
     plan_scoreview_setup,
     pup_scoreview_ini_settings,
+)
+from .vps import (
+    VpsCatalog,
+    default_vps_cache_dir,
+    evaluate_table_vps_status,
+    refresh_vps_db,
+    suggest_vps_matches,
+)
+from .vpupatch import (
+    apply_vpu_patch,
+    validate_patched_vpx,
+)
+from .installer import (
+    DownloadsWatcher,
+    execute_table_install,
+    find_7zip,
+    plan_table_install,
+)
+from .media_sync import (
+    execute_two_way_media_sync,
+    plan_two_way_media_sync,
 )
 from .tests.test_core import run_self_test

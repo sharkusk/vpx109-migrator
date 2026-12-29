@@ -1906,3 +1906,314 @@ def restore_retired_table(
         "restored_db_rows": restored_db_rows,
         "db_backup": str(db_backup) if db_backup else "",
     }
+
+
+def list_popper_playlists(database: Path | None) -> list[dict[str, Any]]:
+    """Return non-SQL static PinUP Popper playlists ``[{id, name, visible}]`` (read-only)."""
+    if database is None or not database.is_file():
+        return []
+    try:
+        conn = sqlite3.connect(database.as_uri() + "?mode=ro", uri=True)
+    except sqlite3.Error:
+        try:
+            conn = sqlite3.connect(str(database))
+        except sqlite3.Error:
+            return []
+    try:
+        if not _db_has_table(conn, "PlayLists"):
+            return []
+        cols = {c.casefold(): c for c in _db_table_columns(conn, "PlayLists")}
+        id_col = cols.get("playid")
+        name_col = cols.get("playname")
+        if not id_col or not name_col:
+            return []
+        sql_col = cols.get("issqlplay")
+        vis_col = cols.get("visible")
+        sel = f'"{id_col}", "{name_col}", ' + (f'"{sql_col}"' if sql_col else "0") + ", " + (f'"{vis_col}"' if vis_col else "1")
+        out: list[dict[str, Any]] = []
+        for pid, pname, is_sql, vis in conn.execute(f"SELECT {sel} FROM PlayLists ORDER BY \"{name_col}\" COLLATE NOCASE"):
+            if int(is_sql or 0) != 0:
+                continue
+            name = _text(pname)
+            if name:
+                out.append({"id": int(pid), "name": name, "visible": bool(int(vis if vis is not None else 1))})
+        return out
+    except sqlite3.Error:
+        return []
+    finally:
+        conn.close()
+
+
+def upsert_popper_109_game(
+    database: Path,
+    dest_tables: Path,
+    *,
+    folder_name: str,
+    vpx_filename: str,
+    title: str = "",
+    rom: str = "",
+    authors: Sequence[str] = (),
+    manufacturer: str = "",
+    year: int | None = None,
+    version: str = "",
+    vps_id: str = "",
+    ipdb_id: str = "",
+    game_type: str = "",
+    theme: str = "",
+    players: int | None = None,
+    playlist_ids: Sequence[int] = (),
+    emu_name: str = DEFAULT_POPPER_109_EMU_NAME,
+    clear_keep_displays: bool = True,
+    dry_run: bool = True,
+) -> dict[str, Any]:
+    """Insert a new VPX 10.9 table or update an existing 10.9 table in ``PUPDatabase.db``.
+
+    Preserves ``GameID``, ``GameName``, play stats, HighScores, playlists, and custom launch
+    fields when upgrading an existing table (only updating ``GameFileName`` and metadata).
+    Refuses to write while PinUP Popper is running and writes a timestamped SQLite backup first.
+    """
+    if not database.is_file():
+        raise FileNotFoundError(f"Popper database not found: {database}")
+
+    rel_filename = f"{folder_name}\\{vpx_filename}"
+    authors_str = ", ".join(a.strip() for a in authors if a and a.strip())
+    display_name = title.strip() or folder_name
+    folder_cf = folder_name.strip().casefold()
+    vpx_cf = vpx_filename.strip().casefold()
+    now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S.000")
+
+    def _find_existing_row(conn: sqlite3.Connection, emu109_id: int | None, game_cols: list[str]) -> dict[str, Any] | None:
+        if emu109_id is None:
+            return None
+        rows = conn.execute(
+            f"SELECT {_quote_cols(game_cols)} FROM Games WHERE EMUID = ?",
+            (emu109_id,),
+        ).fetchall()
+        for r in rows:
+            d = dict(zip(game_cols, r))
+            gname = _text(d.get("GameName")).casefold()
+            gfile = _text(d.get("GameFileName")).replace("\\", "/")
+            gparts = [p for p in gfile.split("/") if p]
+            gparent = gparts[0].casefold() if len(gparts) >= 2 else ""
+            gbase = gparts[-1].casefold() if gparts else ""
+            if gname == folder_cf or (gparent and gparent == folder_cf) or (gbase and gbase == vpx_cf):
+                return d
+        return None
+
+    # Read-only inspection pass (used for both dry_run and pre-flight diff)
+    ro_conn = sqlite3.connect(str(database))
+    try:
+        if not _db_has_table(ro_conn, "Emulators") or not _db_has_table(ro_conn, "Games"):
+            raise RuntimeError("PUPDatabase.db is missing Emulators or Games tables.")
+        emu109, _legacy = _find_vpx_emulators(ro_conn, dest_tables, emu_name=emu_name)
+        emu109_id = emu109[0] if emu109 else None
+        resolved_emu_name = emu109[1] if emu109 else emu_name
+        game_cols = _db_table_columns(ro_conn, "Games")
+        existing = _find_existing_row(ro_conn, emu109_id, game_cols)
+    finally:
+        ro_conn.close()
+
+    running = is_popper_running()
+    col_map = {c.casefold(): c for c in game_cols}
+
+    desired_updates: dict[str, Any] = {}
+    if "gamefilename" in col_map:
+        desired_updates[col_map["gamefilename"]] = rel_filename
+    if version and "gamever" in col_map:
+        desired_updates[col_map["gamever"]] = version
+    if authors_str and "author" in col_map:
+        desired_updates[col_map["author"]] = authors_str
+    if vps_id and "webgameid" in col_map:
+        desired_updates[col_map["webgameid"]] = vps_id
+    if rom and "rom" in col_map:
+        desired_updates[col_map["rom"]] = rom
+    if manufacturer and "manufact" in col_map:
+        desired_updates[col_map["manufact"]] = manufacturer
+    if year is not None and year > 0 and "gameyear" in col_map:
+        desired_updates[col_map["gameyear"]] = int(year)
+    if ipdb_id and "ipdbnum" in col_map:
+        desired_updates[col_map["ipdbnum"]] = str(ipdb_id)
+    if game_type and "gametype" in col_map:
+        desired_updates[col_map["gametype"]] = game_type
+    if theme and "gametheme" in col_map:
+        desired_updates[col_map["gametheme"]] = theme
+    if players is not None and players > 0 and "numplayers" in col_map:
+        desired_updates[col_map["numplayers"]] = int(players)
+
+    if existing is not None:
+        changes: dict[str, tuple[Any, Any]] = {}
+        for col, new_val in desired_updates.items():
+            old_val = existing.get(col)
+            if str(old_val or "").strip() != str(new_val or "").strip():
+                changes[col] = (old_val, new_val)
+        action = "update" if changes else "noop"
+        result: dict[str, Any] = {
+            "action": action,
+            "emu_name": resolved_emu_name,
+            "emu109_id": emu109_id,
+            "will_create_emulator": False,
+            "game_id": int(existing[col_map["gameid"]]) if "gameid" in col_map and existing.get(col_map["gameid"]) is not None else None,
+            "game_name": _text(existing.get(col_map.get("gamename", "GameName"))) or folder_name,
+            "game_filename": rel_filename,
+            "changes": {k: {"old": v[0], "new": v[1]} for k, v in changes.items()},
+            "playlists_added": [],
+            "popper_running": running,
+            "backup_path": "",
+        }
+        if dry_run or action == "noop":
+            return result
+    else:
+        action = "insert"
+        result = {
+            "action": "insert",
+            "emu_name": resolved_emu_name,
+            "emu109_id": emu109_id,
+            "will_create_emulator": emu109_id is None,
+            "game_id": None,
+            "game_name": folder_name,
+            "game_filename": rel_filename,
+            "changes": {k: {"old": None, "new": v} for k, v in desired_updates.items()},
+            "playlists_added": [int(p) for p in playlist_ids],
+            "popper_running": running,
+            "backup_path": "",
+        }
+        if dry_run:
+            return result
+
+    if running:
+        raise RuntimeError(
+            f"Close PinUP Popper before updating PUPDatabase.db (running: {', '.join(running)})."
+        )
+
+    backup_path = backup_popper_db(database)
+    result["backup_path"] = str(backup_path)
+
+    conn = sqlite3.connect(str(database))
+    try:
+        emu_cols = _db_table_columns(conn, "Emulators")
+        game_cols = _db_table_columns(conn, "Games")
+        col_map = {c.casefold(): c for c in game_cols}
+        has_pld = _db_has_table(conn, "PlayListDetails")
+        pld_cols = _db_table_columns(conn, "PlayListDetails") if has_pld else []
+
+        with conn:
+            emu109, legacy = _find_vpx_emulators(conn, dest_tables, emu_name=emu_name)
+            if emu109 is None:
+                legacy_emu_row: dict[str, Any] = {}
+                if legacy:
+                    r = conn.execute(
+                        f"SELECT {_quote_cols(emu_cols)} FROM Emulators WHERE EMUID = ?",
+                        (legacy[0][0],),
+                    ).fetchone()
+                    if r:
+                        legacy_emu_row = dict(zip(emu_cols, r))
+                emu_vals: dict[str, Any] = {}
+                for col in emu_cols:
+                    cl = col.casefold()
+                    if cl == "emuid":
+                        continue
+                    elif cl in {"emuname", "description", "emudisplay"}:
+                        emu_vals[col] = emu_name
+                    elif cl == "dirgames":
+                        emu_vals[col] = str(dest_tables)
+                    elif cl == "emulaunchdir":
+                        emu_vals[col] = str(dest_tables.parent)
+                    elif cl == "dirroms":
+                        emu_vals[col] = ""
+                    elif cl == "dirmedia":
+                        emu_vals[col] = legacy_emu_row.get(col) or DEFAULT_POPPER_MEDIA
+                    elif cl == "gamesext":
+                        emu_vals[col] = "vpx"
+                    elif cl == "imageext":
+                        emu_vals[col] = legacy_emu_row.get(col) or "png"
+                    elif cl == "videoext":
+                        emu_vals[col] = legacy_emu_row.get(col) or "mp4"
+                    elif cl == "visible":
+                        emu_vals[col] = 1
+                    elif cl == "launchscript":
+                        emu_vals[col] = VPX109_POPPER_LAUNCH_SCRIPT
+                    elif cl == "postscript":
+                        emu_vals[col] = VPX109_POPPER_POST_SCRIPT
+                    elif cl == "keepdisplays":
+                        emu_vals[col] = "" if clear_keep_displays else legacy_emu_row.get(col, "")
+                    elif col in legacy_emu_row:
+                        emu_vals[col] = legacy_emu_row[col]
+                cur = conn.execute(
+                    f"INSERT INTO Emulators ({_quote_cols(list(emu_vals.keys()))}) VALUES ({','.join('?' for _ in emu_vals)})",
+                    list(emu_vals.values()),
+                )
+                emu109_id = int(cur.lastrowid)
+                result["emu109_id"] = emu109_id
+            else:
+                emu109_id = emu109[0]
+                result["emu109_id"] = emu109_id
+
+            existing_now = _find_existing_row(conn, emu109_id, game_cols)
+            if existing_now is not None and "gameid" in col_map:
+                gid = int(existing_now[col_map["gameid"]])
+                upd_cols: dict[str, Any] = {}
+                for col, new_val in desired_updates.items():
+                    if str(existing_now.get(col) or "").strip() != str(new_val or "").strip():
+                        upd_cols[col] = new_val
+                if upd_cols:
+                    if "dateupdated" in col_map:
+                        upd_cols[col_map["dateupdated"]] = now_str
+                    set_sql = ", ".join(f'"{c}" = ?' for c in upd_cols)
+                    conn.execute(
+                        f'UPDATE Games SET {set_sql} WHERE "{col_map["gameid"]}" = ?',
+                        list(upd_cols.values()) + [gid],
+                    )
+                result["game_id"] = gid
+            else:
+                ins_vals: dict[str, Any] = {}
+                if "emuid" in col_map:
+                    ins_vals[col_map["emuid"]] = emu109_id
+                if "gamename" in col_map:
+                    ins_vals[col_map["gamename"]] = folder_name
+                if "gamedisplay" in col_map:
+                    ins_vals[col_map["gamedisplay"]] = display_name
+                if "visible" in col_map:
+                    ins_vals[col_map["visible"]] = 1
+                if "dateadded" in col_map:
+                    ins_vals[col_map["dateadded"]] = now_str
+                if "dateupdated" in col_map:
+                    ins_vals[col_map["dateupdated"]] = now_str
+                ins_vals.update(desired_updates)
+                cur = conn.execute(
+                    f"INSERT INTO Games ({_quote_cols(list(ins_vals.keys()))}) VALUES ({','.join('?' for _ in ins_vals)})",
+                    list(ins_vals.values()),
+                )
+                gid = int(cur.lastrowid)
+                result["game_id"] = gid
+
+            # Optionally add to requested static playlists
+            added_pls: list[int] = []
+            if has_pld and playlist_ids and result["game_id"] is not None:
+                pld_map = {c.casefold(): c for c in pld_cols}
+                if "playid" in pld_map and "gameid" in pld_map:
+                    pid_c = pld_map["playid"]
+                    gid_c = pld_map["gameid"]
+                    for pid in playlist_ids:
+                        exists = conn.execute(
+                            f'SELECT 1 FROM PlayListDetails WHERE "{pid_c}" = ? AND "{gid_c}" = ?',
+                            (int(pid), int(result["game_id"])),
+                        ).fetchone()
+                        if exists is None:
+                            row_d: dict[str, Any] = {pid_c: int(pid), gid_c: int(result["game_id"])}
+                            if "displayorder" in pld_map:
+                                row_d[pld_map["displayorder"]] = 0
+                            if "visible" in pld_map:
+                                row_d[pld_map["visible"]] = 1
+                            conn.execute(
+                                f"INSERT INTO PlayListDetails ({_quote_cols(list(row_d.keys()))}) VALUES ({','.join('?' for _ in row_d)})",
+                                list(row_d.values()),
+                            )
+                            added_pls.append(int(pid))
+            result["playlists_added"] = added_pls
+
+        integrity = conn.execute("PRAGMA integrity_check").fetchone()
+        if not integrity or str(integrity[0]).casefold() != "ok":
+            raise RuntimeError(f"SQLite integrity check failed after Popper upsert: {integrity}")
+    finally:
+        conn.close()
+    return result

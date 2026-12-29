@@ -5,14 +5,19 @@ from __future__ import annotations
 import argparse
 import concurrent.futures
 import secrets
+import shutil
 import sqlite3
 import sys
+import tempfile
 import threading
 import traceback
 from pathlib import Path
-from typing import Any
+from typing import Any, Sequence
 
 import vpx109_migrator as core
+from .. import installer as _installer
+from .. import media_sync as _media_sync
+from .. import vps as _vps
 from .helpers import (
     _build_checklist,
     _default_options,
@@ -89,6 +94,12 @@ class MigratorAppState:
         self.manage109_ctx: core.Manage109Context | None = None
         self.manage109_tables: list[core.Table109Status] = []
         self._preview_cache: dict[tuple[str, int, int, str], tuple[bytes, str]] = {}
+        self.vps_catalog: core.VpsCatalog | None = None
+        self.vps_exclude_vpu_patch: bool = False
+        self.vps_exclude_vr_only: bool = False
+        self.install_session: dict[str, Any] | None = None
+        self.last_media_sync_plan: _media_sync.MediaSyncPlan | None = None
+        self._last_media_sync_key: tuple[Any, ...] | None = None
 
         self.cancel_event = threading.Event()
         self._job_counter = 0
@@ -332,10 +343,88 @@ class MigratorAppState:
     def _resolved_popper_db(self) -> Path | None:
         if self.last_popper_db is not None and self.last_popper_db.is_file():
             return self.last_popper_db
-        raw = (self.paths.get("source_popper_db") or "").strip()
-        if raw and Path(raw).is_file():
-            return Path(raw)
+        for key in ("popper_db", "source_popper_db"):
+            raw = (self.paths.get(key) or "").strip()
+            if raw and Path(raw).is_file():
+                return Path(raw)
         return None
+
+    def _resolved_popper_media(self) -> Path | None:
+        with self.lock:
+            if (
+                self.manage109_ctx is not None
+                and self.manage109_ctx.popper_media_path is not None
+                and self.manage109_ctx.popper_media_path.is_dir()
+            ):
+                return self.manage109_ctx.popper_media_path
+            for key in ("popper_media", "source_popper_media"):
+                raw = (self.paths.get(key) or "").strip()
+                if raw and Path(raw).is_dir():
+                    return Path(raw)
+        return None
+
+    def _resolve_downloads_dir(self) -> Path:
+        with self.lock:
+            if self.install_session is not None and self.install_session.get("downloads_dir"):
+                return Path(self.install_session["downloads_dir"])
+        return _installer.default_downloads_dir()
+
+    def _resolve_central_rom_dir(self) -> Path | None:
+        with self.lock:
+            raw = (self.paths.get("source_roms") or "").strip()
+            if raw:
+                return Path(raw)
+            vpm_raw = (self.paths.get("source_vpinmame") or "").strip()
+            if vpm_raw:
+                cand = Path(vpm_raw) / "roms"
+                if cand.is_dir():
+                    return cand
+        return None
+
+    def _resolve_active_dest_tables(self, dest_override: str | Path | None = None) -> Path:
+        if dest_override is not None and str(dest_override).strip():
+            return Path(str(dest_override).strip())
+        with self.lock:
+            if self.manage109_ctx is not None:
+                return Path(self.manage109_ctx.dest_tables)
+            raw = (self.paths.get("dest_tables") or "").strip()
+        if raw:
+            return Path(raw)
+        return Path(core.DEFAULT_DEST_TABLES)
+
+    def _get_vps_catalog(self, dest_tables: str | Path | None = None) -> core.VpsCatalog | None:
+        dest = self._resolve_active_dest_tables(dest_tables)
+        cache_dir = core.default_vps_cache_dir(dest)
+        db_file = cache_dir / "vpsdb.json"
+        with self.lock:
+            if (
+                self.vps_catalog is not None
+                and self.vps_catalog.cache_path is not None
+                and self.vps_catalog.cache_path == db_file
+            ):
+                return self.vps_catalog
+            if (
+                self.vps_catalog is None
+                and self.manage109_ctx is not None
+                and self.manage109_ctx.vps_catalog is not None
+                and Path(self.manage109_ctx.dest_tables) == dest
+            ):
+                self.vps_catalog = self.manage109_ctx.vps_catalog
+                return self.vps_catalog
+        if not db_file.is_file():
+            return None
+        try:
+            cat = core.VpsCatalog.from_cache(cache_dir)
+        except (OSError, ValueError, TypeError):
+            return None
+        with self.lock:
+            self.vps_catalog = cat
+        return cat
+
+    def stop(self) -> None:
+        """Stop background workers, active download watchers, and clean up temp staging dirs."""
+        self.cancel_event.set()
+        self.install_session_stop()
 
     def _refresh_transition_meta(self) -> None:
         dest = self.last_dest or (
@@ -1557,6 +1646,11 @@ class MigratorAppState:
     def _serialize_manage109_table(t: core.Table109Status) -> dict[str, Any]:
         return {
             "stem": t.stem,
+            "folder_name": t.folder_name or t.stem,
+            "companion_stem": t.companion_stem or t.stem,
+            "vpx_filename": t.vpx.name,
+            "vpx_mtime": int(t.vpx_mtime),
+            "vpx_size": int(t.vpx_size),
             "rom": t.rom or "",
             "uses_vpinmame": bool(t.uses_vpinmame),
             "is_native_pupdmd": bool(t.is_native_pupdmd),
@@ -1593,6 +1687,9 @@ class MigratorAppState:
             "notes": list(t.notes),
             "dmd_targets": dict(t.dmd_targets),
             "scoreview_preview": dict(t.scoreview_preview) if t.scoreview_preview else None,
+            "vpx_info": dict(t.vpx_info),
+            "info_meta": dict(t.info_meta),
+            "vps_status": dict(t.vps_status),
         }
 
     def _manage109_summary(
@@ -1619,6 +1716,9 @@ class MigratorAppState:
             "needs_attention": 0,
             "not_in_popper": 0,
             "pac_only": 0,
+            "vps_updates": 0,
+            "vps_alt_newer": 0,
+            "vps_unlinked": 0,
         }
         for t in tables:
             key = t.scoreview_mode.replace("-", "_")
@@ -1632,8 +1732,19 @@ class MigratorAppState:
                 counts["not_in_popper"] += 1
             if t.has_pac_only:
                 counts["pac_only"] += 1
+            vps_st = t.vps_status or {}
+            if vps_st.get("matched_update_available"):
+                counts["vps_updates"] += 1
+            if vps_st.get("alt_newer_available"):
+                counts["vps_alt_newer"] += 1
+            if not vps_st.get("linked"):
+                counts["vps_unlinked"] += 1
         with self.lock:
             resolved_pk, resolved_pk_src = self._resolve_pac_key_locked(dest_override=dest)
+        ext_kind, ext_path = _installer.find_archive_extractor()
+        popper_db = ctx.popper_db_path or self._resolved_popper_db()
+        dl_dir = self._resolve_downloads_dir()
+        rom_dir = self._resolve_central_rom_dir()
         return {
             "dest_tables": str(dest),
             "cabinet_profile": ctx.cabinet_profile,
@@ -1648,6 +1759,11 @@ class MigratorAppState:
             "pac_key_source": resolved_pk_src,
             "dmd_presets": core.collect_cabinet_dmd_presets(tables, ctx),
             "vpx109_ini_check": core.vpx109_ini_check_to_dict(ini_check) if ini_check is not None else None,
+            "vps_cache": self.get_vps_status(dest_tables=dest),
+            "extractor": {"kind": ext_kind, "path": ext_path},
+            "downloads_dir": str(dl_dir),
+            "central_rom_dir": str(rom_dir) if rom_dir is not None else "",
+            "popper_playlists": core.list_popper_playlists(popper_db),
         }
 
     def _prepare_manage109_scan(
@@ -2419,3 +2535,1061 @@ class MigratorAppState:
         else:
             raise ValueError(f"Unsupported preset action: {action!r}")
         return {"dmd_presets": core.collect_cabinet_dmd_presets(tables, ctx)}
+
+    # ------------------------------------------------------------------
+    # v1.3.0 VPS Database, Guided Table Installer, Two-Way Media Sync
+    # ------------------------------------------------------------------
+
+    def get_vps_status(self, dest_tables: str | Path | None = None) -> dict[str, Any]:
+        """Return cached VPS database status, extractor capability, and cabinet paths."""
+        dest = self._resolve_active_dest_tables(dest_tables)
+        cache_dir = core.default_vps_cache_dir(dest)
+        cat = self._get_vps_catalog(dest)
+        ext_kind, ext_path = _installer.find_archive_extractor()
+        popper_db = self._resolved_popper_db()
+        dl_dir = self._resolve_downloads_dir()
+        rom_dir = self._resolve_central_rom_dir()
+        return {
+            "loaded": cat is not None,
+            "games_count": len(cat.games) if cat is not None else 0,
+            "last_updated": cat.last_updated if cat is not None else None,
+            "cache_path": (
+                str(cat.cache_path)
+                if (cat is not None and cat.cache_path is not None)
+                else str(cache_dir / "vpsdb.json")
+            ),
+            "extractor": {"kind": ext_kind, "path": ext_path},
+            "downloads_dir": str(dl_dir),
+            "central_rom_dir": str(rom_dir) if rom_dir is not None else "",
+            "popper_playlists": core.list_popper_playlists(popper_db),
+        }
+
+    def vps_refresh(
+        self,
+        *,
+        force: bool = False,
+        dest_tables: str | Path | None = None,
+    ) -> dict[str, Any]:
+        """Refresh the local VPS database cache and re-evaluate scanned 10.9 tables."""
+        dest = self._resolve_active_dest_tables(dest_tables)
+        cache_dir = core.default_vps_cache_dir(dest)
+        res = core.refresh_vps_db(cache_dir, force=bool(force))
+        cat = core.VpsCatalog.from_cache(cache_dir)
+        with self.lock:
+            self.vps_catalog = cat
+            ctx = self.manage109_ctx
+            tables = list(self.manage109_tables)
+            excl_vpu = self.vps_exclude_vpu_patch
+            excl_vr = self.vps_exclude_vr_only
+            ini_check = self.last_vpx109_ini_check
+            if ctx is not None:
+                ctx.vps_catalog = cat
+                excl_vpu = ctx.vps_exclude_vpu_patch
+                excl_vr = ctx.vps_exclude_vr_only
+        for t in tables:
+            st_rec = (
+                (
+                    ctx.migration_state.get((t.folder_name or t.stem).casefold())
+                    or ctx.migration_state.get(t.stem.casefold())
+                    or {}
+                )
+                if ctx is not None
+                else {}
+            )
+            info_meta = t.info_meta or {}
+            vps_id_val = str(
+                info_meta.get("vps_id")
+                or st_rec.get("vps_id")
+                or (t.vps_status or {}).get("vps_id")
+                or ""
+            ).strip()
+            vps_fid_val = str(
+                info_meta.get("vps_file_id")
+                or st_rec.get("vps_file_id")
+                or (t.vps_status or {}).get("vps_file_id")
+                or ""
+            ).strip()
+            vps_ver_val = str(
+                info_meta.get("version")
+                or st_rec.get("vps_version")
+                or (t.vps_status or {}).get("installed_version")
+                or t.vpx_info.get("TableVersion")
+                or ""
+            ).strip()
+            vps_upd_val = info_meta.get("updated_at")
+            if vps_upd_val is None and st_rec.get("vps_updated_at") is not None:
+                try:
+                    vps_upd_val = int(st_rec["vps_updated_at"])
+                except (TypeError, ValueError):
+                    vps_upd_val = None
+            if vps_upd_val is None:
+                vps_upd_val = (t.vps_status or {}).get("installed_updated_at")
+            vps_manual_val = bool(
+                info_meta.get("manual_version")
+                or st_rec.get("vps_manual_version")
+                or (t.vps_status or {}).get("manual_version")
+            )
+            t.vps_status = core.evaluate_table_vps_status(
+                cat,
+                vps_id=vps_id_val,
+                vps_file_id=vps_fid_val,
+                installed_version=vps_ver_val,
+                installed_updated_at=vps_upd_val,
+                manual_version=vps_manual_val,
+                exclude_vpu_patch=excl_vpu,
+                exclude_vr_only=excl_vr,
+            )
+        payload: dict[str, Any] = {
+            "updated": bool(res.get("updated")),
+            "games": int(res.get("games") or len(cat.games)),
+            "last_updated": res.get("last_updated"),
+            "cache_path": str(res.get("cache_path") or (cache_dir / "vpsdb.json")),
+        }
+        if ctx is not None:
+            payload["manage109_summary"] = self._manage109_summary(
+                ctx.dest_tables, tables, ctx, ini_check
+            )
+        return payload
+
+    def vps_search(
+        self,
+        query: str = "",
+        *,
+        rom: str = "",
+        table_format: str = "VPX",
+        limit: int = 50,
+    ) -> dict[str, Any]:
+        """Search the cached VPS database."""
+        cat = self._get_vps_catalog()
+        if cat is None:
+            return {"results": [], "total": 0, "loaded": False}
+        results = cat.search_games(
+            query=query,
+            rom=rom,
+            table_format=table_format,
+            limit=limit,
+        )
+        return {"results": results, "total": len(results), "loaded": True}
+
+    def vps_game_details(self, vps_id: str) -> dict[str, Any]:
+        """Return full VPS game details and matching installed 10.9 tables."""
+        gid = (vps_id or "").strip()
+        if not gid:
+            raise ValueError("vps_id is required.")
+        cat = self._get_vps_catalog()
+        if cat is None:
+            raise ValueError("VPS database cache is not loaded. Refresh VPS DB first.")
+        raw_game = cat.get_game(gid)
+        if raw_game is None:
+            raise ValueError(f"VPS game '{gid}' not found.")
+        game = cat.format_game_details(raw_game)
+        canonical_id = str(game.get("id") or gid).strip().casefold()
+        game_roms: set[str] = set()
+        for r in game.get("roms") or ():
+            ver = str(r.get("version") or "").strip().casefold()
+            if ver.endswith(".zip"):
+                ver = ver[:-4].strip()
+            if ver:
+                game_roms.add(ver)
+        with self.lock:
+            tables = list(self.manage109_tables)
+        installed_matches: list[dict[str, Any]] = []
+        for t in tables:
+            t_vps_id = str(
+                (t.vps_status or {}).get("vps_id")
+                or (t.info_meta or {}).get("vps_id")
+                or ""
+            ).strip().casefold()
+            t_rom = (t.rom or "").strip().casefold()
+            if t_rom.endswith(".zip"):
+                t_rom = t_rom[:-4].strip()
+            if (t_vps_id and t_vps_id == canonical_id) or (t_rom and t_rom in game_roms):
+                installed_matches.append(self._serialize_manage109_table(t))
+        return {"game": game, "installed_matches": installed_matches}
+
+    def manage109_vps_suggest(self, stem: str) -> dict[str, Any]:
+        """Return table metadata and ranked VPS game/release suggestions for a 10.9 table."""
+        clean_stem = (stem or "").strip()
+        if not clean_stem:
+            raise ValueError("stem is required.")
+        with self.lock:
+            ctx = self.manage109_ctx
+            tbl = next(
+                (
+                    t
+                    for t in self.manage109_tables
+                    if t.stem.casefold() == clean_stem.casefold()
+                    or (t.folder_name and t.folder_name.casefold() == clean_stem.casefold())
+                ),
+                None,
+            )
+        if tbl is None:
+            raise ValueError(f"Table '{clean_stem}' was not found in scanned 10.9 tables.")
+        cat = self._get_vps_catalog(ctx.dest_tables if ctx is not None else None)
+        suggestions: list[dict[str, Any]] = []
+        if cat is not None:
+            existing_vps_id = str(
+                (tbl.vps_status or {}).get("vps_id")
+                or (tbl.info_meta or {}).get("vps_id")
+                or ""
+            ).strip()
+            existing_file_id = str(
+                (tbl.vps_status or {}).get("vps_file_id")
+                or (tbl.info_meta or {}).get("vps_file_id")
+                or ""
+            ).strip()
+            suggestions = core.suggest_vps_matches(
+                cat,
+                folder_name=tbl.folder_name or tbl.stem,
+                vpx_stem=tbl.stem,
+                rom=tbl.rom,
+                table_info=tbl.vpx_info,
+                existing_vps_id=existing_vps_id,
+                existing_file_id=existing_file_id,
+            )
+        return {
+            "stem": tbl.stem,
+            "folder_name": tbl.folder_name or tbl.stem,
+            "vpx_filename": tbl.vpx.name,
+            "vpx_mtime": int(tbl.vpx_mtime),
+            "vpx_size": int(tbl.vpx_size),
+            "rom": tbl.rom or "",
+            "colorization_kind": tbl.colorization_kind or "",
+            "vpx_info": dict(tbl.vpx_info),
+            "info_meta": dict(tbl.info_meta),
+            "vps_status": dict(tbl.vps_status),
+            "suggestions": suggestions,
+        }
+
+    def manage109_vps_link(
+        self,
+        stem: str,
+        *,
+        vps_id: str = "",
+        vps_file_id: str = "",
+        version: str = "",
+        updated_at: int | None = None,
+        manual_version: bool = False,
+        authors: Sequence[str] = (),
+        title: str = "",
+        manufacturer: str = "",
+        year: int | None = None,
+        ipdb_id: str = "",
+        update_popper: bool = False,
+    ) -> dict[str, Any]:
+        """Link/unlink a 10.9 table to a VPS game/release and refresh its status."""
+        with self.lock:
+            ctx = self.manage109_ctx
+            ini_check = self.last_vpx109_ini_check
+        if ctx is None:
+            raise ValueError("Scan your 10.9 Tables folder first.")
+        if ctx.vps_catalog is None:
+            ctx.vps_catalog = self._get_vps_catalog(ctx.dest_tables)
+        res = core.manage_109_save_vps_link_action(
+            ctx.dest_tables,
+            ctx,
+            stem,
+            vps_id=vps_id,
+            vps_file_id=vps_file_id,
+            version=version,
+            updated_at=updated_at,
+            manual_version=manual_version,
+            authors=authors,
+            title=title,
+            manufacturer=manufacturer,
+            year=year,
+            ipdb_id=ipdb_id,
+            update_popper=update_popper,
+        )
+        fresh = self._refresh_manage109_tables(ctx, stems=[res["stem"]])
+        return {
+            "stem": res["stem"],
+            "folder_name": res["folder_name"],
+            "info_path": res["info_path"],
+            "vps_status": res["vps_status"],
+            "popper": res["popper"],
+            "manage109_summary": self._manage109_summary(
+                ctx.dest_tables, fresh, ctx, ini_check
+            ),
+        }
+
+    def _build_vps_meta_from_catalog(
+        self,
+        cat: core.VpsCatalog | None,
+        *,
+        vps_id: str,
+        vps_file_id: str,
+    ) -> tuple[dict[str, Any], dict[str, Any] | None, str]:
+        """Resolve VPS game/release metadata and optional VPU parent info from catalog."""
+        meta: dict[str, Any] = {}
+        vpu_parent: dict[str, Any] | None = None
+        resolved_vps_id = (vps_id or "").strip()
+        if cat is None:
+            return meta, vpu_parent, resolved_vps_id
+
+        game_obj: dict[str, Any] | None = None
+        tf_obj: dict[str, Any] | None = None
+        if vps_file_id:
+            pair = cat.get_table_file(vps_file_id)
+            if pair is not None:
+                game_obj, tf_obj = pair
+                if not resolved_vps_id:
+                    resolved_vps_id = str(game_obj.get("id") or "").strip()
+        if game_obj is None and resolved_vps_id:
+            game_obj = cat.get_game(resolved_vps_id)
+        if game_obj is not None:
+            resolved_vps_id = str(game_obj.get("id") or resolved_vps_id).strip()
+            roms = _vps._game_roms(game_obj)
+            meta["vps_id"] = resolved_vps_id
+            meta["title"] = _vps._str(game_obj.get("name"))
+            meta["manufacturer"] = _vps._str(game_obj.get("manufacturer"))
+            meta["year"] = _vps._int_or_none(game_obj.get("year"))
+            meta["ipdb_id"] = _vps._extract_ipdb_id(game_obj)
+            if roms:
+                meta["rom"] = roms[0]
+        if tf_obj is not None:
+            meta["vps_file_id"] = _vps._str(tf_obj.get("id"))
+            meta["version"] = _vps._str(tf_obj.get("version"))
+            meta["updated_at"] = _vps._int_or_none(tf_obj.get("updatedAt"))
+            meta["authors"] = _vps._normalize_authors(tf_obj.get("authors"))
+            parent_pair = cat.resolve_vpu_patch_parent(tf_obj)
+            if parent_pair is not None:
+                p_game, p_tf = parent_pair
+                vpu_parent = {
+                    "game_id": _vps._str(p_game.get("id")),
+                    "game_name": _vps._str(p_game.get("name")),
+                    "file_id": _vps._str(p_tf.get("id")),
+                    "version": _vps._str(p_tf.get("version")),
+                    "authors": _vps._normalize_authors(p_tf.get("authors")),
+                    "updated_at": _vps._int_or_none(p_tf.get("updatedAt")),
+                    "table_format": _vps._str(p_tf.get("tableFormat")),
+                    "urls": _vps._extract_urls(p_tf.get("urls")),
+                }
+        return meta, vpu_parent, resolved_vps_id
+
+    def _append_staged_items_locked(
+        self,
+        sess: dict[str, Any],
+        new_items: Sequence[_installer.StagedItem],
+        new_warnings: Sequence[str],
+    ) -> None:
+        """Append classified StagedItems deduplicating by resolved path and preserving unique IDs."""
+        seen_paths = {it.source_path.resolve() for it in sess["staged_items"]}
+        used_ids = {it.id for it in sess["staged_items"]}
+        seq = sess.get("_item_seq", 0)
+        for item in new_items:
+            try:
+                resolved = item.source_path.resolve()
+            except OSError:
+                resolved = item.source_path
+            if resolved in seen_paths:
+                continue
+            seen_paths.add(resolved)
+            if item.id in used_ids:
+                while True:
+                    seq += 1
+                    cand = f"{item.kind}_{seq}"
+                    if cand not in used_ids:
+                        item.id = cand
+                        break
+            used_ids.add(item.id)
+            sess["staged_items"].append(item)
+        sess["_item_seq"] = seq
+        existing_warnings = set(sess["warnings"])
+        for w in new_warnings:
+            if w and w not in existing_warnings:
+                existing_warnings.add(w)
+                sess["warnings"].append(w)
+        sess["last_plan"] = None
+
+    def _make_watcher_callback(self, session_id: str) -> Any:
+        def _on_file_ready(path: Path) -> None:
+            with self.lock:
+                sess = self.install_session
+                if sess is None or sess["id"] != session_id:
+                    return
+                staging_dir = Path(sess["staging_dir"])
+                batch_seq = int(sess.get("_batch_seq", 0)) + 1
+                sess["_batch_seq"] = batch_seq
+            batch_root = staging_dir / f"watch_{batch_seq:04d}"
+            items, warnings = _installer.classify_staged_paths(
+                [path],
+                staging_root=batch_root,
+            )
+            with self.lock:
+                sess2 = self.install_session
+                if sess2 is None or sess2["id"] != session_id:
+                    return
+                self._append_staged_items_locked(sess2, items, warnings)
+
+        return _on_file_ready
+
+    def install_session_start(
+        self,
+        *,
+        vps_id: str = "",
+        vps_file_id: str = "",
+        existing_folder: str = "",
+        downloads_dir: str | None = None,
+        central_rom_dir: str | None = None,
+        dest_tables: str | None = None,
+        popper_db: str | None = None,
+        popper_media: str | None = None,
+        watch_downloads: bool = False,
+        paths: Sequence[str] = (),
+    ) -> dict[str, Any]:
+        """Start a new guided table install/upgrade session (stopping any prior session)."""
+        self.install_session_stop()
+        dest = self._resolve_active_dest_tables(dest_tables)
+        dl_dir = (
+            Path(downloads_dir.strip())
+            if (downloads_dir is not None and downloads_dir.strip())
+            else self._resolve_downloads_dir()
+        )
+        if central_rom_dir is not None and central_rom_dir.strip():
+            rom_dir: Path | None = Path(central_rom_dir.strip())
+        else:
+            rom_dir = self._resolve_central_rom_dir()
+        p_db = (
+            Path(popper_db.strip())
+            if (popper_db is not None and popper_db.strip())
+            else self._resolved_popper_db()
+        )
+        p_media = (
+            Path(popper_media.strip())
+            if (popper_media is not None and popper_media.strip())
+            else self._resolved_popper_media()
+        )
+        staging_dir = Path(tempfile.mkdtemp(prefix="vpx109_install_"))
+        session_id = secrets.token_hex(8)
+        with self.lock:
+            self.install_session = {
+                "id": session_id,
+                "watcher": None,
+                "staging_dir": staging_dir,
+                "staged_items": [],
+                "warnings": [],
+                "vps_id": (vps_id or "").strip(),
+                "vps_file_id": (vps_file_id or "").strip(),
+                "existing_folder": (existing_folder or "").strip(),
+                "downloads_dir": dl_dir,
+                "central_rom_dir": rom_dir,
+                "dest_tables": dest,
+                "popper_db": p_db,
+                "popper_media": p_media,
+                "last_plan": None,
+                "_batch_seq": 0,
+                "_item_seq": 0,
+            }
+        if paths:
+            self.install_session_add_files(paths)
+        if watch_downloads:
+            self.install_session_set_watch(True, downloads_dir=str(dl_dir))
+        return self.install_session_status()
+
+    def install_session_status(self) -> dict[str, Any]:
+        """Return live state, staged items, VPU parent, base VPX, and ROM plan for the install session."""
+        with self.lock:
+            sess = self.install_session
+            if sess is None:
+                return {"active": False}
+            session_id = str(sess["id"])
+            watcher = sess.get("watcher")
+            watching = bool(watcher is not None and watcher.is_running)
+            items = list(sess["staged_items"])
+            warnings = list(sess["warnings"])
+            vps_id = str(sess.get("vps_id") or "")
+            vps_file_id = str(sess.get("vps_file_id") or "")
+            existing_folder = str(sess.get("existing_folder") or "")
+            downloads_dir = sess.get("downloads_dir")
+            central_rom_dir = sess.get("central_rom_dir")
+            dest_tables = Path(sess["dest_tables"])
+            popper_db = sess.get("popper_db")
+            popper_media = sess.get("popper_media")
+            last_plan = sess.get("last_plan")
+
+        cat = self._get_vps_catalog(dest_tables)
+        vps_meta, vpu_parent, resolved_vps_id = self._build_vps_meta_from_catalog(
+            cat, vps_id=vps_id, vps_file_id=vps_file_id
+        )
+
+        active_items = [it for it in items if it.enabled]
+        staged_vpx = next((it for it in active_items if it.kind == "vpx"), None)
+        staged_dif = next((it for it in active_items if it.kind == "vpu_patch"), None)
+
+        if existing_folder:
+            suggested_folder = existing_folder
+        else:
+            vpx_stem = (
+                staged_vpx.source_path.stem
+                if staged_vpx is not None
+                else (staged_dif.source_path.stem if staged_dif is not None else "")
+            )
+            suggested_folder = _installer.suggest_folder_name(
+                title=str(vps_meta.get("title") or ""),
+                manufacturer=str(vps_meta.get("manufacturer") or ""),
+                year=vps_meta.get("year"),
+                vpx_stem=vpx_stem,
+            )
+
+        lookup_folder = existing_folder or suggested_folder
+        dest_dir = (
+            _installer._find_existing_table_dir(dest_tables, lookup_folder)
+            if lookup_folder
+            else None
+        )
+        existing_vpx_list = (
+            _installer._list_vpx_files(dest_dir)
+            if (dest_dir is not None and dest_dir.is_dir())
+            else []
+        )
+        resolved_folder_name = dest_dir.name if dest_dir is not None else lookup_folder
+        info_path = (
+            (dest_dir / f"{resolved_folder_name}.info")
+            if (dest_dir is not None and resolved_folder_name)
+            else None
+        )
+        existing_info = (
+            _vps.read_info_vps_fields(info_path)
+            if (info_path is not None and info_path.is_file())
+            else {}
+        )
+
+        base_vpx_detected = ""
+        if resolved_folder_name:
+            preserved = _installer._resolve_preserved_base_vpx(
+                dest_tables,
+                resolved_folder_name,
+                str(existing_info.get("base_file") or ""),
+            )
+            if preserved is None:
+                prev_dir = _installer._prev_versions_dir(dest_tables, resolved_folder_name)
+                prev_vpxs = _installer._list_vpx_files(prev_dir)
+                if prev_vpxs:
+                    preserved = prev_vpxs[0]
+            if preserved is not None:
+                base_vpx_detected = str(preserved)
+            elif existing_vpx_list:
+                exact = next(
+                    (
+                        p
+                        for p in existing_vpx_list
+                        if p.stem.casefold() == resolved_folder_name.casefold()
+                    ),
+                    existing_vpx_list[0],
+                )
+                base_vpx_detected = str(exact)
+
+        rom_plan: dict[str, Any] | None = None
+        inspect_vpx: Path | None = None
+        if staged_vpx is not None and staged_vpx.source_path.is_file():
+            inspect_vpx = staged_vpx.source_path
+        elif existing_folder and existing_vpx_list:
+            inspect_vpx = next(
+                (
+                    p
+                    for p in existing_vpx_list
+                    if p.stem.casefold() == resolved_folder_name.casefold()
+                ),
+                existing_vpx_list[0],
+            )
+        if inspect_vpx is not None:
+            script_rom, _pups, _vpx_info = _installer._extract_vpx_inspection(inspect_vpx)
+            eff_rom = (
+                str(vps_meta.get("rom") or "").strip()
+                or script_rom
+                or str(existing_info.get("rom") or "").strip()
+            )
+            if not eff_rom:
+                staged_roms = [it for it in active_items if it.kind == "rom"]
+                if len(staged_roms) == 1:
+                    eff_rom = staged_roms[0].source_path.stem
+            central_dirs = (
+                [Path(central_rom_dir)]
+                if (central_rom_dir is not None and Path(central_rom_dir).is_dir())
+                else ()
+            )
+            staged_rom_stems = {it.source_path.stem for it in active_items if it.kind == "rom"}
+            rom_plan = _installer.resolve_central_roms(
+                eff_rom,
+                central_dirs,
+                table_dir=(dest_dir if (dest_dir is not None and dest_dir.is_dir()) else None),
+                staged_rom_stems=staged_rom_stems,
+            )
+
+        return {
+            "active": True,
+            "id": session_id,
+            "watching": watching,
+            "downloads_dir": str(downloads_dir) if downloads_dir is not None else "",
+            "central_rom_dir": str(central_rom_dir) if central_rom_dir is not None else "",
+            "dest_tables": str(dest_tables),
+            "popper_db": str(popper_db) if popper_db is not None else "",
+            "popper_media": str(popper_media) if popper_media is not None else "",
+            "vps_id": resolved_vps_id or vps_id,
+            "vps_file_id": vps_file_id,
+            "existing_folder": existing_folder,
+            "suggested_folder_name": suggested_folder,
+            "vpu_parent": vpu_parent,
+            "base_vpx_detected": base_vpx_detected,
+            "rom_plan": rom_plan,
+            "staged_items": [it.to_dict() for it in items],
+            "warnings": warnings,
+            "has_plan": last_plan is not None,
+            "last_plan": last_plan,
+        }
+
+    def install_session_add_files(self, paths: Sequence[str | Path]) -> dict[str, Any]:
+        """Classify and add dropped files, directories, or archives into the install session."""
+        with self.lock:
+            sess = self.install_session
+            if sess is None:
+                raise ValueError("No active install session. Start an install session first.")
+            session_id = str(sess["id"])
+            staging_dir = Path(sess["staging_dir"])
+            batch_seq = int(sess.get("_batch_seq", 0)) + 1
+            sess["_batch_seq"] = batch_seq
+        clean_paths = [Path(str(p).strip()) for p in paths if str(p).strip()]
+        if not clean_paths:
+            raise ValueError("Select at least one file, archive, or folder to add.")
+        batch_root = staging_dir / f"batch_{batch_seq:04d}"
+        new_items, new_warnings = _installer.classify_staged_paths(
+            clean_paths,
+            staging_root=batch_root,
+        )
+        with self.lock:
+            sess2 = self.install_session
+            if sess2 is None or sess2["id"] != session_id:
+                raise ValueError("Install session is no longer active.")
+            self._append_staged_items_locked(sess2, new_items, new_warnings)
+        return self.install_session_status()
+
+    def install_session_remove_item(self, item_id: str) -> dict[str, Any]:
+        """Remove one staged item by ID from the active install session."""
+        target = (item_id or "").strip()
+        if not target:
+            raise ValueError("item_id is required.")
+        with self.lock:
+            sess = self.install_session
+            if sess is None:
+                raise ValueError("No active install session.")
+            before = len(sess["staged_items"])
+            sess["staged_items"] = [it for it in sess["staged_items"] if it.id != target]
+            if len(sess["staged_items"]) == before:
+                raise ValueError(f"Staged item '{target}' was not found.")
+            sess["last_plan"] = None
+        return self.install_session_status()
+
+    def install_session_update_item(
+        self,
+        item_id: str,
+        *,
+        kind: str | None = None,
+        slot: str | None = None,
+        enabled: bool | None = None,
+    ) -> dict[str, Any]:
+        """Update kind, media slot, or enabled state of a staged item."""
+        target = (item_id or "").strip()
+        if not target:
+            raise ValueError("item_id is required.")
+        with self.lock:
+            sess = self.install_session
+            if sess is None:
+                raise ValueError("No active install session.")
+            item = next((it for it in sess["staged_items"] if it.id == target), None)
+            if item is None:
+                raise ValueError(f"Staged item '{target}' was not found.")
+            if kind is not None:
+                item.kind = str(kind).strip().casefold()
+            if slot is not None:
+                item.slot = str(slot).strip().casefold()
+            if enabled is not None:
+                item.enabled = bool(enabled)
+            sess["last_plan"] = None
+        return self.install_session_status()
+
+    def install_session_set_watch(
+        self,
+        watching: bool,
+        downloads_dir: str | None = None,
+    ) -> dict[str, Any]:
+        """Start or stop watching the Downloads folder for the active install session."""
+        old_watcher: core.DownloadsWatcher | None = None
+        with self.lock:
+            sess = self.install_session
+            if sess is None:
+                raise ValueError("No active install session.")
+            old_watcher = sess.get("watcher")
+            sess["watcher"] = None
+            if downloads_dir is not None and downloads_dir.strip():
+                sess["downloads_dir"] = Path(downloads_dir.strip())
+            dl_dir = sess.get("downloads_dir")
+            session_id = str(sess["id"])
+        if old_watcher is not None:
+            old_watcher.stop()
+        if watching:
+            if dl_dir is None or not Path(dl_dir).is_dir():
+                raise ValueError(f"Downloads directory does not exist: {dl_dir}")
+            watcher = core.DownloadsWatcher(
+                Path(dl_dir),
+                on_file_ready=self._make_watcher_callback(session_id),
+            )
+            watcher.start()
+            with self.lock:
+                if self.install_session is not None and self.install_session["id"] == session_id:
+                    self.install_session["watcher"] = watcher
+                else:
+                    watcher.stop()
+        return self.install_session_status()
+
+    def install_session_preview(
+        self,
+        *,
+        folder_name: str = "",
+        keep_original_vpx_name: bool = True,
+        existing_folder: str | None = None,
+        base_vpx_override: str | None = None,
+        vps_id: str | None = None,
+        vps_file_id: str | None = None,
+        vps_meta: dict[str, Any] | None = None,
+        update_popper: bool = True,
+        popper_playlists: Sequence[int] = (),
+        sync_media_to_popper: bool = True,
+        pac_key: str = "",
+    ) -> dict[str, Any]:
+        """Compute a dry-run install/upgrade/VPU-patch plan for the active install session."""
+        with self.lock:
+            sess = self.install_session
+            if sess is None:
+                raise ValueError("No active install session.")
+            if vps_id is not None:
+                sess["vps_id"] = vps_id.strip()
+            if vps_file_id is not None:
+                sess["vps_file_id"] = vps_file_id.strip()
+            if existing_folder is not None:
+                sess["existing_folder"] = existing_folder.strip()
+            eff_vps_id = str(sess.get("vps_id") or "")
+            eff_file_id = str(sess.get("vps_file_id") or "")
+            eff_existing = str(sess.get("existing_folder") or "")
+            dest_tables = Path(sess["dest_tables"])
+            staged_items = list(sess["staged_items"])
+            central_rom_dir = sess.get("central_rom_dir")
+            popper_db = sess.get("popper_db")
+            popper_media = sess.get("popper_media")
+            resolved_pk, _src = self._resolve_pac_key_locked(
+                pac_key or None, dest_override=dest_tables
+            )
+            if pac_key and pac_key.strip():
+                self.pac_key = resolved_pk
+
+        cat = self._get_vps_catalog(dest_tables)
+        cat_meta, _vpu_parent, _gid = self._build_vps_meta_from_catalog(
+            cat, vps_id=eff_vps_id, vps_file_id=eff_file_id
+        )
+        merged_meta = dict(cat_meta)
+        if vps_meta:
+            for k, v in vps_meta.items():
+                if v is not None and v != "":
+                    merged_meta[k] = v
+
+        central_dirs = (
+            [Path(central_rom_dir)]
+            if (central_rom_dir is not None and Path(central_rom_dir).is_dir())
+            else ()
+        )
+        plan = core.plan_table_install(
+            dest_tables,
+            staged_items,
+            folder_name=folder_name,
+            keep_original_vpx_name=bool(keep_original_vpx_name),
+            existing_folder=eff_existing,
+            base_vpx_override=(
+                Path(base_vpx_override.strip())
+                if (base_vpx_override is not None and base_vpx_override.strip())
+                else None
+            ),
+            vps_meta=merged_meta,
+            central_rom_dirs=central_dirs,
+            popper_db=Path(popper_db) if popper_db is not None else None,
+            popper_media=Path(popper_media) if popper_media is not None else None,
+            update_popper=bool(update_popper),
+            popper_playlists=[int(pid) for pid in popper_playlists],
+            sync_media_to_popper=bool(sync_media_to_popper),
+            pac_key=resolved_pk,
+        )
+        with self.lock:
+            if self.install_session is not None:
+                self.install_session["last_plan"] = plan
+        return {"plan": plan, "session": self.install_session_status()}
+
+    def install_session_execute(
+        self,
+        *,
+        folder_name: str = "",
+        keep_original_vpx_name: bool = True,
+        existing_folder: str | None = None,
+        base_vpx_override: str | None = None,
+        vps_id: str | None = None,
+        vps_file_id: str | None = None,
+        vps_meta: dict[str, Any] | None = None,
+        update_popper: bool = True,
+        popper_playlists: Sequence[int] = (),
+        sync_media_to_popper: bool = True,
+        pac_key: str = "",
+        run_scoreview_setup: bool = True,
+        replan: bool = False,
+    ) -> dict[str, Any]:
+        """Execute the staged table install/upgrade/VPU-patch plan."""
+        need_replan = bool(
+            replan
+            or folder_name
+            or existing_folder is not None
+            or base_vpx_override is not None
+            or vps_id is not None
+            or vps_file_id is not None
+            or vps_meta is not None
+            or popper_playlists
+        )
+        with self.lock:
+            sess = self.install_session
+            if sess is None:
+                raise ValueError("No active install session.")
+            plan = sess.get("last_plan")
+            dest_tables = Path(sess["dest_tables"])
+        if plan is None or need_replan:
+            prev = self.install_session_preview(
+                folder_name=folder_name,
+                keep_original_vpx_name=keep_original_vpx_name,
+                existing_folder=existing_folder,
+                base_vpx_override=base_vpx_override,
+                vps_id=vps_id,
+                vps_file_id=vps_file_id,
+                vps_meta=vps_meta,
+                update_popper=update_popper,
+                popper_playlists=popper_playlists,
+                sync_media_to_popper=sync_media_to_popper,
+                pac_key=pac_key,
+            )
+            plan = prev["plan"]
+
+        with self.lock:
+            resolved_pk, _src = self._resolve_pac_key_locked(
+                pac_key or None, dest_override=dest_tables
+            )
+            if pac_key and pac_key.strip():
+                self.pac_key = resolved_pk
+            ctx = self.manage109_ctx
+            ini_check = self.last_vpx109_ini_check
+        ctx_for_exec = (
+            ctx
+            if (ctx is not None and Path(ctx.dest_tables) == Path(plan["dest_tables"]))
+            else None
+        )
+        res = core.execute_table_install(
+            plan,
+            ctx=ctx_for_exec,
+            pac_key=resolved_pk,
+            run_scoreview_setup=bool(run_scoreview_setup),
+        )
+        payload: dict[str, Any] = {"result": res}
+        if ctx_for_exec is not None:
+            new_stem = Path(res["vpx_filename"]).stem
+            folder_cf = str(res["folder_name"]).casefold()
+            with self.lock:
+                self.manage109_tables = [
+                    t
+                    for t in self.manage109_tables
+                    if not (
+                        (t.folder_name or t.stem).casefold() == folder_cf
+                        and t.stem.casefold() != new_stem.casefold()
+                    )
+                ]
+            fresh = self._refresh_manage109_tables(
+                ctx_for_exec, stems=[new_stem, res["folder_name"]]
+            )
+            payload["manage109_summary"] = self._manage109_summary(
+                ctx_for_exec.dest_tables, fresh, ctx_for_exec, ini_check
+            )
+        return payload
+
+    def install_session_stop(self) -> dict[str, Any]:
+        """Stop any active DownloadsWatcher, remove temp staging dir, and clear session."""
+        watcher: core.DownloadsWatcher | None = None
+        staging_dir: Path | None = None
+        with self.lock:
+            sess = self.install_session
+            self.install_session = None
+            if sess is not None:
+                watcher = sess.get("watcher")
+                raw_stage = sess.get("staging_dir")
+                staging_dir = Path(raw_stage) if raw_stage else None
+        if watcher is not None:
+            try:
+                watcher.stop()
+            except Exception:
+                pass
+        if staging_dir is not None and staging_dir.exists():
+            shutil.rmtree(staging_dir, ignore_errors=True)
+        return {"active": False}
+
+    def media_sync_preview(
+        self,
+        *,
+        stems: Sequence[str] | None = None,
+        direction: str = "both",
+        conflict_policy: str = "newest",
+        archive_superseded: bool = True,
+        include_metadata: bool = False,
+        popper_media: str | None = None,
+        popper_db: str | None = None,
+        dest_tables: str | None = None,
+    ) -> dict[str, Any]:
+        """Plan two-way media (and optional .info metadata) sync between Popper and 10.9."""
+        dest = self._resolve_active_dest_tables(dest_tables)
+        if not dest.is_dir():
+            raise ValueError(f"VPX 10.9 Tables folder does not exist: {dest}")
+        p_media = (
+            Path(popper_media.strip())
+            if (popper_media is not None and popper_media.strip())
+            else self._resolved_popper_media()
+        )
+        if p_media is None or not p_media.is_dir():
+            raise ValueError("Set a valid PinUP Popper POPMedia folder before syncing media.")
+        p_db = (
+            Path(popper_db.strip())
+            if (popper_db is not None and popper_db.strip())
+            else self._resolved_popper_db()
+        )
+        with self.lock:
+            ctx = self.manage109_ctx
+            tables = list(self.manage109_tables)
+        if tables and (ctx is None or Path(ctx.dest_tables) == dest):
+            table_entries = [
+                {
+                    "folder_name": t.folder_name or t.stem,
+                    "stem": t.stem,
+                    "table_dir": t.table_dir,
+                }
+                for t in tables
+            ]
+        else:
+            table_entries = [
+                {
+                    "folder_name": table_dir.name,
+                    "stem": vpx.stem,
+                    "table_dir": table_dir,
+                }
+                for table_dir, vpx in core.discover_dest_tables(dest)
+            ]
+        clean_stems = tuple(str(s).strip() for s in (stems or ()) if str(s).strip())
+        plan = core.plan_two_way_media_sync(
+            dest,
+            p_media,
+            table_entries=table_entries,
+            popper_db=p_db,
+            direction=direction,
+            conflict_policy=conflict_policy,
+            archive_superseded=bool(archive_superseded),
+            only_stems=clean_stems,
+            include_metadata=bool(include_metadata),
+        )
+        plan_key = (
+            str(dest),
+            str(p_media),
+            str(p_db) if p_db is not None else "",
+            plan.direction,
+            plan.conflict_policy,
+            bool(archive_superseded),
+            tuple(s.casefold() for s in clean_stems),
+            bool(include_metadata),
+        )
+        with self.lock:
+            self.last_media_sync_plan = plan
+            self._last_media_sync_key = plan_key
+        return plan.to_dict()
+
+    def media_sync_execute(
+        self,
+        *,
+        selected_ids: Sequence[str] | None = None,
+        stems: Sequence[str] | None = None,
+        direction: str | None = None,
+        conflict_policy: str | None = None,
+        archive_superseded: bool | None = None,
+        include_metadata: bool | None = None,
+        popper_media: str | None = None,
+        popper_db: str | None = None,
+        dest_tables: str | None = None,
+    ) -> dict[str, Any]:
+        """Execute all or selected items from the planned two-way media sync."""
+        with self.lock:
+            plan = self.last_media_sync_plan
+            prev_key = self._last_media_sync_key
+
+        need_replan = plan is None or prev_key is None
+        if not need_replan and prev_key is not None:
+            (
+                prev_dest,
+                prev_pmedia,
+                prev_pdb,
+                prev_dir,
+                prev_policy,
+                prev_arch,
+                prev_stems,
+                prev_meta,
+            ) = prev_key
+            if dest_tables is not None and str(self._resolve_active_dest_tables(dest_tables)) != prev_dest:
+                need_replan = True
+            elif popper_media is not None and popper_media.strip() != prev_pmedia:
+                need_replan = True
+            elif popper_db is not None and popper_db.strip() != prev_pdb:
+                need_replan = True
+            elif direction is not None and direction.strip().casefold() != prev_dir:
+                need_replan = True
+            elif conflict_policy is not None and conflict_policy.strip().casefold() != prev_policy:
+                need_replan = True
+            elif archive_superseded is not None and bool(archive_superseded) != prev_arch:
+                need_replan = True
+            elif include_metadata is not None and bool(include_metadata) != prev_meta:
+                need_replan = True
+            elif stems is not None:
+                cand_stems = tuple(str(s).strip().casefold() for s in stems if str(s).strip())
+                if cand_stems != prev_stems:
+                    need_replan = True
+
+        if need_replan:
+            eff_dir = direction if direction is not None else (prev_key[3] if prev_key else "both")
+            eff_pol = conflict_policy if conflict_policy is not None else (prev_key[4] if prev_key else "newest")
+            eff_arch = bool(archive_superseded) if archive_superseded is not None else (prev_key[5] if prev_key else True)
+            eff_meta = bool(include_metadata) if include_metadata is not None else (prev_key[7] if prev_key else False)
+            eff_stems = stems if stems is not None else (prev_key[6] if prev_key else None)
+            eff_pmedia = popper_media if popper_media is not None else (prev_key[1] if prev_key else None)
+            eff_pdb = popper_db if popper_db is not None else (prev_key[2] if (prev_key and prev_key[2]) else None)
+            eff_dest = dest_tables if dest_tables is not None else (prev_key[0] if prev_key else None)
+            self.media_sync_preview(
+                stems=eff_stems,
+                direction=eff_dir,
+                conflict_policy=eff_pol,
+                archive_superseded=eff_arch,
+                include_metadata=eff_meta,
+                popper_media=eff_pmedia,
+                popper_db=eff_pdb,
+                dest_tables=eff_dest,
+            )
+            with self.lock:
+                plan = self.last_media_sync_plan
+
+        assert plan is not None
+        result = core.execute_two_way_media_sync(
+            plan,
+            selected_ids=[str(sid) for sid in selected_ids] if selected_ids is not None else None,
+            dry_run=False,
+        )
+        with self.lock:
+            ctx = self.manage109_ctx
+        if ctx is not None and (result.copied_to_109 > 0 or result.metadata_updated_info > 0):
+            try:
+                self._refresh_manage109_tables(ctx)
+            except Exception:
+                pass
+        return result.to_dict()

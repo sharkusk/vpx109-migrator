@@ -25,6 +25,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Sequence
 
+from .cfb import read_vpx_table_info
 from .diagnostics import apply_vpx109_ini_fixes, find_vpx109_ini, inspect_vpx109_ini, read_ini_values
 from .discovery import BUILTIN_VPM_ALIASES, select_prefix_rom_zip
 from .displays import (
@@ -74,7 +75,19 @@ from .models import (
     read_text,
 )
 from .planner import discover_dest_tables, index_media
-from .popper import load_custom_dmd_presets, load_popper_109_status
+from .popper import (
+    load_custom_dmd_presets,
+    load_migration_state,
+    load_popper_109_status,
+    save_migration_state,
+)
+from .vps import (
+    VpsCatalog,
+    default_vps_cache_dir,
+    evaluate_table_vps_status,
+    read_info_vps_fields,
+    write_info_vps_link,
+)
 from .pup import (
     FULLDMD_PUP_MARKER,
     PupScreensInfo,
@@ -272,6 +285,42 @@ def _read_pup_dmd_rect(pup_dir: Path, cw: int, ch: int) -> tuple[int, int, int, 
     return None
 
 
+def _resolve_companion_file(table_dir: Path, vpx_stem: str, suffix: str) -> Path:
+    """Resolve a table companion file using VPX 10.9's exact search order:
+    1) ``<vpx_stem><suffix>`` (case-insensitive)
+    2) ``<table_dir.name><suffix>`` (case-insensitive)
+    If neither exists, returns ``table_dir / f"{vpx_stem}{suffix}"``.
+    """
+    hit = _find_child_ci(table_dir, f"{vpx_stem}{suffix}", want_dir=False)
+    if hit is not None:
+        return hit
+    folder_name = table_dir.name
+    if folder_name.casefold() != vpx_stem.casefold():
+        hit2 = _find_child_ci(table_dir, f"{folder_name}{suffix}", want_dir=False)
+        if hit2 is not None:
+            return hit2
+    return table_dir / f"{vpx_stem}{suffix}"
+
+
+def _preferred_companion_stem(table_dir: Path, vpx_stem: str) -> str:
+    """Return the canonical stem for writing new companion files in ``table_dir``.
+
+    When ``vpx_stem != table_dir.name`` (VPX 10.9 folder-name convention where the
+    original author ``.vpx`` filename is kept inside ``Table Name (Manuf Year)/``),
+    use ``table_dir.name`` unless existing companions already use ``vpx_stem``.
+    """
+    folder_name = table_dir.name
+    if folder_name.casefold() == vpx_stem.casefold():
+        return vpx_stem
+    for suf in (".directb2s", ".ini", ".nix", ".info"):
+        if _find_child_ci(table_dir, f"{folder_name}{suf}", want_dir=False) is not None:
+            return folder_name
+    for suf in (".directb2s", ".ini", ".nix", ".info"):
+        if _find_child_ci(table_dir, f"{vpx_stem}{suf}", want_dir=False) is not None:
+            return vpx_stem
+    return folder_name
+
+
 @dataclass
 class Table109Status:
     """Inspection snapshot of one migrated or newly-added VPX 10.9 table folder."""
@@ -279,6 +328,8 @@ class Table109Status:
     stem: str
     table_dir: Path
     vpx: Path
+    folder_name: str = ""
+    companion_stem: str = ""
     rom: str = ""
     uses_vpinmame: bool = False
     is_native_pupdmd: bool = False
@@ -320,6 +371,11 @@ class Table109Status:
     notes: list[str] = field(default_factory=list)
     dmd_targets: dict[str, dict[str, Any]] = field(default_factory=dict)
     scoreview_preview: dict[str, Any] | None = None
+    vpx_info: dict[str, str] = field(default_factory=dict)
+    info_meta: dict[str, Any] = field(default_factory=dict)
+    vps_status: dict[str, Any] = field(default_factory=dict)
+    vpx_mtime: int = 0
+    vpx_size: int = 0
 
 
 @dataclass
@@ -346,6 +402,12 @@ class Manage109Context:
     nixie_layout_folder: Path | None = None
     vpx109_ini_path: Path | None = None
     nixie_defaults: NixieDefaultsStatus | None = None
+    vps_catalog: VpsCatalog | None = None
+    vps_exclude_vpu_patch: bool = False
+    vps_exclude_vr_only: bool = False
+    popper_db_path: Path | None = None
+    popper_media_path: Path | None = None
+    migration_state: dict[str, dict[str, Any]] = field(default_factory=dict)
 
 
 def build_manage109_context(
@@ -456,6 +518,13 @@ def build_manage109_context(
         vpx_root=source_vpx,
         scan_root=scan_root,
     )
+    try:
+        ctx.vps_catalog = VpsCatalog.from_cache(default_vps_cache_dir(dest_tables))
+    except (OSError, ValueError):
+        ctx.vps_catalog = None
+    ctx.popper_db_path = popper_db if (popper_db is not None and popper_db.is_file()) else None
+    ctx.popper_media_path = popper_media if (popper_media is not None and popper_media.is_dir()) else None
+    ctx.migration_state = load_migration_state(dest_tables) if dest_tables.is_dir() else {}
     return ctx
 
 
@@ -531,7 +600,7 @@ def _find_table_bg_media(
                         return child, "image", "fulldmd-pup"
 
     # 3. Check POPMedia (Menu, FullDMD) — prefer Menu/FullDMD (skip browsing-only DMD attract videos)
-    table_media = media_index.get(stem.casefold()) or {}
+    table_media = media_index.get(stem.casefold()) or media_index.get(table_dir.name.casefold()) or {}
     for folder in ("Menu", "FullDMD"):
         for folder_key, paths in table_media.items():
             if folder_key.casefold() != folder.casefold():
@@ -674,7 +743,10 @@ def scan_109_tables(
             notes.append(f"Script parse warning: {exc}")
 
         pup_dir, pup_is_generated = _find_table_pup_dir(table_dir)
-        nix_path = table_dir / f"{stem}.nix"
+        folder_name = table_dir.name
+        comp_stem = _preferred_companion_stem(table_dir, stem)
+        vpx_info = read_vpx_table_info(vpx)
+        nix_path = _resolve_companion_file(table_dir, stem, ".nix")
         has_nix = nix_path.is_file()
         nix_has_dmd: bool | None = None
         nix_has_pic = False
@@ -684,7 +756,43 @@ def scan_109_tables(
             nix_has_dmd = nhd
             nix_has_pic = nhp
             nix_bg_source = nsrc
-        has_info = (table_dir / f"{stem}.info").is_file()
+        info_path = _resolve_companion_file(table_dir, stem, ".info")
+        has_info = info_path.is_file()
+        info_meta = read_info_vps_fields(info_path) if has_info else {}
+        try:
+            vpx_stat = vpx.stat()
+            vpx_mtime = int(vpx_stat.st_mtime * 1000)
+            vpx_size = int(vpx_stat.st_size)
+        except OSError:
+            vpx_mtime = 0
+            vpx_size = 0
+        st_rec = (
+            ctx.migration_state.get(folder_name.casefold())
+            or ctx.migration_state.get(stem.casefold())
+            or {}
+        )
+        vps_id_val = str(info_meta.get("vps_id") or st_rec.get("vps_id") or "").strip()
+        vps_fid_val = str(info_meta.get("vps_file_id") or st_rec.get("vps_file_id") or "").strip()
+        vps_ver_val = str(
+            info_meta.get("version") or st_rec.get("vps_version") or vpx_info.get("TableVersion") or ""
+        ).strip()
+        vps_upd_val = info_meta.get("updated_at")
+        if vps_upd_val is None and st_rec.get("vps_updated_at") is not None:
+            try:
+                vps_upd_val = int(st_rec["vps_updated_at"])
+            except (TypeError, ValueError):
+                vps_upd_val = None
+        vps_manual_val = bool(info_meta.get("manual_version") or st_rec.get("vps_manual_version"))
+        vps_status = evaluate_table_vps_status(
+            ctx.vps_catalog,
+            vps_id=vps_id_val,
+            vps_file_id=vps_fid_val,
+            installed_version=vps_ver_val,
+            installed_updated_at=vps_upd_val,
+            manual_version=vps_manual_val,
+            exclude_vpu_patch=ctx.vps_exclude_vpu_patch,
+            exclude_vr_only=ctx.vps_exclude_vr_only,
+        )
 
         medias_dir = table_dir / "medias"
         media_count = 0
@@ -695,11 +803,10 @@ def scan_109_tables(
                 media_count = 0
 
         # Inspect .directb2s for 3-screen ScoreView capability & overlay status
-        b2s_path = table_dir / f"{stem}.directb2s"
-        if not (b2s_path.is_file() and is_directb2s_file(b2s_path)):
-            b2s_path = None
+        b2s_cand = _resolve_companion_file(table_dir, stem, ".directb2s")
+        b2s_path: Path | None = b2s_cand if (b2s_cand.is_file() and is_directb2s_file(b2s_cand)) else None
 
-        ini_path = table_dir / f"{stem}.ini"
+        ini_path = _resolve_companion_file(table_dir, stem, ".ini")
         ini_all: dict[str, dict[str, str]] = {}
         if ini_path.is_file():
             try:
@@ -755,7 +862,7 @@ def scan_109_tables(
                 and not has_colorization
             )
             has_tail_ov = _directb2s_tail_has_overlay(b2s_path)
-            sidecar_exists = (table_dir / f"{stem}{B2S_OVERLAY_SIDECAR_SUFFIX}").is_file()
+            sidecar_exists = _resolve_companion_file(table_dir, stem, B2S_OVERLAY_SIDECAR_SUFFIX).is_file()
             if not b2s_duplicate_bg_dmd:
                 has_dmd_img = bool(
                     b2s_insp.has_dmd_image
@@ -1190,7 +1297,10 @@ def scan_109_tables(
 
         in_popper_109: bool | None = None
         if ctx.popper_109_stems is not None:
-            in_popper_109 = stem.casefold() in ctx.popper_109_stems
+            in_popper_109 = (
+                stem.casefold() in ctx.popper_109_stems
+                or folder_name.casefold() in ctx.popper_109_stems
+            )
 
         # Populate editable DMD position targets ONLY for renderers that are active (or PuP-Off fallbacks)
         dmd_targets: dict[str, dict[str, Any]] = {}
@@ -1235,6 +1345,8 @@ def scan_109_tables(
             stem=stem,
             table_dir=table_dir,
             vpx=vpx,
+            folder_name=folder_name,
+            companion_stem=comp_stem,
             rom=rom,
             uses_vpinmame=uses_vpinmame,
             is_native_pupdmd=is_native_pupdmd,
@@ -1275,6 +1387,11 @@ def scan_109_tables(
             fix_details=fix_details,
             notes=notes,
             dmd_targets=dmd_targets,
+            vpx_info=vpx_info,
+            info_meta=info_meta,
+            vps_status=vps_status,
+            vpx_mtime=vpx_mtime,
+            vpx_size=vpx_size,
         )
         for tgt_k, tgt_info in tbl_obj.dmd_targets.items():
             prev = resolve_109_dmd_preview_media(tbl_obj, tgt_k)
@@ -1648,11 +1765,12 @@ def plan_109_display_actions(
                             f"copied from {old_zip.name} for PinMAME alias {alias_tgt}",
                         )
                     )
-        cw, ch, dx, dy, dw, dh = _read_existing_cutout(tdir, tbl.stem, tbl.rom, tbl.pup_dir, ctx)
+        cstem = tbl.companion_stem or tbl.stem
+        cw, ch, dx, dy, dw, dh = _read_existing_cutout(tdir, cstem, tbl.rom, tbl.pup_dir, ctx)
         cutout = (dx, dy, dw, dh)
 
         # Shared Backglass + ScoreView ownership decision (identical to planner.py & scan_109_tables)
-        ini_path = tdir / f"{tbl.stem}.ini"
+        ini_path = _resolve_companion_file(tdir, tbl.stem, ".ini")
         sv_disabled = False
         sv_has_pup_prio_plan = False
         if ini_path.is_file():
@@ -1764,7 +1882,7 @@ def plan_109_display_actions(
         )
         sv_res = plan_scoreview_setup(
             dest_dir=tdir,
-            stem=tbl.stem,
+            stem=cstem,
             rom=tbl.rom or None,
             effective_mode=mode,
             policy=policy,
@@ -1790,7 +1908,7 @@ def plan_109_display_actions(
             topper_custompos=ctx.topper_on_sv,
             table_static_img=tbl.bg_media if tbl.bg_media_kind == "image" else None,
             table_video_bg=tbl.bg_media if tbl.bg_media_kind == "video" else None,
-            existing_nix_png=tdir / "medias" / f"(Nixie) {tbl.stem}.png",
+            existing_nix_png=tdir / "medias" / f"(Nixie) {cstem}.png",
             preserve_video_src=preserve_vid
             if (mode in {"nix", "none", "global-default", "plain-dmd", "blank-nodmd", "b2s-overlay", "b2s-native"} or dmd_vis == "hide")
             else None,
@@ -1800,13 +1918,13 @@ def plan_109_display_actions(
         )
         if sv_res.backglass_ini:
             _append_ini_merge(
-                plan, tdir, tbl.stem, "Backglass", sv_res.backglass_ini, sv_res.backglass_ini_note or "Update [Backglass] priority"
+                plan, tdir, cstem, "Backglass", sv_res.backglass_ini, sv_res.backglass_ini_note or "Update [Backglass] priority"
             )
         plan.transfers.extend(sv_res.transfers)
         plan.warnings.extend(sv_res.warnings)
         if sv_res.scoreview_ini:
             _append_ini_merge(
-                plan, tdir, tbl.stem, "ScoreView", sv_res.scoreview_ini, sv_res.scoreview_ini_note or "Update [ScoreView] priority"
+                plan, tdir, cstem, "ScoreView", sv_res.scoreview_ini, sv_res.scoreview_ini_note or "Update [ScoreView] priority"
             )
 
         if plan.transfers or plan.warnings:
@@ -2295,13 +2413,16 @@ def manage_109_update_dmd_position_action(
         raise ValueError(f"Target '{tgt}' is not applicable to '{tbl.stem}'.")
 
     tdir = tbl.table_dir
+    cstem = tbl.companion_stem or tbl.stem
     plan = TablePlan(stem=tbl.stem, vpx=tbl.vpx, dest_dir=tdir, rom=tbl.rom or None)
 
     if tgt == "nix":
         cw, ch = int(tinfo["canvas"][0]), int(tinfo["canvas"][1])
-        bg_rel = str(tinfo.get("bg_rel") or "").strip() or f"./medias/(Nixie) {tbl.stem}.png"
-        nix_text = render_nix_layout(cw, ch, bg_rel, (x, y, w, h), table_stem=tbl.stem, exact_rect=True)
-        nix_dest = tdir / f"{tbl.stem}.nix"
+        bg_rel = str(tinfo.get("bg_rel") or "").strip() or f"./medias/(Nixie) {cstem}.png"
+        nix_text = render_nix_layout(cw, ch, bg_rel, (x, y, w, h), table_stem=cstem, exact_rect=True)
+        nix_dest = _resolve_companion_file(tdir, tbl.stem, ".nix")
+        if not nix_dest.is_file():
+            nix_dest = tdir / f"{cstem}.nix"
         plan.transfers.append(
             Transfer(
                 "UPDATE",
@@ -2316,7 +2437,7 @@ def manage_109_update_dmd_position_action(
         # Preserve Priority.PUP when editing .nix as a non-PuP/2-screen fallback on a real ScoreView PuP-Pack table
         if not tinfo.get("is_pup_fallback"):
             ini_tr = _plan_ini_merge(
-                tdir, tbl.stem, "ScoreView", NIXIE_SCOREVIEW_INI_SETTINGS, "Prioritize Nixie static FullDMD layout on ScoreView"
+                tdir, cstem, "ScoreView", NIXIE_SCOREVIEW_INI_SETTINGS, "Prioritize Nixie static FullDMD layout on ScoreView"
             )
             if ini_tr is not None:
                 plan.transfers.append(ini_tr)
@@ -2325,7 +2446,9 @@ def manage_109_update_dmd_position_action(
         if tbl.b2s_path is None or tbl.b2s_dmd_img_size is None:
             raise ValueError(f"Table '{tbl.stem}' has no full-frame 3-screen .directb2s.")
         img_sz = tbl.b2s_dmd_img_size
-        sidecar_dest = tdir / f"{tbl.stem}{B2S_OVERLAY_SIDECAR_SUFFIX}"
+        sidecar_dest = _resolve_companion_file(tdir, tbl.stem, B2S_OVERLAY_SIDECAR_SUFFIX)
+        if not sidecar_dest.is_file():
+            sidecar_dest = tdir / f"{cstem}{B2S_OVERLAY_SIDECAR_SUFFIX}"
         ov_trs, _scaled, _dots = build_b2s_overlay_transfers(
             tbl.b2s_path,
             sidecar_dest,
@@ -2339,7 +2462,7 @@ def manage_109_update_dmd_position_action(
         # Preserve Priority.PUP on PuP+B2S tables (e.g. TAF_L7) so PuP mode stays default while B2S mode gets the new DMD rect
         if not tinfo.get("is_pup_fallback"):
             ini_tr = _plan_ini_merge(
-                tdir, tbl.stem, "ScoreView", B2S_SCOREVIEW_INI_SETTINGS, "3-screen B2S ScoreView priority"
+                tdir, cstem, "ScoreView", B2S_SCOREVIEW_INI_SETTINGS, "3-screen B2S ScoreView priority"
             )
             if ini_tr is not None:
                 plan.transfers.append(ini_tr)
@@ -2582,3 +2705,148 @@ def resolve_109_dmd_preview_media(
         return None
 
     return None
+
+
+def manage_109_save_vps_link_action(
+    dest_tables: Path,
+    ctx: Manage109Context,
+    stem: str,
+    *,
+    vps_id: str = "",
+    vps_file_id: str = "",
+    version: str = "",
+    updated_at: int | None = None,
+    manual_version: bool = False,
+    authors: Sequence[str] = (),
+    title: str = "",
+    manufacturer: str = "",
+    year: int | None = None,
+    ipdb_id: str = "",
+    update_popper: bool = False,
+) -> dict[str, Any]:
+    """Persist a table's VPS-DB game/release association and optional manual version override."""
+    scanned = scan_109_tables(dest_tables, ctx, only=[stem])
+    tbl = next(
+        (
+            t
+            for t in scanned
+            if t.stem.casefold() == stem.casefold() or t.folder_name.casefold() == stem.casefold()
+        ),
+        None,
+    )
+    if tbl is None:
+        raise ValueError(f"Table '{stem}' was not found in {dest_tables}.")
+
+    cstem = tbl.companion_stem or tbl.stem
+    info_path = _resolve_companion_file(tbl.table_dir, tbl.stem, ".info")
+    if not info_path.is_file():
+        info_path = tbl.table_dir / f"{cstem}.info"
+
+    # Enrich missing fields from cached VPS catalog when linked
+    eff_title = title.strip()
+    eff_mfr = manufacturer.strip()
+    eff_year = year
+    eff_ipdb = ipdb_id.strip()
+    eff_authors = list(authors)
+    eff_ver = version.strip()
+    eff_upd = updated_at
+    if vps_id and ctx.vps_catalog is not None:
+        g = ctx.vps_catalog.get_game(vps_id)
+        if g is not None:
+            if not eff_title:
+                eff_title = str(g.get("name") or "")
+            if not eff_mfr:
+                eff_mfr = str(g.get("manufacturer") or "")
+            if eff_year is None and g.get("year") is not None:
+                try:
+                    eff_year = int(g["year"])
+                except (TypeError, ValueError):
+                    pass
+            if not eff_ipdb:
+                ipdb_url = str(g.get("ipdbUrl") or "")
+                m_ipdb = re.search(r"id=(\d+)", ipdb_url, re.IGNORECASE)
+                if m_ipdb:
+                    eff_ipdb = m_ipdb.group(1)
+            if vps_file_id:
+                pair = ctx.vps_catalog.get_table_file(vps_file_id)
+                if pair is not None:
+                    tf = pair[1]
+                    if not eff_authors and isinstance(tf.get("authors"), list):
+                        eff_authors = [str(a).strip() for a in tf["authors"] if str(a).strip()]
+                    if not eff_ver and not manual_version:
+                        eff_ver = str(tf.get("version") or "").strip()
+                    if eff_upd is None and not manual_version and tf.get("updatedAt") is not None:
+                        try:
+                            eff_upd = int(tf["updatedAt"])
+                        except (TypeError, ValueError):
+                            pass
+
+    write_info_vps_link(
+        info_path,
+        title=eff_title or tbl.folder_name or tbl.stem,
+        rom=tbl.rom,
+        vps_id=vps_id.strip(),
+        vps_file_id=vps_file_id.strip(),
+        version=eff_ver,
+        updated_at=eff_upd,
+        manual_version=manual_version,
+        authors=eff_authors,
+        manufacturer=eff_mfr,
+        year=eff_year,
+        ipdb_id=eff_ipdb,
+    )
+
+    # Mirror into migration_state.json as well
+    state = load_migration_state(dest_tables)
+    key = (tbl.folder_name or tbl.stem).casefold()
+    rec = dict(state.get(key) or {})
+    rec["stem"] = tbl.folder_name or tbl.stem
+    rec["vps_id"] = vps_id.strip()
+    rec["vps_file_id"] = vps_file_id.strip()
+    rec["vps_version"] = eff_ver
+    rec["vps_updated_at"] = eff_upd
+    rec["vps_manual_version"] = bool(manual_version)
+    state[key] = rec
+    save_migration_state(dest_tables, state)
+    ctx.migration_state = state
+
+    popper_res: dict[str, Any] | None = None
+    if update_popper and ctx.popper_db_path is not None and ctx.popper_db_path.is_file():
+        from .popper import upsert_popper_109_game
+
+        try:
+            popper_res = upsert_popper_109_game(
+                ctx.popper_db_path,
+                dest_tables,
+                folder_name=tbl.folder_name or tbl.stem,
+                vpx_filename=tbl.vpx.name,
+                title=eff_title,
+                rom=tbl.rom,
+                authors=eff_authors,
+                manufacturer=eff_mfr,
+                year=eff_year,
+                version=eff_ver,
+                vps_id=vps_id.strip(),
+                ipdb_id=eff_ipdb,
+                dry_run=False,
+            )
+        except Exception as exc:
+            popper_res = {"action": "error", "error": str(exc)}
+
+    new_status = evaluate_table_vps_status(
+        ctx.vps_catalog,
+        vps_id=vps_id.strip(),
+        vps_file_id=vps_file_id.strip(),
+        installed_version=eff_ver,
+        installed_updated_at=eff_upd,
+        manual_version=manual_version,
+        exclude_vpu_patch=ctx.vps_exclude_vpu_patch,
+        exclude_vr_only=ctx.vps_exclude_vr_only,
+    )
+    return {
+        "stem": tbl.stem,
+        "folder_name": tbl.folder_name,
+        "info_path": str(info_path),
+        "vps_status": new_status,
+        "popper": popper_res,
+    }

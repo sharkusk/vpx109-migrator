@@ -100,6 +100,26 @@ jobs:
             Add-Content -Path $pth.FullName -Value ".."
           }
 
+          # Bundle official 7-Zip CLI (tools\7z.exe + tools\7z.dll) into both Windows portable packages
+          # so the Table Installer can extract .zip, .7z, and .rar (including RAR5) archives out of the box.
+          $sevenZipDir = "C:\Program Files\7-Zip"
+          if (-not (Test-Path "$sevenZipDir\7z.exe")) {
+            throw "7z.exe not found at $sevenZipDir"
+          }
+          Copy-Item "$sevenZipDir\7z.exe" -Destination "$portableDir\tools\7z.exe" -Force
+          if (Test-Path "$sevenZipDir\7z.dll") {
+            Copy-Item "$sevenZipDir\7z.dll" -Destination "$portableDir\tools\7z.dll" -Force
+          }
+          if (Test-Path "$sevenZipDir\License.txt") {
+            Copy-Item "$sevenZipDir\License.txt" -Destination "$portableDir\tools\7ZIP_LICENSE.txt" -Force
+          }
+          @(
+            "This bundle includes unmodified 7-Zip CLI binaries (tools\7z.exe + tools\7z.dll)",
+            "used solely as an external archive extractor (.zip, .7z, .rar) for the Table Installer.",
+            "License: GNU LGPL + BSD 3-Clause + unRAR restriction (see 7ZIP_LICENSE.txt).",
+            "Upstream source: https://www.7-zip.org/"
+          ) | Set-Content -Path "$portableDir\tools\7ZIP_NOTICE.txt" -Encoding UTF8
+
           # Clone slim portable bundle into the FFmpeg bundle and add tools\ffmpeg.exe (LGPL)
           Copy-Item -Path $portableDir -Destination $ffmpegDir -Recurse -Force
           New-Item -ItemType Directory -Force -Path "$ffmpegDir\tools" | Out-Null
@@ -161,6 +181,12 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
           & "$ffDir\python\python.exe" -c "import sys; sys.path.insert(0, r'$ffDir'); import migrate_vpx109 as m; p = m.find_ffmpeg(); assert p and p.lower().endswith('tools\\ffmpeg.exe'), p; print('Detected bundled ffmpeg:', p)"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          Write-Host "Testing bundled 7-Zip CLI binary..."
+          & "$dir\tools\7z.exe" i | Select-Object -First 3
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & "$dir\python\python.exe" -c "import sys; sys.path.insert(0, r'$dir'); from vpx109_migrator.installer import find_7zip; p = find_7zip(); assert p and p.lower().endswith('tools\\7z.exe'), p; print('Detected bundled 7z:', p)"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Upload workflow artifacts

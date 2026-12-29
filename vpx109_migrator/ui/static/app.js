@@ -303,6 +303,10 @@
       fallbacks = ['source_vpx', 'scan_root'];
     } else if (popperKeys.includes(targetKey)) {
       fallbacks = ['source_popper_db', 'source_pupvideos', 'source_popper_media', 'scan_root', 'source_vpx'];
+    } else if (targetKey === 'install_add_file' || targetKey === 'install_base_vpx') {
+      fallbacks = ['inst-downloads_dir', 'inst-dest_tables', 'm109-dest_tables', 'dest_tables', 'scan_root', 'source_vpx'];
+    } else if (targetKey.startsWith('inst-')) {
+      fallbacks = ['inst-dest_tables', 'm109-dest_tables', 'dest_tables', 'inst-downloads_dir', 'scan_root', 'source_vpx'];
     } else if (targetKey.includes('default_') || targetKey.startsWith('m109-')) {
       fallbacks = ['m109-dest_tables', 'dest_tables', 'source_popper_media', 'scan_root', 'source_vpx'];
     }
@@ -316,10 +320,17 @@
   function openFsBrowser(targetKey, kind) {
     const initial = resolveInitialBrowsePath(targetKey);
     fsCtx = { targetKey, kind, current: initial, parent: '', selectedPath: initial };
-    document.getElementById('fs-title').textContent =
-      kind === 'file' ? 'Select File on Cabinet' : 'Select Folder on Cabinet';
-    document.getElementById('btn-fs-select').textContent =
-      kind === 'file' ? 'Select File' : 'Select This Folder';
+    let title = kind === 'file' ? 'Select File on Cabinet' : 'Select Folder on Cabinet';
+    let selLabel = kind === 'file' ? 'Select File' : 'Select This Folder';
+    if (targetKey === 'install_add_file') {
+      title = 'Add Local File or Archive to Install';
+      selLabel = 'Add Selected File';
+    } else if (targetKey === 'install_base_vpx') {
+      title = 'Select Base .vpx File for VPU Patch';
+      selLabel = 'Select Base .vpx';
+    }
+    document.getElementById('fs-title').textContent = title;
+    document.getElementById('btn-fs-select').textContent = selLabel;
     document.getElementById('fs-modal').classList.add('open');
     loadFsDir(initial);
   }
@@ -333,6 +344,20 @@
     const chosen = (fsCtx.kind === 'file'
       ? ((typed && typed !== fsCtx.current) ? typed : fsCtx.selectedPath)
       : (typed || fsCtx.selectedPath || fsCtx.current));
+    if (fsCtx.targetKey === 'install_add_file') {
+      document.getElementById('fs-modal').classList.remove('open');
+      if (chosen && typeof addInstallFiles === 'function') {
+        addInstallFiles([chosen]);
+      }
+      return;
+    }
+    if (fsCtx.targetKey === 'install_base_vpx') {
+      document.getElementById('fs-modal').classList.remove('open');
+      if (chosen && typeof setInstallBaseVpx === 'function') {
+        setInstallBaseVpx(chosen);
+      }
+      return;
+    }
     const inputEl = getTargetInput(fsCtx.targetKey);
     if (chosen && inputEl) {
       inputEl.value = chosen;
@@ -2014,6 +2039,9 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
       document.getElementById('info-modal')?.classList.remove('open');
       document.getElementById('manage-preview-modal')?.classList.remove('open');
       document.getElementById('m109-bulk-switch-modal')?.classList.remove('open');
+      document.getElementById('vps-match-modal')?.classList.remove('open');
+      document.getElementById('install-preview-modal')?.classList.remove('open');
+      document.getElementById('media-sync-modal')?.classList.remove('open');
       document.getElementById('fs-modal')?.classList.remove('open');
       const dmdModal = document.getElementById('m109-dmd-pos-modal');
       if (dmdModal && dmdModal.classList.contains('open')) {
@@ -2179,21 +2207,33 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
   }
 
   function switchTab(tabName) {
-    const isManage = tabName === 'manage';
-    document.getElementById('tab-migrate').style.display = isManage ? 'none' : '';
-    document.getElementById('tab-manage').style.display = isManage ? '' : 'none';
-    const iniBox = document.getElementById('vpx109-ini-box');
-    const targetSlot = document.getElementById(isManage ? 'm109-ini-slot' : 'migrate-ini-slot');
-    if (iniBox && targetSlot && iniBox.parentElement !== targetSlot) {
-      targetSlot.appendChild(iniBox);
+    const mode = (tabName === 'manage' || tabName === 'install') ? tabName : 'migrate';
+    const migEl = document.getElementById('tab-migrate');
+    const manEl = document.getElementById('tab-manage');
+    const instEl = document.getElementById('tab-install');
+    if (migEl) migEl.style.display = mode === 'migrate' ? '' : 'none';
+    if (manEl) manEl.style.display = mode === 'manage' ? '' : 'none';
+    if (instEl) instEl.style.display = mode === 'install' ? '' : 'none';
+
+    if (mode === 'migrate' || mode === 'manage') {
+      const iniBox = document.getElementById('vpx109-ini-box');
+      const targetSlot = document.getElementById(mode === 'manage' ? 'm109-ini-slot' : 'migrate-ini-slot');
+      if (iniBox && targetSlot && iniBox.parentElement !== targetSlot) {
+        targetSlot.appendChild(iniBox);
+      }
     }
     document.querySelectorAll('.tab-btn').forEach((b) => {
-      const active = b.dataset.tab === tabName;
+      const active = b.dataset.tab === mode;
       b.classList.toggle('active', active);
       b.setAttribute('aria-selected', active ? 'true' : 'false');
     });
-    if (isManage) {
+    if (mode === 'manage') {
       syncManageInputsFromState();
+      if (typeof refreshVpsStatusDisplay === 'function') refreshVpsStatusDisplay();
+    } else if (mode === 'install') {
+      if (typeof syncInstallInputsFromState === 'function') syncInstallInputsFromState();
+      if (typeof refreshVpsStatusDisplay === 'function') refreshVpsStatusDisplay();
+      if (typeof loadInstallSessionStatus === 'function') loadInstallSessionStatus();
     }
   }
 
@@ -2305,6 +2345,9 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
       else if (m109Filter === 'global-default' && !['global-default-dmd', 'global-default-nodmd'].includes(t.scoreview_mode)) return false;
       else if (m109Filter === 'no-dmd' && t.has_dmd) return false;
       else if (m109Filter === 'pac' && !t.has_pac_only) return false;
+      else if (m109Filter === 'vps-update' && !(t.vps_status && t.vps_status.matched_update_available)) return false;
+      else if (m109Filter === 'vps-alt' && !(t.vps_status && t.vps_status.alt_newer_available)) return false;
+      else if (m109Filter === 'vps-unlinked' && (t.vps_status && t.vps_status.linked)) return false;
 
       if (q && !t.stem.toLowerCase().includes(q) && !(t.rom || '').toLowerCase().includes(q)) return false;
       return true;
@@ -2356,9 +2399,15 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
     const gdCnt = m109Tables.filter((t) => ['global-default-dmd', 'global-default-nodmd'].includes(t.scoreview_mode)).length;
     const noDmdCnt = m109Tables.filter((t) => !t.has_dmd).length;
     const pacCnt = m109Tables.filter((t) => t.has_pac_only).length;
+    const vpsUpdCnt = m109Tables.filter((t) => t.vps_status && t.vps_status.matched_update_available).length;
+    const vpsAltCnt = m109Tables.filter((t) => t.vps_status && t.vps_status.alt_newer_available).length;
+    const vpsUnlinkedCnt = m109Tables.filter((t) => !t.vps_status || !t.vps_status.linked).length;
     const pills = [
       ['all', `All (${m109Tables.length})`],
       ['attention', `Attention (${attnCnt})`],
+      ['vps-update', `Updates (${vpsUpdCnt})`],
+      ['vps-alt', `Newer Alt (${vpsAltCnt})`],
+      ['vps-unlinked', `Unlinked (${vpsUnlinkedCnt})`],
       ['pup', `PuP (${pupCnt})`],
       ['b2s', `B2S (${b2sCnt})`],
       ['fulldmd', `FullDMD (${fdCnt})`],
@@ -2772,6 +2821,93 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
       ? `<div class="muted" style="font-size:11.5px; line-height:1.4;">${tbl.notes.map((n) => `&bull; ${esc(n)}`).join('<br>')}</div>`
       : '';
 
+    // VPS Release Tracking Card
+    const vs = tbl.vps_status || {};
+    let vpsStatusBadge = '<span class="badge b-empty">Unlinked</span>';
+    if (vs.linked) {
+      if (vs.matched_update_available) vpsStatusBadge = '<span class="badge b-warn">Update Available</span>';
+      else if (vs.alt_newer_available) vpsStatusBadge = '<span class="badge b-popper">Newer Alt</span>';
+      else if (vs.matched_file) vpsStatusBadge = '<span class="badge b-ok">Up-to-Date</span>';
+      else vpsStatusBadge = '<span class="badge b-empty">Game Only</span>';
+    }
+    let vpsBodyHtml = '';
+    if (vs.linked) {
+      const mfrYr = [vs.manufacturer || '', vs.year || ''].filter(Boolean).join(' ');
+      const mf = vs.matched_file || null;
+      const instVerTxt = vs.installed_version ? formatVerBadge(vs.installed_version) : 'Unknown version';
+      const instDateTxt = vs.installed_updated_at ? ` &middot; ${formatEpochDate(vs.installed_updated_at)}` : '';
+      const manualTag = vs.manual_version ? ' <span class="badge b-empty">manual</span>' : '';
+      const matchedAuthors = mf && Array.isArray(mf.authors) && mf.authors.length ? mf.authors.join(', ') : '';
+      const matchedRelLine = mf
+        ? `Matched release: <strong>${esc(matchedAuthors || 'Unknown author')}</strong>${mf.version ? ` (${esc(formatVerBadge(mf.version))})` : ''}${mf.is_vpu_patch ? ' <span class="badge b-popper">VPU Patch</span>' : ''}`
+        : 'Linked to game only (installed release not matched to a VPS file)';
+      let updAlertHtml = '';
+      if (vs.matched_update_available) {
+        const mu = vs.matched_update || vs.matched_file || {};
+        const muVer = mu.version ? formatVerBadge(mu.version) : 'newer';
+        const muAuthors = Array.isArray(mu.authors) && mu.authors.length ? mu.authors.join(', ') : matchedAuthors;
+        const muDate = mu.updated_at ? formatEpochDate(mu.updated_at) : '';
+        const muUrl = (Array.isArray(mu.urls) && mu.urls.length) ? mu.urls[0] : '';
+        updAlertHtml = `
+          <div class="insp-vps-alert-warn">
+            <div><strong style="color:var(--warn);">Update Available: ${esc(muVer)}</strong>${muAuthors ? ` by ${esc(muAuthors)}` : ''}${muDate ? ` (${esc(muDate)})` : ''}</div>
+            <div class="row" style="gap:6px; flex-wrap:wrap;">
+              <button type="button" class="btn-primary btn-sm" id="insp-btn-vps-upgrade">Upgrade to ${esc(muVer)}&hellip;</button>
+              <button type="button" class="btn-sm" id="insp-btn-vps-mark-current">Mark Up-to-Date</button>
+              ${muUrl ? `<a href="${esc(muUrl)}" target="_blank" rel="noopener" class="muted" style="font-size:11.5px; margin-left:4px;">Download Page &#8599;</a>` : ''}
+            </div>
+          </div>
+        `;
+      }
+      let altInfoHtml = '';
+      if (vs.alt_newer_available && Array.isArray(vs.alt_newer_releases) && vs.alt_newer_releases.length) {
+        const altRows = vs.alt_newer_releases.slice(0, 4).map((rel) => {
+          const rAuth = Array.isArray(rel.authors) && rel.authors.length ? rel.authors.join(', ') : 'Unknown author';
+          const rVer = rel.version ? formatVerBadge(rel.version) : '';
+          const rDate = rel.updated_at ? formatEpochDate(rel.updated_at) : '';
+          const rPatch = rel.is_vpu_patch ? ' <span class="badge b-popper">VPU Patch</span>' : '';
+          return `
+            <div class="insp-vps-alt-row">
+              <div>
+                <strong>${esc(rAuth)}</strong>${rVer ? ` &middot; ${esc(rVer)}` : ''}${rDate ? ` <span class="muted">(${esc(rDate)})</span>` : ''}${rPatch}
+              </div>
+              <button type="button" class="btn-sm btn-insp-alt-upgrade" data-vps-fid="${esc(rel.file_id || '')}">Install / Upgrade&hellip;</button>
+            </div>
+          `;
+        }).join('');
+        altInfoHtml = `
+          <div class="insp-vps-info-alt">
+            <div><strong style="color:var(--accent);">Newer Alternative VPX Release(s) (${vs.alt_newer_count || vs.alt_newer_releases.length})</strong></div>
+            ${altRows}
+          </div>
+        `;
+      }
+      vpsBodyHtml = `
+        <div style="font-size:12.5px;">
+          <strong>${esc(vs.game_name || tbl.stem)}</strong>${mfrYr ? ` <span class="muted">(${esc(mfrYr)})</span>` : ''} <code>${esc(vs.vps_id || '')}</code>
+        </div>
+        <div class="muted" style="font-size:11.5px;">${matchedRelLine}</div>
+        <div style="font-size:12px;">Installed: <strong>${esc(instVerTxt)}</strong>${manualTag}<span class="muted">${instDateTxt}</span></div>
+        ${updAlertHtml}
+        ${altInfoHtml}
+      `;
+    } else {
+      vpsBodyHtml = '<div class="muted" style="font-size:12px;">Not linked to a VPS-DB entry yet. Match this table to track author updates &amp; newer VPX rebuilds.</div>';
+    }
+    const vpsCardHtml = `
+      <div class="insp-card">
+        <div class="insp-card-title">
+          <span>VPS Release Tracking</span>
+          ${vpsStatusBadge}
+        </div>
+        ${vpsBodyHtml}
+        <div class="row" style="gap:6px; flex-wrap:wrap; justify-content:flex-end;">
+          <button type="button" class="btn-sm" id="insp-btn-vps-match">Link / Match VPS&hellip;</button>
+          <button type="button" class="btn-primary btn-sm" id="insp-btn-upgrade-table">Upgrade Table&hellip;</button>
+        </div>
+      </div>
+    `;
+
     panel.innerHTML = `
       <div class="insp-head">
         <div class="insp-title">${esc(tbl.stem)}</div>
@@ -2785,6 +2921,7 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
         </div>
       </div>
       ${alertHtml}
+      ${vpsCardHtml}
       ${svConfigCard}
       ${dmdCardHtml}
       ${notesHtml}
@@ -2899,7 +3036,47 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
       openDmdPosModal(tbl, m109InspDmdTarget);
     });
     panel.querySelector('#insp-btn-sync-media')?.addEventListener('click', () => {
-      openM109Preview(`Sync Media & .info ("${tbl.stem}")`, 'Copies missing/newer Popper media and refreshes .info metadata.', '/api/manage109/sync-media', { stems: [tbl.stem], update_media: true, skip_menu_media: false }, false);
+      openMediaSyncModal([tbl.stem]);
+    });
+    panel.querySelector('#insp-btn-vps-match')?.addEventListener('click', () => {
+      openVpsMatchModal(tbl);
+    });
+    panel.querySelector('#insp-btn-upgrade-table')?.addEventListener('click', () => {
+      const vs2 = tbl.vps_status || {};
+      startUpgradeFromManage109(tbl, vs2.vps_id || '', vs2.vps_file_id || '');
+    });
+    panel.querySelector('#insp-btn-vps-upgrade')?.addEventListener('click', () => {
+      const vs2 = tbl.vps_status || {};
+      const fid = (vs2.matched_update && vs2.matched_update.file_id) || vs2.vps_file_id || '';
+      startUpgradeFromManage109(tbl, vs2.vps_id || '', fid);
+    });
+    panel.querySelector('#insp-btn-vps-mark-current')?.addEventListener('click', async () => {
+      const vs2 = tbl.vps_status || {};
+      const mu = vs2.matched_update || vs2.matched_file || {};
+      try {
+        const res = await api('/api/manage109/vps-link', {
+          method: 'POST',
+          body: JSON.stringify({
+            stem: tbl.stem,
+            vps_id: vs2.vps_id || '',
+            vps_file_id: vs2.vps_file_id || '',
+            version: mu.version || '',
+            updated_at: mu.updated_at || null,
+            manual_version: false,
+            update_popper: false,
+          }),
+        });
+        applyVpsLinkResponseToTable(tbl.stem, res);
+        showBanner(`Marked "${tbl.stem}" as up-to-date (${formatVerBadge(mu.version || 'latest')}).`, 'ok');
+      } catch (err) {
+        showBanner(err.message, 'err');
+      }
+    });
+    panel.querySelectorAll('.btn-insp-alt-upgrade').forEach((b) => {
+      b.addEventListener('click', () => {
+        const vs2 = tbl.vps_status || {};
+        startUpgradeFromManage109(tbl, vs2.vps_id || '', b.dataset.vpsFid || '');
+      });
     });
     panel.querySelector('#insp-btn-b2s-rm')?.addEventListener('click', () => {
       openM109Preview(`Remove 3-Screen B2S Overlay ("${tbl.stem}")`, 'Strips migrator-embedded <DMD> block and restores original bytes.', '/api/manage109/b2s-overlays', { action: 'remove', stems: [tbl.stem] }, true);
@@ -2929,6 +3106,15 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
       else if (!t.has_dmd) subBits.push('<span>EM / No-DMD</span>');
       if (t.has_pac_only) subBits.push('<span class="badge b-warn">.pac</span>');
       if ((t.long_path_count || 0) > 0) subBits.push('<span class="badge b-warn">260+ path</span>');
+      if (t.vps_status && t.vps_status.matched_update_available) {
+        const uVer = (t.vps_status.matched_update && t.vps_status.matched_update.version)
+          || (t.vps_status.matched_file && t.vps_status.matched_file.version) || '';
+        const uTxt = uVer ? `Update ${formatVerBadge(uVer)}` : 'Update';
+        subBits.push(`<span class="badge b-warn">${esc(uTxt)}</span>`);
+      }
+      if (t.vps_status && t.vps_status.alt_newer_available) {
+        subBits.push('<span class="badge b-popper">Newer alt</span>');
+      }
       if (t.needs_attention) subBits.push(`<span style="color:var(--warn);">&#9888; ${esc(t.attention_reason)}</span>`);
       return `<tr class="${activeCls}" data-stem="${esc(t.stem)}">
         <td class="chk-col"><input type="checkbox" class="m109-row-chk" data-stem="${esc(t.stem)}" ${checked}></td>
@@ -3210,6 +3396,10 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
         const stems = targets.filter((t) => t.b2s_overlay_state === 'active').map((t) => t.stem);
         if (!stems.length) { showBanner('No removable migrator B2S overlays on selected tables.', 'info'); return; }
         openM109Preview(`Remove 3-Screen B2S Overlays (${stems.length})`, 'Strips migrator-embedded <DMD> blocks and restores exact original bytes.', '/api/manage109/b2s-overlays', { action: 'remove', stems }, true);
+      } else if (act === 'media-sync-2way') {
+        const stems = targets.map((t) => t.stem);
+        if (!stems.length) { showBanner('No tables targeted for media sync.', 'info'); return; }
+        openMediaSyncModal(stems);
       } else if (act === 'sync-media') {
         const stems = targets.map((t) => t.stem);
         if (!stems.length) return;
@@ -4600,6 +4790,1544 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
     } catch (err) {
       showBanner(err.message, 'err');
       goBtn.disabled = false;
+    }
+  });
+
+  // ---- v1.3.0: VPS-DB Tracking, Guided Installer / Upgrader, and Two-Way Media Sync ----
+
+  function formatEpochDate(val) {
+    if (val == null || val === '') return '';
+    const num = Number(val);
+    if (!Number.isFinite(num) || num <= 0) return '';
+    const ms = num < 1e12 ? num * 1000 : num;
+    const d = new Date(ms);
+    if (Number.isNaN(d.getTime())) return '';
+    return d.toISOString().slice(0, 10);
+  }
+
+  function formatEpochDateTime(val) {
+    if (val == null || val === '') return '';
+    const num = Number(val);
+    if (!Number.isFinite(num) || num <= 0) return '';
+    const ms = num < 1e12 ? num * 1000 : num;
+    const d = new Date(ms);
+    if (Number.isNaN(d.getTime())) return '';
+    return d.toISOString().slice(0, 16).replace('T', ' ');
+  }
+
+  function parseDateToEpochMs(str) {
+    const s = String(str || '').trim();
+    if (!s) return null;
+    const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(s);
+    if (!m) return null;
+    const ms = Date.UTC(parseInt(m[1], 10), parseInt(m[2], 10) - 1, parseInt(m[3], 10));
+    return Number.isFinite(ms) ? ms : null;
+  }
+
+  function formatVerBadge(v) {
+    const s = String(v || '').trim();
+    if (!s) return '';
+    return /^[0-9]/.test(s) ? `v${s}` : s;
+  }
+
+  function updateVpsCacheStatusUI(info) {
+    const data = info || {};
+    const count = Number(data.games || data.game_count || 0);
+    const ts = formatEpochDate(data.last_updated || data.fetched_at);
+    const cached = Boolean(data.cached || count > 0);
+    const text = cached
+      ? `VPS-DB: ${count.toLocaleString()} games${ts ? ` · ${ts}` : ''}`
+      : 'VPS-DB: not cached (click Refresh VPS-DB)';
+    const mEl = document.getElementById('m109-vps-cache-status');
+    const iEl = document.getElementById('inst-vps-cache-status');
+    if (mEl) mEl.textContent = text;
+    if (iEl) iEl.textContent = text;
+  }
+
+  async function refreshVpsStatusDisplay() {
+    try {
+      const res = await api('/api/vps/status');
+      updateVpsCacheStatusUI(res.status || res);
+    } catch (_e) {}
+  }
+
+  async function refreshVpsCatalog(triggerBtn) {
+    hideBanner();
+    const btns = [
+      document.getElementById('btn-m109-vps-refresh'),
+      document.getElementById('btn-inst-vps-refresh'),
+    ].filter(Boolean);
+    const origLabels = btns.map((b) => b.textContent);
+    btns.forEach((b) => { b.disabled = true; b.textContent = 'Refreshing…'; });
+    try {
+      const res = await api('/api/vps/refresh', {
+        method: 'POST',
+        body: JSON.stringify({ force: true }),
+      });
+      const st = res.status || res;
+      updateVpsCacheStatusUI(st);
+      const cnt = Number(st.games || st.game_count || 0);
+      showBanner(`VPS-DB catalog refreshed (${cnt.toLocaleString()} games).`, 'ok');
+      if (m109Tables.length > 0) {
+        runM109Scan().catch(() => {});
+      }
+      if (document.getElementById('tab-install')?.style.display !== 'none') {
+        searchInstallVpsCatalog().catch(() => {});
+      }
+    } catch (err) {
+      showBanner(`VPS-DB refresh failed: ${err.message}`, 'err');
+    } finally {
+      btns.forEach((b, idx) => {
+        b.disabled = false;
+        b.textContent = origLabels[idx] || 'Refresh VPS-DB';
+      });
+    }
+  }
+
+  document.getElementById('btn-m109-vps-refresh')?.addEventListener('click', () => refreshVpsCatalog());
+  document.getElementById('btn-inst-vps-refresh')?.addEventListener('click', () => refreshVpsCatalog());
+
+  // ---- Rich VPS Match / Link Modal ----
+  let vpsMatchCtx = {
+    stem: '',
+    tbl: null,
+    selectedGameId: '',
+    selectedGame: null,
+    selectedFileId: '',
+  };
+
+  function applyVpsLinkResponseToTable(stem, res) {
+    if (res && res.scan) {
+      renderM109Table(res.scan);
+      return;
+    }
+    const tbl = m109Tables.find((x) => x.stem.toLowerCase() === String(stem || '').toLowerCase());
+    if (tbl && res && res.vps_status) {
+      tbl.vps_status = res.vps_status;
+      tbl.has_info = true;
+    }
+    renderM109FilterPills();
+    renderM109Rows();
+  }
+
+  function renderVpsMatchContextCard(tbl, details) {
+    const box = document.getElementById('vps-match-context');
+    if (!box) return;
+    const d = Object.assign({}, tbl || {}, details || {});
+    const vi = d.vpx_info || {};
+    const im = d.info_meta || {};
+    const vs = d.vps_status || {};
+    const vpxName = d.vpx_filename || d.vpx_name || (d.stem ? `${d.stem}.vpx` : '');
+    const vpxSz = d.vpx_size ? fmtBytes(d.vpx_size) : '—';
+    const vpxDate = formatEpochDate(d.vpx_mtime) || '—';
+    const colorTxt = d.has_colorization
+      ? String(d.colorization_kind || 'AltColor').toUpperCase()
+      : 'None';
+    const authorsTxt = Array.isArray(im.Authors) ? im.Authors.join(', ') : (im.Authors || '');
+    const descHtml = vi.TableDescription
+      ? `<details style="margin-top:4px;"><summary class="muted" style="cursor:pointer;">TableDescription (from .vpx)</summary><div style="margin-top:4px; white-space:pre-wrap; font-size:11.5px; color:var(--muted); max-height:110px; overflow-y:auto;">${esc(vi.TableDescription)}</div></details>`
+      : '';
+    box.innerHTML = `
+      <div style="font-weight:700; font-size:12px; color:var(--muted); text-transform:uppercase; letter-spacing:.03em;">Installed Table Details</div>
+      <div class="vps-ctx-grid">
+        <div><strong>Folder:</strong> <code>${esc(d.folder_name || d.stem || '')}</code></div>
+        <div><strong>.vpx File:</strong> <code>${esc(vpxName)}</code> <span class="muted">(${esc(vpxSz)}, ${esc(vpxDate)})</span></div>
+        <div><strong>ROM:</strong> <code>${esc(d.rom || 'none')}</code> &middot; <strong>Colorization:</strong> ${esc(colorTxt)}</div>
+        <div><strong>Current VPS:</strong> <code>${esc(im.VPSId || vs.vps_id || 'unlinked')}</code></div>
+      </div>
+      <div class="vps-ctx-grid" style="border-top:1px solid #222c3c; padding-top:6px;">
+        <div>
+          <strong>.vpx TableInfo:</strong>
+          ${vi.TableName ? esc(vi.TableName) : '<span class="muted">(none)</span>'}
+          ${vi.AuthorName ? ` &middot; by ${esc(vi.AuthorName)}` : ''}
+          ${vi.TableVersion ? ` &middot; ${esc(formatVerBadge(vi.TableVersion))}` : ''}
+          ${vi.ReleaseDate ? ` &middot; ${esc(vi.ReleaseDate)}` : ''}
+          ${vi.AuthorWebSite ? ` <span class="muted">(${esc(vi.AuthorWebSite)})</span>` : ''}
+        </div>
+        <div>
+          <strong>Existing .info:</strong>
+          ${im.Title ? esc(im.Title) : '<span class="muted">(none)</span>'}
+          ${im.Manufacturer ? ` &middot; ${esc(im.Manufacturer)}` : ''}
+          ${im.Year ? ` (${esc(im.Year)})` : ''}
+          ${authorsTxt ? ` &middot; ${esc(authorsTxt)}` : ''}
+          ${im.Version ? ` &middot; ${esc(formatVerBadge(im.Version))}` : ''}
+          ${im.IPDBId ? ` &middot; IPDB ${esc(im.IPDBId)}` : ''}
+        </div>
+      </div>
+      ${descHtml}
+    `;
+  }
+
+  function confBadgeHtml(conf) {
+    if (conf === 'exact') return '<span class="badge b-ok">exact</span>';
+    if (conf === 'high') return '<span class="badge b-popper">high</span>';
+    if (conf === 'suggested') return '<span class="badge b-warn">suggested</span>';
+    return '';
+  }
+
+  function renderVpsMatchCandidates(candidates, activeId) {
+    const wrap = document.getElementById('vps-match-candidates');
+    if (!wrap) return;
+    const list = Array.isArray(candidates) ? candidates : [];
+    if (!list.length) {
+      wrap.innerHTML = '<div class="muted" style="padding:8px; font-size:12px;">No matching VPS games found. Try searching by title, ROM, or VPSId above.</div>';
+      return;
+    }
+    wrap.innerHTML = list.map((g) => {
+      const gid = g.vps_id || g.id || '';
+      const active = gid === activeId ? 'active' : '';
+      const mfrYr = [g.manufacturer || '', g.year || ''].filter(Boolean).join(' ');
+      const roms = Array.isArray(g.roms) && g.roms.length ? `<code>${esc(g.roms.slice(0, 3).join(', '))}</code>` : '';
+      const cnt = g.vpx_count != null ? `${g.vpx_count} VPX` : '';
+      const reasons = Array.isArray(g.match_reasons) && g.match_reasons.length
+        ? `<span class="muted" style="font-size:11px;">(${esc(g.match_reasons.join(', '))})</span>`
+        : '';
+      return `
+        <button type="button" class="vps-cand-item ${active}" data-vps-cand-id="${esc(gid)}" data-best-fid="${esc(g.best_file_id || '')}">
+          <div>
+            <strong>${esc(g.name || gid)}</strong>
+            ${mfrYr ? `<span class="muted"> (${esc(mfrYr)})</span>` : ''}
+            ${roms ? ` &middot; ${roms}` : ''}
+            ${reasons}
+          </div>
+          <div class="row" style="gap:6px;">
+            ${confBadgeHtml(g.confidence)}
+            ${cnt ? `<span class="badge b-empty">${esc(cnt)}</span>` : ''}
+          </div>
+        </button>
+      `;
+    }).join('');
+
+    wrap.querySelectorAll('.vps-cand-item').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const gid = btn.dataset.vpsCandId || '';
+        const bfid = btn.dataset.bestFid || '';
+        wrap.querySelectorAll('.vps-cand-item').forEach((x) => x.classList.toggle('active', x === btn));
+        selectVpsMatchGame(gid, bfid);
+      });
+    });
+  }
+
+  function syncVpsMatchManualInputs() {
+    const manualChk = document.getElementById('vps-match-manual-chk');
+    const verInp = document.getElementById('vps-match-ver');
+    const dateInp = document.getElementById('vps-match-date');
+    const isManual = Boolean(manualChk && manualChk.checked);
+    if (verInp) verInp.disabled = !isManual;
+    if (dateInp) dateInp.disabled = !isManual;
+    if (!isManual && vpsMatchCtx.selectedGame) {
+      const files = vpsMatchCtx.selectedGame.table_files || [];
+      const chosen = files.find((f) => (f.file_id || f.id) === vpsMatchCtx.selectedFileId);
+      if (chosen) {
+        if (verInp) verInp.value = chosen.version || '';
+        if (dateInp) dateInp.value = formatEpochDate(chosen.updated_at);
+      } else {
+        if (verInp) verInp.value = '';
+        if (dateInp) dateInp.value = '';
+      }
+    }
+  }
+
+  async function selectVpsMatchGame(vpsId, preferredFileId) {
+    const wrap = document.getElementById('vps-match-releases-wrap');
+    const listEl = document.getElementById('vps-match-releases');
+    const titleEl = document.getElementById('vps-match-selected-game-title');
+    const idEl = document.getElementById('vps-match-selected-game-id');
+    const saveBtn = document.getElementById('btn-vps-match-save');
+    if (!vpsId || !wrap || !listEl) return;
+
+    vpsMatchCtx.selectedGameId = vpsId;
+    wrap.style.display = 'block';
+    listEl.innerHTML = '<div class="muted" style="padding:8px;">Loading releases&hellip;</div>';
+    if (saveBtn) saveBtn.disabled = false;
+
+    try {
+      const res = await api(`/api/vps/game?id=${encodeURIComponent(vpsId)}`);
+      const game = res.game || res;
+      vpsMatchCtx.selectedGame = game;
+      if (titleEl) {
+        const mfrYr = [game.manufacturer || '', game.year || ''].filter(Boolean).join(' ');
+        titleEl.textContent = `${game.name || vpsId}${mfrYr ? ` (${mfrYr})` : ''}`;
+      }
+      if (idEl) idEl.textContent = `VPSId: ${game.id || vpsId}`;
+
+      const allFiles = Array.isArray(game.table_files) ? game.table_files : [];
+      const vpxFiles = allFiles.filter((f) => String(f.table_format || 'VPX').toLowerCase() === 'vpx');
+      const files = vpxFiles.length ? vpxFiles : allFiles;
+
+      const curVs = (vpsMatchCtx.tbl && vpsMatchCtx.tbl.vps_status) || {};
+      const initFid = preferredFileId !== undefined ? preferredFileId : (curVs.vps_id === vpsId ? (curVs.vps_file_id || '') : (files[0] ? (files[0].file_id || files[0].id || '') : ''));
+      vpsMatchCtx.selectedFileId = initFid;
+
+      const rowsHtml = files.map((f) => {
+        const fid = f.file_id || f.id || '';
+        const checked = fid === initFid ? 'checked' : '';
+        const authors = Array.isArray(f.authors) && f.authors.length ? f.authors.join(', ') : 'Unknown author';
+        const ver = f.version ? formatVerBadge(f.version) : 'no version';
+        const dt = formatEpochDate(f.updated_at) || '—';
+        const feats = Array.isArray(f.features) && f.features.length ? f.features.map((ft) => `<span class="badge b-empty">${esc(ft)}</span>`).join(' ') : '';
+        const patchTag = f.is_vpu_patch ? '<span class="badge b-popper">VPU Patch</span>' : '';
+        const vrTag = f.is_vr_only ? '<span class="badge b-empty">VR</span>' : '';
+        const brokenTag = f.broken ? '<span class="badge b-warn">Broken</span>' : '';
+        const comment = f.comment ? `<div class="muted" style="font-size:11px; margin-top:2px;">${esc(f.comment)}</div>` : '';
+        return `
+          <label class="vps-rel-row">
+            <input type="radio" name="vps-match-file" value="${esc(fid)}" ${checked}>
+            <div style="flex:1; min-width:0;">
+              <div class="row" style="gap:6px; flex-wrap:wrap;">
+                <strong>${esc(authors)}</strong>
+                <span>${esc(ver)}</span>
+                <span class="muted">(${esc(dt)})</span>
+                ${patchTag}${vrTag}${brokenTag}${feats}
+              </div>
+              ${comment}
+            </div>
+          </label>
+        `;
+      }).join('');
+
+      const gameOnlyChecked = !initFid ? 'checked' : '';
+      listEl.innerHTML = rowsHtml + `
+        <label class="vps-rel-row">
+          <input type="radio" name="vps-match-file" value="" ${gameOnlyChecked}>
+          <div>
+            <strong>Game only &mdash; my installed version is not listed on VPS</strong>
+            <div class="muted" style="font-size:11px;">Links <code>VPSId</code> to this game without binding a specific release file (use manual override below if desired).</div>
+          </div>
+        </label>
+      `;
+
+      listEl.querySelectorAll('input[name="vps-match-file"]').forEach((r) => {
+        r.addEventListener('change', () => {
+          vpsMatchCtx.selectedFileId = r.value;
+          syncVpsMatchManualInputs();
+        });
+      });
+      syncVpsMatchManualInputs();
+    } catch (err) {
+      listEl.innerHTML = `<div style="color:var(--err); padding:8px;">${esc(err.message)}</div>`;
+    }
+  }
+
+  async function openVpsMatchModal(tbl) {
+    if (!tbl) return;
+    vpsMatchCtx = {
+      stem: tbl.stem,
+      tbl,
+      selectedGameId: '',
+      selectedGame: null,
+      selectedFileId: '',
+    };
+    const modal = document.getElementById('vps-match-modal');
+    document.getElementById('vps-match-title').textContent = `Link / Match VPS — ${tbl.stem}`;
+    document.getElementById('vps-match-sub').textContent = 'Match this 10.9 table to a VPS-DB game and author release to enable update tracking.';
+    const vs = tbl.vps_status || {};
+    const manualChk = document.getElementById('vps-match-manual-chk');
+    const verInp = document.getElementById('vps-match-ver');
+    const dateInp = document.getElementById('vps-match-date');
+    const popChk = document.getElementById('vps-match-popper-chk');
+    if (manualChk) manualChk.checked = Boolean(vs.manual_version);
+    if (verInp) verInp.value = vs.installed_version || '';
+    if (dateInp) dateInp.value = formatEpochDate(vs.installed_updated_at);
+    if (popChk) popChk.checked = Boolean(tbl.in_popper_109);
+    syncVpsMatchManualInputs();
+
+    const qSeed = (tbl.info_meta && tbl.info_meta.Title) || (tbl.vpx_info && tbl.vpx_info.TableName) || tbl.stem.replace(/\s*\([^)]*\)\s*$/, '');
+    const qEl = document.getElementById('vps-match-q');
+    if (qEl) qEl.value = qSeed;
+    document.getElementById('vps-match-releases-wrap').style.display = 'none';
+    document.getElementById('btn-vps-match-save').disabled = !vs.vps_id;
+    document.getElementById('vps-match-candidates').innerHTML = '<div class="muted" style="padding:8px;">Finding suggested VPS matches&hellip;</div>';
+    renderVpsMatchContextCard(tbl, null);
+    modal.classList.add('open');
+
+    try {
+      const res = await api('/api/manage109/vps-suggest', {
+        method: 'POST',
+        body: JSON.stringify({ stem: tbl.stem }),
+      });
+      const details = res.table || res.details || res;
+      if (details) renderVpsMatchContextCard(tbl, details);
+      const cands = res.suggestions || res.candidates || [];
+      const initGid = vs.vps_id || (cands[0] ? (cands[0].vps_id || cands[0].id || '') : '');
+      const initFid = vs.vps_id ? (vs.vps_file_id || '') : (cands[0] ? (cands[0].best_file_id || '') : '');
+      renderVpsMatchCandidates(cands, initGid);
+      if (initGid) {
+        await selectVpsMatchGame(initGid, initFid);
+      }
+    } catch (err) {
+      document.getElementById('vps-match-candidates').innerHTML = `<div style="color:var(--err); padding:8px;">${esc(err.message)}</div>`;
+    }
+  }
+
+  async function searchVpsMatchManual() {
+    const q = (document.getElementById('vps-match-q')?.value || '').trim();
+    const wrap = document.getElementById('vps-match-candidates');
+    if (!wrap) return;
+    wrap.innerHTML = '<div class="muted" style="padding:8px;">Searching VPS-DB&hellip;</div>';
+    try {
+      const res = await api(`/api/vps/search?q=${encodeURIComponent(q)}&format=`);
+      const list = Array.isArray(res) ? res : (res.results || res.games || []);
+      renderVpsMatchCandidates(list, vpsMatchCtx.selectedGameId);
+    } catch (err) {
+      wrap.innerHTML = `<div style="color:var(--err); padding:8px;">${esc(err.message)}</div>`;
+    }
+  }
+
+  document.getElementById('btn-vps-match-search')?.addEventListener('click', searchVpsMatchManual);
+  document.getElementById('vps-match-q')?.addEventListener('keydown', (ev) => {
+    if (ev.key === 'Enter') { ev.preventDefault(); searchVpsMatchManual(); }
+  });
+  document.getElementById('vps-match-manual-chk')?.addEventListener('change', syncVpsMatchManualInputs);
+  document.getElementById('btn-vps-match-cancel')?.addEventListener('click', () => {
+    document.getElementById('vps-match-modal').classList.remove('open');
+  });
+  document.getElementById('btn-vps-match-unlink')?.addEventListener('click', async () => {
+    if (!vpsMatchCtx.stem) return;
+    try {
+      const res = await api('/api/manage109/vps-link', {
+        method: 'POST',
+        body: JSON.stringify({
+          stem: vpsMatchCtx.stem,
+          vps_id: '',
+          vps_file_id: '',
+          version: '',
+          updated_at: null,
+          manual_version: false,
+          update_popper: false,
+        }),
+      });
+      document.getElementById('vps-match-modal').classList.remove('open');
+      applyVpsLinkResponseToTable(vpsMatchCtx.stem, res);
+      showBanner(`Unlinked VPS entry for "${vpsMatchCtx.stem}".`, 'info');
+    } catch (err) {
+      showBanner(err.message, 'err');
+    }
+  });
+  document.getElementById('btn-vps-match-save')?.addEventListener('click', async () => {
+    if (!vpsMatchCtx.stem || !vpsMatchCtx.selectedGameId) return;
+    const btn = document.getElementById('btn-vps-match-save');
+    btn.disabled = true;
+    try {
+      const manual = Boolean(document.getElementById('vps-match-manual-chk')?.checked);
+      const ver = (document.getElementById('vps-match-ver')?.value || '').trim();
+      const dateMs = parseDateToEpochMs(document.getElementById('vps-match-date')?.value || '');
+      const updatePopper = Boolean(document.getElementById('vps-match-popper-chk')?.checked);
+      const fid = vpsMatchCtx.selectedFileId || '';
+      const files = (vpsMatchCtx.selectedGame && vpsMatchCtx.selectedGame.table_files) || [];
+      const chosen = files.find((f) => (f.file_id || f.id) === fid);
+      const payload = {
+        stem: vpsMatchCtx.stem,
+        vps_id: vpsMatchCtx.selectedGameId,
+        vps_file_id: fid,
+        version: manual ? ver : (chosen ? (chosen.version || '') : ver),
+        updated_at: manual ? dateMs : (chosen ? (chosen.updated_at ?? null) : dateMs),
+        manual_version: manual,
+        update_popper: updatePopper,
+      };
+      const res = await api('/api/manage109/vps-link', {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      });
+      document.getElementById('vps-match-modal').classList.remove('open');
+      applyVpsLinkResponseToTable(vpsMatchCtx.stem, res);
+      showBanner(`Saved VPS link for "${vpsMatchCtx.stem}".`, 'ok');
+    } catch (err) {
+      showBanner(err.message, 'err');
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
+  // ---- Install / VPS Tab ----
+  const INSTALL_KIND_OPTIONS = [
+    ['vpx', 'VPX Table (.vpx)'],
+    ['vpu_patch', 'VPU Patch (.dif)'],
+    ['b2s', 'Backglass (.directb2s)'],
+    ['rom', 'ROM (.zip)'],
+    ['pup_pack', 'PuP-Pack'],
+    ['altcolor', 'AltColor'],
+    ['altsound', 'AltSound'],
+    ['media', 'Media'],
+    ['ini', 'Table .ini'],
+    ['nix', 'Nixie .nix'],
+    ['script', 'Script (.vbs)'],
+    ['pov', 'POV (.pov)'],
+    ['doc', 'Doc'],
+    ['other', 'Other'],
+  ];
+  const INSTALL_MEDIA_SLOTS = [
+    ['', '— slot —'],
+    ['playfield', 'Playfield'],
+    ['backglass', 'Backglass'],
+    ['wheel', 'Wheel'],
+    ['scoreview', 'ScoreView / FullDMD'],
+    ['dmd', 'DMD'],
+    ['topper', 'Topper'],
+    ['loading', 'Loading'],
+    ['audio', 'Audio'],
+    ['audiolaunch', 'AudioLaunch'],
+    ['gamehelp', 'GameHelp'],
+    ['gameinfo', 'GameInfo'],
+  ];
+  const COMP_TABS = [
+    ['b2s', 'B2S'],
+    ['roms', 'ROMs'],
+    ['pup_packs', 'PuP-Packs'],
+    ['alt_color', 'AltColor'],
+    ['alt_sound', 'AltSound'],
+    ['wheel_art', 'Wheel'],
+    ['pov', 'POV'],
+  ];
+
+  let instState = {
+    mode: 'new',
+    existing_folder: '',
+    vps_results: [],
+    vps_game: null,
+    selected_file_id: '',
+    selected_release: null,
+    comp_tab: 'b2s',
+    items: [],
+    watching: false,
+    watchTimer: null,
+    base_vpx_override: '',
+    vpu_patch_info: null,
+    rom_plan: null,
+    playlists: [],
+    selected_playlists: new Set(),
+    folder_touched: false,
+    last_plan: null,
+  };
+
+  function syncInstallInputsFromState() {
+    const pState = (appState && appState.paths) || {};
+    const destVal = ((document.getElementById('m109-dest_tables') || {}).value || (document.getElementById('path-dest_tables') || {}).value || pState.dest_tables || '').trim();
+    const dbVal = ((document.getElementById('m109-popper_db') || {}).value || (document.getElementById('path-source_popper_db') || {}).value || pState.source_popper_db || pState.popper_db || '').trim();
+    const mediaVal = ((document.getElementById('m109-popper_media') || {}).value || (document.getElementById('path-source_popper_media') || {}).value || pState.source_popper_media || pState.popper_media || '').trim();
+    const romVal = ((document.getElementById('path-source_roms') || {}).value || pState.source_roms || '').trim();
+    const setIfEmpty = (id, val) => {
+      const el = document.getElementById(id);
+      if (el && !el.value && val) el.value = val;
+    };
+    setIfEmpty('inst-dest_tables', destVal);
+    setIfEmpty('inst-popper_db', dbVal);
+    setIfEmpty('inst-popper_media', mediaVal);
+    setIfEmpty('inst-central_rom_dir', romVal);
+  }
+
+  function renderInstall7ZipBadge(szInfo) {
+    const b = document.getElementById('inst-7zip-badge');
+    if (!b) return;
+    const avail = Boolean(szInfo === true || (szInfo && (szInfo.available || szInfo.found || szInfo.path || szInfo.kind === '7z')));
+    if (avail) {
+      b.className = 'badge b-ok';
+      b.textContent = '7-Zip: Ready (.zip/.7z/.rar)';
+    } else if (szInfo === false || (szInfo && szInfo.available === false)) {
+      b.className = 'badge b-warn';
+      b.textContent = '7-Zip: Not found (.zip only)';
+    } else {
+      b.className = 'badge b-empty';
+      b.textContent = '7-Zip: checking…';
+    }
+  }
+
+  function renderInstallModeHeader() {
+    const el = document.getElementById('inst-mode-header');
+    if (!el) return;
+    if (instState.mode === 'upgrade' && instState.existing_folder) {
+      el.innerHTML = `<span class="badge b-warn">Upgrading: ${esc(instState.existing_folder)}</span><span class="muted" style="font-size:12px;">Existing user scores, NVRAM, .pov &amp; .ini are preserved.</span>`;
+    } else if (instState.vps_game) {
+      el.innerHTML = `<span class="badge b-popper">New Table Install</span><span class="muted" style="font-size:12px;">${esc(instState.vps_game.name || '')}</span>`;
+    } else {
+      el.innerHTML = `<span class="badge b-popper">New Table Install</span><span class="muted" style="font-size:12px;">Stage a VPS release or local files below.</span>`;
+    }
+  }
+
+  function renderInstallWatcherUI() {
+    const dot = document.getElementById('inst-watch-dot');
+    const lbl = document.getElementById('inst-watch-label');
+    const btn = document.getElementById('btn-inst-watch-toggle');
+    if (dot) dot.classList.toggle('is-live', instState.watching);
+    if (lbl) lbl.textContent = instState.watching ? 'Watching Downloads… (Click to Stop)' : 'Start Watching Downloads';
+    if (btn) btn.classList.toggle('btn-ok', instState.watching);
+  }
+
+  function setInstallWatchPolling(active) {
+    instState.watching = Boolean(active);
+    renderInstallWatcherUI();
+    if (instState.watchTimer) {
+      clearInterval(instState.watchTimer);
+      instState.watchTimer = null;
+    }
+    if (instState.watching) {
+      instState.watchTimer = setInterval(() => {
+        loadInstallSessionStatus().catch(() => {});
+      }, 2000);
+    }
+  }
+
+  function applyInstallSessionData(data) {
+    if (!data || typeof data !== 'object') return;
+    const s = data.session || data;
+    if (s.downloads_dir) {
+      const dl = document.getElementById('inst-downloads_dir');
+      if (dl && !dl.value) dl.value = s.downloads_dir;
+    }
+    if (s.central_rom_dir && !document.getElementById('inst-central_rom_dir').value) {
+      document.getElementById('inst-central_rom_dir').value = s.central_rom_dir;
+    } else if (Array.isArray(s.central_rom_dirs) && s.central_rom_dirs.length && !document.getElementById('inst-central_rom_dir').value) {
+      document.getElementById('inst-central_rom_dir').value = s.central_rom_dirs[0];
+    }
+    if ('has_7zip' in s || 'sevenzip' in s || 'extractor' in s) {
+      renderInstall7ZipBadge('has_7zip' in s ? s.has_7zip : (s.sevenzip ?? s.extractor));
+    }
+    if (s.vps_status) updateVpsCacheStatusUI(s.vps_status);
+    if (s.existing_folder !== undefined) {
+      instState.existing_folder = s.existing_folder || '';
+      instState.mode = instState.existing_folder ? 'upgrade' : (s.mode || 'new');
+    }
+    if (s.folder_name && !instState.folder_touched) {
+      const fnInp = document.getElementById('inst-folder-name');
+      if (fnInp) fnInp.value = s.folder_name;
+    }
+    if (Array.isArray(s.items || s.staged_items)) {
+      instState.items = s.items || s.staged_items;
+    }
+    if (s.vpu_patch_info !== undefined) instState.vpu_patch_info = s.vpu_patch_info;
+    if (s.rom_plan !== undefined) instState.rom_plan = s.rom_plan;
+    if (s.base_vpx_override !== undefined) instState.base_vpx_override = s.base_vpx_override || '';
+    if (Array.isArray(s.available_playlists || s.popper_playlists)) {
+      instState.playlists = s.available_playlists || s.popper_playlists;
+    }
+    if (Array.isArray(s.selected_playlists || s.playlist_ids)) {
+      instState.selected_playlists = new Set((s.selected_playlists || s.playlist_ids).map((x) => Number(x)));
+    }
+    if ('watching' in s) {
+      if (Boolean(s.watching) !== instState.watching) {
+        setInstallWatchPolling(Boolean(s.watching));
+      } else {
+        renderInstallWatcherUI();
+      }
+    }
+    renderInstallModeHeader();
+    renderInstallVpuBanner();
+    renderInstallStagedTable();
+    renderInstallRomAndPlaylists();
+  }
+
+  async function loadInstallSessionStatus() {
+    try {
+      const res = await api('/api/install/session/status');
+      applyInstallSessionData(res);
+    } catch (_e) {}
+  }
+
+  function isGameInstalledIn109(g) {
+    if (!m109Tables.length) return false;
+    const gid = (g.id || g.vps_id || '').toLowerCase();
+    const roms = new Set((g.roms || []).map((r) => String(r).toLowerCase()));
+    return m109Tables.some((t) => {
+      const vs = t.vps_status || {};
+      if (gid && (vs.vps_id || '').toLowerCase() === gid) return true;
+      if (t.rom && roms.has(String(t.rom).toLowerCase())) return true;
+      return false;
+    });
+  }
+
+  function renderInstallVpsResults() {
+    const wrap = document.getElementById('inst-vps-results');
+    if (!wrap) return;
+    const list = instState.vps_results || [];
+    if (!list.length) {
+      wrap.innerHTML = '<div class="muted" style="padding:14px; text-align:center;">No VPS games matched your search.</div>';
+      return;
+    }
+    const selGid = instState.vps_game ? (instState.vps_game.id || '') : '';
+    wrap.innerHTML = list.map((g) => {
+      const gid = g.id || g.vps_id || '';
+      const active = gid === selGid ? 'active' : '';
+      const mfrYr = [g.manufacturer || '', g.year || ''].filter(Boolean).join(' ');
+      const romTxt = Array.isArray(g.roms) && g.roms.length ? g.roms.slice(0, 2).join(', ') : '';
+      const instBadge = isGameInstalledIn109(g) ? '<span class="badge b-ok">Installed</span>' : '';
+      const vpxCnt = g.vpx_count != null ? `<span class="badge b-empty">${g.vpx_count} VPX</span>` : '';
+      return `
+        <button type="button" class="inst-game-row ${active}" data-inst-gid="${esc(gid)}">
+          <div style="min-width:0;">
+            <div><strong>${esc(g.name || gid)}</strong>${mfrYr ? ` <span class="muted">(${esc(mfrYr)})</span>` : ''}</div>
+            ${romTxt ? `<div class="sub">ROM: <code>${esc(romTxt)}</code></div>` : ''}
+          </div>
+          <div class="row" style="gap:5px; flex:0 0 auto;">
+            ${instBadge}${vpxCnt}
+          </div>
+        </button>
+      `;
+    }).join('');
+    wrap.querySelectorAll('.inst-game-row').forEach((btn) => {
+      btn.addEventListener('click', () => loadInstallVpsGame(btn.dataset.instGid || ''));
+    });
+  }
+
+  async function searchInstallVpsCatalog() {
+    const q = (document.getElementById('inst-vps-q')?.value || '').trim();
+    const fmt = (document.getElementById('inst-vps-fmt')?.value || '').trim();
+    const wrap = document.getElementById('inst-vps-results');
+    if (wrap) wrap.innerHTML = '<div class="muted" style="padding:14px; text-align:center;">Searching VPS-DB&hellip;</div>';
+    try {
+      const res = await api(`/api/vps/search?q=${encodeURIComponent(q)}&format=${encodeURIComponent(fmt)}`);
+      instState.vps_results = Array.isArray(res) ? res : (res.results || res.games || []);
+      renderInstallVpsResults();
+    } catch (err) {
+      if (wrap) wrap.innerHTML = `<div style="color:var(--err); padding:12px;">${esc(err.message)}</div>`;
+    }
+  }
+
+  function renderInstallVpuBanner() {
+    const box = document.getElementById('inst-vpu-banner');
+    const stBox = document.getElementById('inst-vpu-status-box');
+    const rel = instState.selected_release;
+    const hasDif = instState.items.some((it) => it.enabled !== false && it.kind === 'vpu_patch');
+    const hasStagedVpx = instState.items.some((it) => it.enabled !== false && it.kind === 'vpx');
+    const pInfo = instState.vpu_patch_info;
+    const showVpu = Boolean((rel && rel.is_vpu_patch) || hasDif || pInfo);
+
+    if (box) {
+      if (!showVpu) {
+        box.style.display = 'none';
+      } else {
+        box.style.display = 'block';
+        const ps = (rel && rel.parent_summary) || null;
+        let parentLine = '';
+        if (ps) {
+          const pAuth = Array.isArray(ps.authors) && ps.authors.length ? ` by ${ps.authors.join(', ')}` : '';
+          const pVer = ps.version ? ` ${formatVerBadge(ps.version)}` : '';
+          parentLine = `<div><strong>Required Base Table:</strong> ${esc(ps.game_name || '')}${esc(pVer)}${esc(pAuth)}${ps.game_id ? ` <button type="button" class="btn-sm" id="btn-inst-open-parent" data-gid="${esc(ps.game_id)}" data-fid="${esc(ps.file_id || '')}">View Base Table</button>` : ''}</div>`;
+        } else {
+          parentLine = '<div><strong>VPU Patch Mode:</strong> A <code>.dif</code> patch requires an unmodified base <code>.vpx</code> file.</div>';
+        }
+        let localLine = '';
+        if (pInfo && pInfo.base_vpx) {
+          const fitBadge = pInfo.size_fits
+            ? '<span class="badge b-ok">Base .vpx size matches</span>'
+            : '<span class="badge b-warn">Size mismatch</span>';
+          localLine = `<div style="margin-top:4px;">Local base: <code>${esc(pInfo.base_vpx)}</code> (${esc(pInfo.base_source || 'local')}) ${fitBadge}</div>`;
+        } else if (hasStagedVpx || instState.base_vpx_override) {
+          localLine = `<div style="margin-top:4px;"><span class="badge b-ok">Base .vpx available locally</span> ${instState.base_vpx_override ? `<code>${esc(instState.base_vpx_override)}</code>` : ''}</div>`;
+        } else if (instState.mode === 'upgrade' && instState.existing_folder) {
+          localLine = '<div style="margin-top:4px;"><span class="badge b-popper">Checks existing table / _previous_versions on preview</span> &mdash; or browse/stage base <code>.vpx</code> if needed.</div>';
+        } else {
+          localLine = '<div style="margin-top:4px;"><span class="badge b-warn">Base .vpx needed</span> Download the base table first or browse for a local base <code>.vpx</code>.</div>';
+        }
+        box.innerHTML = `
+          ${parentLine}
+          ${localLine}
+          <div class="row" style="margin-top:6px;">
+            <button type="button" class="btn-sm" id="btn-inst-browse-base">Browse Base .vpx&hellip;</button>
+          </div>
+        `;
+        box.querySelector('#btn-inst-open-parent')?.addEventListener('click', (ev) => {
+          const gid = ev.currentTarget.dataset.gid || '';
+          const fid = ev.currentTarget.dataset.fid || '';
+          if (gid) loadInstallVpsGame(gid, fid);
+        });
+        box.querySelector('#btn-inst-browse-base')?.addEventListener('click', () => {
+          openFsBrowser('install_base_vpx', 'file');
+        });
+      }
+    }
+
+    if (stBox) {
+      if (pInfo) {
+        stBox.style.display = 'block';
+        stBox.innerHTML = `
+          <div class="row" style="justify-content:space-between;">
+            <strong style="font-size:12px;">VPU Patch Status (${esc(pInfo.dif_name || '')})</strong>
+            ${pInfo.base_vpx ? (pInfo.size_fits ? '<span class="badge b-ok">Ready to Patch</span>' : '<span class="badge b-warn">Size Check Warning</span>') : '<span class="badge b-warn">Base .vpx Missing</span>'}
+          </div>
+          <div class="muted" style="font-size:11.5px; margin-top:3px;">
+            ${pInfo.base_vpx ? `Base: ${esc(pInfo.base_vpx)}` : 'No base .vpx resolved yet.'}
+          </div>
+        `;
+      } else {
+        stBox.style.display = 'none';
+      }
+    }
+  }
+
+  function renderInstallVpsDetail() {
+    const box = document.getElementById('inst-vps-detail');
+    if (!box) return;
+    const g = instState.vps_game;
+    if (!g) {
+      box.style.display = 'none';
+      box.innerHTML = '';
+      return;
+    }
+    box.style.display = 'flex';
+    const mfrYr = [g.manufacturer || '', g.year || ''].filter(Boolean).join(' ');
+    const ipdbLink = g.ipdb_url ? `<a href="${esc(g.ipdb_url)}" target="_blank" rel="noopener" class="muted" style="font-size:11.5px;">IPDB #${esc(g.ipdb_id || '')} &#8599;</a>` : '';
+    const rels = Array.isArray(g.table_files) ? g.table_files : [];
+    const relHtml = rels.length ? rels.map((f) => {
+      const fid = f.file_id || f.id || '';
+      const isSel = fid === instState.selected_file_id;
+      const authors = Array.isArray(f.authors) && f.authors.length ? f.authors.join(', ') : 'Unknown author';
+      const ver = f.version ? formatVerBadge(f.version) : 'no version';
+      const dt = formatEpochDate(f.updated_at) || '—';
+      const patchTag = f.is_vpu_patch ? '<span class="badge b-popper">VPU Patch</span>' : '';
+      const fmtTag = f.table_format ? `<span class="badge b-empty">${esc(f.table_format)}</span>` : '';
+      const feats = Array.isArray(f.features) && f.features.length ? f.features.map((ft) => `<span class="badge b-empty">${esc(ft)}</span>`).join(' ') : '';
+      const urls = Array.isArray(f.urls) ? f.urls : [];
+      const linksHtml = urls.map((u, idx) =>
+        `<a href="${esc(u)}" target="_blank" rel="noopener" class="btn-sm" style="text-decoration:none; display:inline-block; background:var(--card2); border:1px solid var(--border); color:var(--accent); border-radius:6px;">Download${urls.length > 1 ? ` #${idx + 1}` : ''} &#8599;</a>`
+      ).join(' ');
+      return `
+        <div class="inst-rel-card" style="${isSel ? 'border-color:var(--accent);' : ''}">
+          <div class="row" style="justify-content:space-between; gap:6px;">
+            <div>
+              <strong>${esc(authors)}</strong> &middot; <strong>${esc(ver)}</strong> <span class="muted">(${esc(dt)})</span>
+              ${fmtTag} ${patchTag} ${feats}
+            </div>
+            <div class="row" style="gap:5px;">
+              ${linksHtml}
+              <button type="button" class="btn-sm ${isSel ? 'btn-ok' : 'btn-primary'} btn-inst-stage-rel" data-fid="${esc(fid)}">${isSel ? 'Staged ✓' : 'Select &amp; Stage'}</button>
+            </div>
+          </div>
+          ${f.comment ? `<div class="muted" style="font-size:11.5px;">${esc(f.comment)}</div>` : ''}
+        </div>
+      `;
+    }).join('') : '<div class="muted" style="font-size:12px;">No table files listed for this entry.</div>';
+
+    const tabBtns = COMP_TABS.map(([k, lbl]) => {
+      const cnt = Array.isArray(g[k]) ? g[k].length : 0;
+      const active = instState.comp_tab === k ? 'active' : '';
+      return `<button type="button" class="pill ${active}" data-comp-tab="${esc(k)}">${esc(lbl)} (${cnt})</button>`;
+    }).join('');
+    const compItems = Array.isArray(g[instState.comp_tab]) ? g[instState.comp_tab] : [];
+    const compHtml = compItems.length ? compItems.map((it) => {
+      const auth = Array.isArray(it.authors) && it.authors.length ? it.authors.join(', ') : '';
+      const ver = it.version || 'Asset';
+      const dt = formatEpochDate(it.updated_at);
+      const urls = Array.isArray(it.urls) ? it.urls : [];
+      const lnk = urls.map((u, idx) =>
+        `<a href="${esc(u)}" target="_blank" rel="noopener" style="color:var(--accent); font-size:12px;">Download${urls.length > 1 ? ` #${idx + 1}` : ''} &#8599;</a>`
+      ).join(' &middot; ');
+      return `
+        <div class="insp-vps-alt-row">
+          <div>
+            <strong>${esc(ver)}</strong>${auth ? ` <span class="muted">by ${esc(auth)}</span>` : ''}${dt ? ` <span class="muted">(${esc(dt)})</span>` : ''}
+            ${it.comment ? `<div class="muted" style="font-size:11px;">${esc(it.comment)}</div>` : ''}
+          </div>
+          <div>${lnk || '<span class="muted" style="font-size:11px;">No URL</span>'}</div>
+        </div>
+      `;
+    }).join('') : '<div class="muted" style="font-size:12px; padding:4px;">None listed in VPS-DB.</div>';
+
+    box.innerHTML = `
+      <div class="row" style="justify-content:space-between; align-items:flex-start;">
+        <div>
+          <strong style="font-size:14px;">${esc(g.name || g.id)}</strong>
+          ${mfrYr ? `<span class="muted"> (${esc(mfrYr)})</span>` : ''}
+          ${ipdbLink ? ` &middot; ${ipdbLink}` : ''}
+        </div>
+        <code style="font-size:11px;">${esc(g.id || '')}</code>
+      </div>
+      <div style="font-weight:600; font-size:12px; color:var(--muted); text-transform:uppercase;">Table Releases</div>
+      <div style="display:flex; flex-direction:column; gap:6px; max-height:220px; overflow-y:auto;">${relHtml}</div>
+      <div style="font-weight:600; font-size:12px; color:var(--muted); text-transform:uppercase; margin-top:4px;">Companion Resources</div>
+      <div class="inst-comp-tabs">${tabBtns}</div>
+      <div class="inst-comp-list">${compHtml}</div>
+    `;
+
+    box.querySelectorAll('.btn-inst-stage-rel').forEach((b) => {
+      b.addEventListener('click', () => selectInstallRelease(b.dataset.fid || ''));
+    });
+    box.querySelectorAll('[data-comp-tab]').forEach((b) => {
+      b.addEventListener('click', () => {
+        instState.comp_tab = b.dataset.compTab;
+        renderInstallVpsDetail();
+      });
+    });
+  }
+
+  async function selectInstallRelease(fileId) {
+    const g = instState.vps_game;
+    if (!g) return;
+    const rels = Array.isArray(g.table_files) ? g.table_files : [];
+    const rel = rels.find((f) => (f.file_id || f.id) === fileId) || null;
+    instState.selected_file_id = fileId || '';
+    instState.selected_release = rel;
+
+    if (instState.mode !== 'upgrade' && !instState.folder_touched) {
+      const mfrYr = [g.manufacturer || '', g.year || ''].filter(Boolean).join(' ');
+      const suggested = mfrYr ? `${g.name || ''} (${mfrYr})` : (g.name || '');
+      const fnEl = document.getElementById('inst-folder-name');
+      if (fnEl && suggested) fnEl.value = suggested;
+    }
+
+    renderInstallVpsDetail();
+    renderInstallModeHeader();
+    renderInstallVpuBanner();
+
+    const romList = Array.isArray(g.roms) ? g.roms : [];
+    const firstRom = romList[0] ? (romList[0].version || romList[0]) : '';
+    const vpsMeta = {
+      vps_id: g.id || '',
+      vps_file_id: fileId || '',
+      title: g.name || '',
+      manufacturer: g.manufacturer || '',
+      year: g.year ?? null,
+      ipdb_id: g.ipdb_id || '',
+      rom: typeof firstRom === 'string' ? firstRom : '',
+      authors: rel ? (rel.authors || []) : [],
+      version: rel ? (rel.version || '') : '',
+      updated_at: rel ? (rel.updated_at ?? null) : null,
+    };
+    try {
+      const res = await api('/api/install/session/start', {
+        method: 'POST',
+        body: JSON.stringify({
+          mode: instState.mode,
+          existing_folder: instState.existing_folder || '',
+          vps_meta: vpsMeta,
+          selected_release: rel,
+          dest_tables: (document.getElementById('inst-dest_tables')?.value || '').trim(),
+          popper_db: (document.getElementById('inst-popper_db')?.value || '').trim(),
+          popper_media: (document.getElementById('inst-popper_media')?.value || '').trim(),
+          central_rom_dir: (document.getElementById('inst-central_rom_dir')?.value || '').trim(),
+        }),
+      });
+      applyInstallSessionData(res);
+    } catch (_e) {}
+  }
+
+  async function loadInstallVpsGame(gameId, preferredFileId) {
+    if (!gameId) return;
+    const box = document.getElementById('inst-vps-detail');
+    if (box) {
+      box.style.display = 'flex';
+      box.innerHTML = '<div class="muted" style="padding:10px;">Loading VPS game details&hellip;</div>';
+    }
+    try {
+      const res = await api(`/api/vps/game?id=${encodeURIComponent(gameId)}`);
+      instState.vps_game = res.game || res;
+      if (preferredFileId) {
+        await selectInstallRelease(preferredFileId);
+      } else {
+        instState.selected_file_id = '';
+        instState.selected_release = null;
+        renderInstallVpsDetail();
+        renderInstallVpuBanner();
+      }
+      renderInstallVpsResults();
+    } catch (err) {
+      if (box) box.innerHTML = `<div style="color:var(--err); padding:8px;">${esc(err.message)}</div>`;
+    }
+  }
+
+  async function startUpgradeFromManage109(tbl, vpsId, fileId) {
+    const folder = tbl.folder_name || tbl.stem;
+    instState.mode = 'upgrade';
+    instState.existing_folder = folder;
+    instState.folder_touched = false;
+    const fnEl = document.getElementById('inst-folder-name');
+    if (fnEl) fnEl.value = folder;
+    syncInstallInputsFromState();
+    switchTab('install');
+    try {
+      const res = await api('/api/install/session/start', {
+        method: 'POST',
+        body: JSON.stringify({
+          mode: 'upgrade',
+          existing_folder: folder,
+          folder_name: folder,
+          vps_id: vpsId || '',
+          vps_file_id: fileId || '',
+          dest_tables: (document.getElementById('inst-dest_tables')?.value || '').trim(),
+          popper_db: (document.getElementById('inst-popper_db')?.value || '').trim(),
+          popper_media: (document.getElementById('inst-popper_media')?.value || '').trim(),
+          central_rom_dir: (document.getElementById('inst-central_rom_dir')?.value || '').trim(),
+        }),
+      });
+      applyInstallSessionData(res);
+    } catch (_e) {}
+    if (vpsId) {
+      await loadInstallVpsGame(vpsId, fileId || '');
+    } else {
+      renderInstallModeHeader();
+    }
+  }
+
+  function renderInstallStagedTable() {
+    const tbody = document.getElementById('inst-staged-tbody');
+    if (!tbody) return;
+    const items = instState.items || [];
+    if (!items.length) {
+      tbody.innerHTML = '<tr><td colspan="7" class="muted" style="text-align:center; padding:16px;">No files staged yet. Watch Downloads or click <strong>+ Add Local Files / Archives&hellip;</strong></td></tr>';
+      return;
+    }
+    tbody.innerHTML = items.map((it) => {
+      const id = it.id || '';
+      const checked = it.enabled !== false ? 'checked' : '';
+      const kindOpts = INSTALL_KIND_OPTIONS.map(([k, lbl]) =>
+        `<option value="${esc(k)}" ${it.kind === k ? 'selected' : ''}>${esc(lbl)}</option>`
+      ).join('');
+      const showSlot = it.kind === 'media';
+      const slotOpts = INSTALL_MEDIA_SLOTS.map(([k, lbl]) =>
+        `<option value="${esc(k)}" ${(it.slot || '') === k ? 'selected' : ''}>${esc(lbl)}</option>`
+      ).join('');
+      return `
+        <tr data-staged-id="${esc(id)}">
+          <td class="chk-col"><input type="checkbox" class="inst-item-chk" data-item-id="${esc(id)}" ${checked}></td>
+          <td>
+            <div><strong>${esc(it.display_name || '')}</strong></div>
+            ${it.note ? `<div class="sub">${esc(it.note)}</div>` : ''}
+          </td>
+          <td><span class="muted" style="font-size:11.5px;">${esc(it.origin_archive || 'local')}</span></td>
+          <td><select class="inst-item-kind" data-item-id="${esc(id)}">${kindOpts}</select></td>
+          <td>${showSlot ? `<select class="inst-item-slot" data-item-id="${esc(id)}">${slotOpts}</select>` : '<span class="muted" style="font-size:11px;">—</span>'}</td>
+          <td class="size-col"><span class="muted" style="font-size:11.5px;">${fmtBytes(it.size)}</span></td>
+          <td><button type="button" class="btn-sm btn-inst-rm-item" data-item-id="${esc(id)}" title="Remove staged item">&times;</button></td>
+        </tr>
+      `;
+    }).join('');
+
+    const masterChk = document.getElementById('inst-staged-all');
+    if (masterChk) {
+      const enCnt = items.filter((it) => it.enabled !== false).length;
+      masterChk.checked = items.length > 0 && enCnt === items.length;
+      masterChk.indeterminate = enCnt > 0 && enCnt < items.length;
+    }
+
+    tbody.querySelectorAll('.inst-item-chk').forEach((chk) => {
+      chk.addEventListener('change', () => updateStagedItem(chk.dataset.itemId, { enabled: chk.checked }));
+    });
+    tbody.querySelectorAll('.inst-item-kind').forEach((sel) => {
+      sel.addEventListener('change', () => updateStagedItem(sel.dataset.itemId, { kind: sel.value }));
+    });
+    tbody.querySelectorAll('.inst-item-slot').forEach((sel) => {
+      sel.addEventListener('change', () => updateStagedItem(sel.dataset.itemId, { slot: sel.value }));
+    });
+    tbody.querySelectorAll('.btn-inst-rm-item').forEach((btn) => {
+      btn.addEventListener('click', () => updateStagedItem(btn.dataset.itemId, { remove: true }));
+    });
+  }
+
+  async function updateStagedItem(itemId, patch) {
+    if (!itemId) return;
+    if (patch.remove) {
+      instState.items = instState.items.filter((it) => it.id !== itemId);
+    } else {
+      instState.items = instState.items.map((it) => (it.id === itemId ? Object.assign({}, it, patch) : it));
+    }
+    renderInstallVpuBanner();
+    renderInstallStagedTable();
+    try {
+      const res = await api('/api/install/session/update', {
+        method: 'POST',
+        body: JSON.stringify({ item_id: itemId, ...patch }),
+      });
+      applyInstallSessionData(res);
+    } catch (_e) {}
+  }
+
+  function renderInstallRomAndPlaylists() {
+    const romBadge = document.getElementById('inst-rom-badge');
+    const romDetail = document.getElementById('inst-rom-detail');
+    const rp = instState.rom_plan;
+    if (romBadge && romDetail) {
+      if (!rp || !rp.rom) {
+        romBadge.className = 'badge b-empty';
+        romBadge.textContent = 'No ROM detected';
+        romDetail.textContent = '';
+      } else if (rp.missing && rp.missing.length) {
+        romBadge.className = 'badge b-warn';
+        romBadge.textContent = `Missing ROM: ${rp.missing.join(', ')}`;
+        romDetail.textContent = `Required: ${(rp.required || []).join(', ')}`;
+      } else if (rp.found_central && rp.found_central.length) {
+        romBadge.className = 'badge b-ok';
+        romBadge.textContent = `Found in Central ROMs: ${rp.found_central.map((c) => c.name).join(', ')}`;
+        romDetail.textContent = rp.alias_entry ? `Alias: ${rp.alias_entry[0]} -> ${rp.alias_entry[1]}` : '';
+      } else {
+        romBadge.className = 'badge b-ok';
+        romBadge.textContent = `Already present (${(rp.found_local || [rp.rom]).join(', ')})`;
+        romDetail.textContent = '';
+      }
+    }
+
+    const plWrap = document.getElementById('inst-playlists-wrap');
+    if (plWrap) {
+      const list = instState.playlists || [];
+      if (!list.length) {
+        plWrap.innerHTML = '<span class="muted" style="font-size:11.5px;">No static playlists loaded (optional).</span>';
+      } else {
+        plWrap.innerHTML = list.map((pl) => {
+          const pid = Number(pl.id ?? pl.PlayListID);
+          const pname = pl.name || pl.PlayName || `Playlist #${pid}`;
+          const chk = instState.selected_playlists.has(pid) ? 'checked' : '';
+          return `<label class="inst-pl-chip"><input type="checkbox" class="inst-pl-chk" value="${pid}" ${chk}><span>${esc(pname)}</span></label>`;
+        }).join('');
+        plWrap.querySelectorAll('.inst-pl-chk').forEach((c) => {
+          c.addEventListener('change', () => {
+            const id = Number(c.value);
+            if (c.checked) instState.selected_playlists.add(id);
+            else instState.selected_playlists.delete(id);
+          });
+        });
+      }
+    }
+  }
+
+  async function addInstallFiles(paths) {
+    if (!paths || !paths.length) return;
+    hideBanner();
+    try {
+      const res = await api('/api/install/session/add-files', {
+        method: 'POST',
+        body: JSON.stringify({ paths }),
+      });
+      applyInstallSessionData(res);
+      const warns = res.warnings || [];
+      if (warns.length) showBanner(warns.join(' | '), 'info');
+    } catch (err) {
+      showBanner(err.message, 'err');
+    }
+  }
+
+  async function setInstallBaseVpx(path) {
+    instState.base_vpx_override = path || '';
+    renderInstallVpuBanner();
+    try {
+      const res = await api('/api/install/session/update', {
+        method: 'POST',
+        body: JSON.stringify({ base_vpx_override: instState.base_vpx_override }),
+      });
+      applyInstallSessionData(res);
+    } catch (_e) {}
+  }
+
+  function collectInstallSessionPayload() {
+    const g = instState.vps_game;
+    const rel = instState.selected_release;
+    const romList = g && Array.isArray(g.roms) ? g.roms : [];
+    const firstRom = romList[0] ? (romList[0].version || romList[0]) : '';
+    const vpsMeta = g ? {
+      vps_id: g.id || '',
+      vps_file_id: instState.selected_file_id || '',
+      title: g.name || '',
+      manufacturer: g.manufacturer || '',
+      year: g.year ?? null,
+      ipdb_id: g.ipdb_id || '',
+      rom: typeof firstRom === 'string' ? firstRom : '',
+      authors: rel ? (rel.authors || []) : [],
+      version: rel ? (rel.version || '') : '',
+      updated_at: rel ? (rel.updated_at ?? null) : null,
+    } : {};
+    const cRom = (document.getElementById('inst-central_rom_dir')?.value || '').trim();
+    return {
+      dest_tables: (document.getElementById('inst-dest_tables')?.value || '').trim(),
+      downloads_dir: (document.getElementById('inst-downloads_dir')?.value || '').trim(),
+      central_rom_dirs: cRom ? [cRom] : [],
+      popper_db: (document.getElementById('inst-popper_db')?.value || '').trim(),
+      popper_media: (document.getElementById('inst-popper_media')?.value || '').trim(),
+      folder_name: (document.getElementById('inst-folder-name')?.value || '').trim(),
+      existing_folder: instState.existing_folder || '',
+      keep_original_vpx_name: Boolean(document.getElementById('inst-keep-vpx-name')?.checked),
+      base_vpx_override: instState.base_vpx_override || '',
+      vps_meta: vpsMeta,
+      update_popper: Boolean(document.getElementById('inst-update-popper')?.checked),
+      sync_media_to_popper: Boolean(document.getElementById('inst-sync-popper-media')?.checked),
+      popper_playlists: Array.from(instState.selected_playlists),
+      items: instState.items.map((it) => ({
+        id: it.id,
+        enabled: it.enabled !== false,
+        kind: it.kind,
+        slot: it.slot || '',
+      })),
+    };
+  }
+
+  function renderInstallPreviewModal(plan) {
+    const detEl = document.getElementById('install-preview-details');
+    const subEl = document.getElementById('install-preview-sub');
+    const goBtn = document.getElementById('btn-install-confirm-go');
+    if (!detEl) return;
+
+    const p = plan || {};
+    if (subEl) {
+      subEl.textContent = `${p.is_upgrade ? 'Upgrade' : 'Install'} into ${p.dest_dir || p.folder_name || ''}`;
+    }
+    const acts = Array.isArray(p.actions) ? p.actions : [];
+    const warns = Array.isArray(p.warnings) ? p.warnings : [];
+    const vpu = p.vpu_patch_info || null;
+    const pop = p.popper_preview || null;
+    const rp = p.rom_plan || null;
+    if (rp) {
+      instState.rom_plan = rp;
+      renderInstallRomAndPlaylists();
+    }
+    if (vpu) {
+      instState.vpu_patch_info = vpu;
+      renderInstallVpuBanner();
+    }
+
+    const actClsMap = {
+      COPY: 'act-copy',
+      COPY_DIR: 'act-copy',
+      ARCHIVE: 'act-archive',
+      ARCHIVE_BASE: 'act-archive',
+      VPU_PATCH: 'act-patch',
+      PAC_CONVERT: 'act-patch',
+      WRITE_ALIAS: 'act-create',
+      WRITE_INFO: 'act-info',
+    };
+    const actsHtml = acts.length
+      ? `<ul class="xfer-list">${acts.map((a) => {
+          const cls = actClsMap[a.action] || 'act-copy';
+          return `<li><span class="act ${cls}">${esc(a.action || '')}</span> <code>${esc(a.dest || '')}</code> <span class="muted">&mdash; ${esc(a.note || '')}</span></li>`;
+        }).join('')}</ul>`
+      : '<div class="muted">No file actions planned.</div>';
+
+    const warnsHtml = warns.length
+      ? `<div class="insp-alert" style="margin:8px 0;"><strong>Warnings:</strong><ul>${warns.map((w) => `<li>${esc(w)}</li>`).join('')}</ul></div>`
+      : '';
+
+    const vpuHtml = vpu
+      ? `<div style="margin-top:6px;"><strong>VPU Patch:</strong> <code>${esc(vpu.dif_name || '')}</code> + base <code>${esc(vpu.base_vpx || 'missing')}</code> (${vpu.size_fits ? 'size verified' : 'check base size'})</div>`
+      : '';
+
+    const popHtml = pop
+      ? `<div style="margin-top:6px;"><strong>Popper DB:</strong> <code>${esc(pop.action || 'upsert')}</code> &mdash; ${esc(pop.game_name || p.folder_name || '')}</div>`
+      : '';
+
+    detEl.innerHTML = `
+      <div><strong>Table Folder:</strong> <code>${esc(p.folder_name || '')}</code> &middot; <strong>VPX:</strong> <code>${esc(p.vpx_filename || '')}</code>${p.rom ? ` &middot; <strong>ROM:</strong> <code>${esc(p.rom)}</code>` : ''}</div>
+      ${vpuHtml}
+      ${popHtml}
+      ${warnsHtml}
+      <div style="margin-top:8px;"><strong>Planned Operations (${acts.length}):</strong></div>
+      <div style="max-height:36vh; overflow-y:auto;">${actsHtml}</div>
+    `;
+    if (goBtn) goBtn.disabled = acts.length === 0;
+  }
+
+  async function openInstallPreviewModal() {
+    hideBanner();
+    const modal = document.getElementById('install-preview-modal');
+    const detEl = document.getElementById('install-preview-details');
+    const goBtn = document.getElementById('btn-install-confirm-go');
+    if (detEl) detEl.innerHTML = '<div class="muted">Building dry-run install plan&hellip;</div>';
+    if (goBtn) goBtn.disabled = true;
+    modal.classList.add('open');
+    try {
+      const payload = collectInstallSessionPayload();
+      const res = await api('/api/install/session/preview', {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      });
+      const plan = res.plan || res;
+      instState.last_plan = plan;
+      renderInstallPreviewModal(plan);
+    } catch (err) {
+      if (detEl) detEl.innerHTML = `<div style="color:var(--err);">${esc(err.message)}</div>`;
+    }
+  }
+
+  document.getElementById('btn-inst-vps-search')?.addEventListener('click', searchInstallVpsCatalog);
+  document.getElementById('inst-vps-q')?.addEventListener('keydown', (ev) => {
+    if (ev.key === 'Enter') { ev.preventDefault(); searchInstallVpsCatalog(); }
+  });
+  document.getElementById('inst-vps-fmt')?.addEventListener('change', searchInstallVpsCatalog);
+  document.getElementById('inst-folder-name')?.addEventListener('input', () => {
+    instState.folder_touched = true;
+  });
+  document.getElementById('btn-inst-local-only')?.addEventListener('click', async () => {
+    instState.vps_game = null;
+    instState.selected_file_id = '';
+    instState.selected_release = null;
+    instState.mode = instState.existing_folder ? 'upgrade' : 'new';
+    renderInstallVpsDetail();
+    renderInstallVpsResults();
+    renderInstallModeHeader();
+    renderInstallVpuBanner();
+    try {
+      await api('/api/install/session/start', {
+        method: 'POST',
+        body: JSON.stringify({ mode: instState.mode, existing_folder: instState.existing_folder || '', local_only: true }),
+      });
+    } catch (_e) {}
+  });
+  document.getElementById('btn-inst-clear')?.addEventListener('click', async () => {
+    setInstallWatchPolling(false);
+    instState.mode = 'new';
+    instState.existing_folder = '';
+    instState.vps_game = null;
+    instState.selected_file_id = '';
+    instState.selected_release = null;
+    instState.items = [];
+    instState.base_vpx_override = '';
+    instState.vpu_patch_info = null;
+    instState.rom_plan = null;
+    instState.folder_touched = false;
+    instState.last_plan = null;
+    const fnEl = document.getElementById('inst-folder-name');
+    if (fnEl) fnEl.value = '';
+    renderInstallModeHeader();
+    renderInstallVpsDetail();
+    renderInstallVpuBanner();
+    renderInstallStagedTable();
+    renderInstallRomAndPlaylists();
+    try {
+      await api('/api/install/session/clear', { method: 'POST', body: '{}' });
+    } catch (_e) {}
+  });
+  document.getElementById('btn-inst-watch-toggle')?.addEventListener('click', async () => {
+    const nextWatch = !instState.watching;
+    const dlDir = (document.getElementById('inst-downloads_dir')?.value || '').trim();
+    try {
+      const res = await api('/api/install/session/watch', {
+        method: 'POST',
+        body: JSON.stringify({ watching: nextWatch, downloads_dir: dlDir }),
+      });
+      setInstallWatchPolling(res.watching !== undefined ? Boolean(res.watching) : nextWatch);
+      applyInstallSessionData(res);
+    } catch (err) {
+      showBanner(err.message, 'err');
+    }
+  });
+  document.getElementById('btn-inst-add-files')?.addEventListener('click', () => {
+    openFsBrowser('install_add_file', 'file');
+  });
+  document.getElementById('inst-staged-all')?.addEventListener('change', async (ev) => {
+    const en = Boolean(ev.target.checked);
+    instState.items = instState.items.map((it) => Object.assign({}, it, { enabled: en }));
+    renderInstallStagedTable();
+    try {
+      await api('/api/install/session/update', {
+        method: 'POST',
+        body: JSON.stringify({ enable_all: en }),
+      });
+    } catch (_e) {}
+  });
+  document.getElementById('btn-inst-preview')?.addEventListener('click', openInstallPreviewModal);
+  document.getElementById('btn-install-preview-cancel')?.addEventListener('click', () => {
+    document.getElementById('install-preview-modal').classList.remove('open');
+  });
+  document.getElementById('btn-install-confirm-go')?.addEventListener('click', async () => {
+    const btn = document.getElementById('btn-install-confirm-go');
+    btn.disabled = true;
+    btn.textContent = 'Installing…';
+    try {
+      const payload = collectInstallSessionPayload();
+      const res = await api('/api/install/session/execute', {
+        method: 'POST',
+        body: JSON.stringify({ ...payload, plan: instState.last_plan || undefined }),
+      });
+      document.getElementById('install-preview-modal').classList.remove('open');
+      setInstallWatchPolling(false);
+      const warns = res.warnings || [];
+      showBanner(
+        `Installed "${res.folder_name || payload.folder_name}" (${(res.copied_files || []).length} file(s) written${res.popper_pending ? ', Popper DB update deferred' : ''}).${warns.length ? ' Note: ' + warns[0] : ''}`,
+        warns.length ? 'info' : 'ok'
+      );
+      if (res.scan) {
+        renderM109Table(res.scan);
+      } else if (m109Tables.length > 0) {
+        runM109Scan().catch(() => {});
+      }
+      await loadInstallSessionStatus();
+    } catch (err) {
+      showBanner(err.message, 'err');
+    } finally {
+      btn.disabled = false;
+      btn.textContent = 'Confirm & Install';
+    }
+  });
+
+  // ---- Two-Way Media Sync Modal ----
+  let msyncCtx = {
+    stems: [],
+    plan: null,
+    selectedIds: new Set(),
+  };
+
+  function msyncDirectionBadge(item) {
+    const act = item.action || '';
+    if (act === 'copy_to_109') return '<span class="badge b-popper">Popper &rarr; 10.9</span>';
+    if (act === 'copy_to_popper') return '<span class="badge b-ok">10.9 &rarr; Popper</span>';
+    if (act === 'in_sync') return '<span class="badge b-empty">In Sync</span>';
+    if (act === 'update_info') return '<span class="badge b-popper">Popper &rarr; .info</span>';
+    if (act === 'update_popper_db') return '<span class="badge b-ok">.info &rarr; Popper DB</span>';
+    return `<span class="badge b-empty">${esc(act || 'skipped')}</span>`;
+  }
+
+  function msyncIsActionable(item) {
+    return ['copy_to_109', 'copy_to_popper', 'update_info', 'update_popper_db'].includes(item.action);
+  }
+
+  function updateMediaSyncApplyButton() {
+    const btn = document.getElementById('btn-msync-apply');
+    if (!btn) return;
+    const items = (msyncCtx.plan && msyncCtx.plan.items) || [];
+    const cnt = items.filter((it) => msyncIsActionable(it) && msyncCtx.selectedIds.has(it.id)).length;
+    btn.disabled = cnt === 0;
+    btn.textContent = cnt > 0 ? `Apply Selected Sync (${cnt})` : 'Apply Selected Sync';
+  }
+
+  function renderMediaSyncPreview(plan) {
+    msyncCtx.plan = plan || null;
+    const items = (plan && plan.items) || [];
+    const sum = (plan && plan.summary) || {};
+    const sumEl = document.getElementById('msync-summary');
+    const warnEl = document.getElementById('msync-warnings');
+    const tbody = document.getElementById('msync-tbody');
+
+    msyncCtx.selectedIds = new Set(items.filter(msyncIsActionable).map((it) => it.id));
+
+    if (sumEl) {
+      sumEl.innerHTML = `
+        <span class="badge b-popper">&rarr; VPX 10.9: ${Number(sum.to_109 || 0)}</span>
+        <span class="badge b-ok">&rarr; Popper: ${Number(sum.to_popper || 0)}</span>
+        <span class="badge b-warn">Conflicts: ${Number(sum.conflicts || 0)}</span>
+        <span class="badge b-empty">In Sync: ${Number(sum.in_sync || 0)}</span>
+        ${sum.upgrades ? `<span class="badge b-popper">Upgrades: ${Number(sum.upgrades)}</span>` : ''}
+        <span class="muted" style="font-size:11.5px;">${Number(plan.tables_scanned || 0)} table(s) scanned</span>
+      `;
+    }
+    if (warnEl) {
+      const warns = (plan && plan.warnings) || [];
+      warnEl.innerHTML = warns.length
+        ? `<div class="insp-alert">${warns.map((w) => `<div>${esc(w)}</div>`).join('')}</div>`
+        : '';
+    }
+    if (!tbody) return;
+    if (!items.length) {
+      tbody.innerHTML = '<tr><td colspan="5" class="muted" style="text-align:center; padding:18px;">No media or metadata differences found for the selected table(s).</td></tr>';
+      updateMediaSyncApplyButton();
+      return;
+    }
+
+    tbody.innerHTML = items.map((it) => {
+      const actionable = msyncIsActionable(it);
+      const chk = actionable && msyncCtx.selectedIds.has(it.id) ? 'checked' : '';
+      const dis = actionable ? '' : 'disabled';
+      const conflictTag = it.is_conflict ? ' <span class="badge b-warn">Conflict</span>' : '';
+      const upgTag = (it.superseded_paths && it.superseded_paths.length) ? ' <span class="badge b-popper">Archive old</span>' : '';
+      const popTime = formatEpochDateTime(it.popper_mtime);
+      const vpxTime = formatEpochDateTime(it.vpx_mtime);
+      const popInfo = it.popper_path ? `Popper: <code>${esc(it.popper_path)}</code>${it.popper_size != null ? ` (${fmtBytes(it.popper_size)})` : ''}${popTime ? ` [${esc(popTime)}]` : ''}` : '';
+      const vpxInfo = it.vpx_path ? `10.9: <code>${esc(it.vpx_path)}</code>${it.vpx_size != null ? ` (${fmtBytes(it.vpx_size)})` : ''}${vpxTime ? ` [${esc(vpxTime)}]` : ''}` : '';
+      const destInfo = (!popInfo || !vpxInfo) && it.dest_path ? `Dest: <code>${esc(it.dest_path)}</code>` : '';
+      return `
+        <tr>
+          <td class="chk-col"><input type="checkbox" class="msync-row-chk" data-id="${esc(it.id)}" ${chk} ${dis}></td>
+          <td><strong>${esc(it.table_folder || it.table_stem || '')}</strong></td>
+          <td><code>${esc(it.vpx_prefix || it.slot || '')}</code></td>
+          <td>${msyncDirectionBadge(it)}${conflictTag}${upgTag}<div class="sub">${esc(it.reason || '')}</div></td>
+          <td style="font-size:11.5px;">
+            ${popInfo ? `<div>${popInfo}</div>` : ''}
+            ${vpxInfo ? `<div>${vpxInfo}</div>` : ''}
+            ${destInfo ? `<div>${destInfo}</div>` : ''}
+          </td>
+        </tr>
+      `;
+    }).join('');
+
+    const allChk = document.getElementById('msync-chk-all');
+    if (allChk) {
+      const actCnt = items.filter(msyncIsActionable).length;
+      allChk.checked = actCnt > 0;
+      allChk.indeterminate = false;
+    }
+
+    tbody.querySelectorAll('.msync-row-chk').forEach((chk) => {
+      chk.addEventListener('change', () => {
+        if (chk.checked) msyncCtx.selectedIds.add(chk.dataset.id);
+        else msyncCtx.selectedIds.delete(chk.dataset.id);
+        updateMediaSyncApplyButton();
+      });
+    });
+    updateMediaSyncApplyButton();
+  }
+
+  async function refreshMediaSyncPreview() {
+    const tbody = document.getElementById('msync-tbody');
+    if (tbody) tbody.innerHTML = '<tr><td colspan="5" class="muted" style="text-align:center; padding:18px;">Scanning Popper &harr; VPX 10.9 media&hellip;</td></tr>';
+    document.getElementById('btn-msync-apply').disabled = true;
+    try {
+      const res = await api('/api/manage109/media-sync/preview', {
+        method: 'POST',
+        body: JSON.stringify({
+          stems: msyncCtx.stems,
+          direction: document.getElementById('msync-direction').value,
+          conflict_policy: document.getElementById('msync-policy').value,
+          archive_superseded: Boolean(document.getElementById('msync-archive-superseded').checked),
+          include_metadata: Boolean(document.getElementById('msync-include-meta').checked),
+        }),
+      });
+      renderMediaSyncPreview(res.plan || res);
+    } catch (err) {
+      if (tbody) tbody.innerHTML = `<tr><td colspan="5" style="color:var(--err); padding:14px;">${esc(err.message)}</td></tr>`;
+    }
+  }
+
+  function openMediaSyncModal(stems) {
+    msyncCtx = { stems: Array.isArray(stems) ? stems : [], plan: null, selectedIds: new Set() };
+    const sub = document.getElementById('media-sync-sub');
+    if (sub) {
+      sub.textContent = msyncCtx.stems.length === 1
+        ? `Comparing POPMedia and VPX 10.9 medias/ for "${msyncCtx.stems[0]}".`
+        : `Comparing POPMedia and VPX 10.9 medias/ across ${msyncCtx.stems.length} table(s).`;
+    }
+    document.getElementById('media-sync-modal').classList.add('open');
+    refreshMediaSyncPreview();
+  }
+
+  document.getElementById('btn-msync-refresh')?.addEventListener('click', refreshMediaSyncPreview);
+  ['msync-direction', 'msync-policy', 'msync-archive-superseded', 'msync-include-meta'].forEach((id) => {
+    document.getElementById(id)?.addEventListener('change', refreshMediaSyncPreview);
+  });
+  document.getElementById('msync-chk-all')?.addEventListener('change', (ev) => {
+    const items = (msyncCtx.plan && msyncCtx.plan.items) || [];
+    items.forEach((it) => {
+      if (!msyncIsActionable(it)) return;
+      if (ev.target.checked) msyncCtx.selectedIds.add(it.id);
+      else msyncCtx.selectedIds.delete(it.id);
+    });
+    document.querySelectorAll('#msync-tbody .msync-row-chk:not(:disabled)').forEach((c) => {
+      c.checked = ev.target.checked;
+    });
+    updateMediaSyncApplyButton();
+  });
+  document.getElementById('btn-msync-cancel')?.addEventListener('click', () => {
+    document.getElementById('media-sync-modal').classList.remove('open');
+  });
+  document.getElementById('btn-msync-apply')?.addEventListener('click', async () => {
+    const btn = document.getElementById('btn-msync-apply');
+    btn.disabled = true;
+    btn.textContent = 'Syncing…';
+    try {
+      const res = await api('/api/manage109/media-sync/execute', {
+        method: 'POST',
+        body: JSON.stringify({
+          selected_ids: Array.from(msyncCtx.selectedIds),
+          stems: msyncCtx.stems,
+          direction: document.getElementById('msync-direction').value,
+          conflict_policy: document.getElementById('msync-policy').value,
+          archive_superseded: Boolean(document.getElementById('msync-archive-superseded').checked),
+          include_metadata: Boolean(document.getElementById('msync-include-meta').checked),
+        }),
+      });
+      document.getElementById('media-sync-modal').classList.remove('open');
+      const r = res.result || res;
+      if (res.scan) renderM109Table(res.scan);
+      else if (m109Tables.length > 0) runM109Scan().catch(() => {});
+      showBanner(
+        `Media sync complete (to 10.9: ${r.copied_to_109 || 0}, to Popper: ${r.copied_to_popper || 0}, archived: ${r.archived_count || 0}, failed: ${r.failed_count || 0}).`,
+        (r.failed_count || 0) ? 'warn' : 'ok'
+      );
+    } catch (err) {
+      showBanner(err.message, 'err');
+      updateMediaSyncApplyButton();
     }
   });
 
