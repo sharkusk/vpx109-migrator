@@ -2230,6 +2230,7 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
     if (mode === 'manage') {
       syncManageInputsFromState();
       if (typeof refreshVpsStatusDisplay === 'function') refreshVpsStatusDisplay();
+      if (typeof tryLoadM109Cached === 'function') tryLoadM109Cached();
     } else if (mode === 'install') {
       if (typeof syncInstallInputsFromState === 'function') syncInstallInputsFromState();
       if (typeof refreshVpsStatusDisplay === 'function') refreshVpsStatusDisplay();
@@ -3207,10 +3208,39 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
     syncDependentScanOptions();
   });
 
-  async function runM109Scan() {
+  let m109AutoCacheDest = '';
+
+  async function tryLoadM109Cached() {
+    if (m109Tables.length > 0) return;
+    const dest = (document.getElementById('m109-dest_tables')?.value || '').trim();
+    if (!dest || m109AutoCacheDest === dest) return;
+    m109AutoCacheDest = dest;
+    try {
+      const res = await api('/api/manage109/scan', {
+        method: 'POST',
+        body: JSON.stringify({
+          dest_tables: dest,
+          popper_media: (document.getElementById('m109-popper_media')?.value || '').trim(),
+          popper_db: (document.getElementById('m109-popper_db')?.value || '').trim(),
+          dmd_origin: (document.getElementById('m109-dmd_origin')?.value || '').trim(),
+          cabinet_profile: (document.getElementById('m109-cabinet-profile')?.value || '3-screen'),
+          cached_only: true,
+        }),
+      });
+      if (res && res.loaded && Array.isArray(res.tables) && res.tables.length > 0 && m109Tables.length === 0) {
+        renderM109Table(res);
+        showBanner(`Loaded ${res.counts.total} cached table(s) from previous scan — click Rescan to check for disk changes.`, 'info');
+      }
+    } catch (_err) {
+      // Ignore quietly when dest folder doesn't exist yet or has no cache
+    }
+  }
+
+  async function runM109Scan(opts) {
+    const forceFull = Boolean(opts && opts.forceFull);
     hideBanner();
     const btn = document.getElementById('btn-m109-scan');
-    if (btn) { btn.disabled = true; btn.textContent = 'Scanning...'; }
+    if (btn) { btn.disabled = true; btn.textContent = forceFull ? 'Full Rescanning...' : 'Scanning...'; }
     try {
       const res = await api('/api/manage109/scan', {
         method: 'POST',
@@ -3220,6 +3250,7 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
           popper_db: document.getElementById('m109-popper_db').value.trim(),
           dmd_origin: document.getElementById('m109-dmd_origin').value.trim(),
           cabinet_profile: (document.getElementById('m109-cabinet-profile')?.value || '3-screen'),
+          force_full: forceFull,
           async: true,
         }),
       });
@@ -3230,7 +3261,13 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
         pollJob();
       } else {
         renderM109Table(res);
-        showBanner(`Scanned ${res.counts.total} table(s) in ${res.dest_tables}.`, 'ok');
+        const st = res.scan_stats || {};
+        const msg = forceFull
+          ? `Full rescan complete: ${res.counts.total} table(s) in ${res.dest_tables}.`
+          : (st.cached > 0
+            ? `Scanned ${res.counts.total} table(s) (${st.scanned || 0} updated, ${st.cached} cached).`
+            : `Scanned ${res.counts.total} table(s) in ${res.dest_tables}.`);
+        showBanner(msg, 'ok');
         if (btn) { btn.disabled = false; btn.textContent = 'Scan 10.9 Tables'; }
       }
     } catch (err) {
@@ -3286,8 +3323,9 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
     }
   }
 
-  document.getElementById('btn-m109-scan')?.addEventListener('click', runM109Scan);
-  document.getElementById('btn-m109-rescan')?.addEventListener('click', runM109Scan);
+  document.getElementById('btn-m109-scan')?.addEventListener('click', () => runM109Scan());
+  document.getElementById('btn-m109-rescan')?.addEventListener('click', () => runM109Scan());
+  document.getElementById('btn-m109-full-rescan')?.addEventListener('click', () => runM109Scan({ forceFull: true }));
   document.getElementById('btn-m109-toggle-setup')?.addEventListener('click', () => setM109SetupDrawer(!m109SetupOpen));
   document.getElementById('btn-m109-cancel')?.addEventListener('click', async () => {
     try { await api('/api/cancel', { method: 'POST', body: '{}' }); } catch (_e) {}

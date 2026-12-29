@@ -4377,13 +4377,16 @@ def run_self_test() -> int:
         # TableInfo/* is deferred from bulk scan (lazy-loaded on-demand in VPS Match modal)
         assert mm_st.vpx_info == {}, mm_st.vpx_info
 
-        # 21b-2. Persistent scan metadata cache hit & invalidation
+        # 21b-2. Two-tier persistent scan cache (Tier 1 snapshot + Tier 2 binary meta)
         from .. import manage109 as _m109_mod
         cache_file = _m109_mod.default_scan_cache_path(v13_dest)
+        snap_file = _m109_mod.default_scan_snapshot_path(v13_dest)
         assert cache_file.is_file(), f"expected scan cache at {cache_file}"
+        assert snap_file.is_file(), f"expected scan snapshot cache at {snap_file}"
         _orig_extract = _m109_mod.extract_script
         _orig_b2s_insp = _m109_mod.directb2s_inspect
-        _call_counts = {"vpx": 0, "b2s": 0}
+        _orig_lp_chk = _m109_mod.check_tree_path_lengths
+        _call_counts = {"vpx": 0, "b2s": 0, "walk": 0}
 
         def _counting_extract(*a, **kw):
             _call_counts["vpx"] += 1
@@ -4393,15 +4396,37 @@ def run_self_test() -> int:
             _call_counts["b2s"] += 1
             return _orig_b2s_insp(*a, **kw)
 
+        def _counting_lp_chk(*a, **kw):
+            _call_counts["walk"] += 1
+            return _orig_lp_chk(*a, **kw)
+
         _m109_mod.extract_script = _counting_extract
         _m109_mod.directb2s_inspect = _counting_b2s_insp
+        _m109_mod.check_tree_path_lengths = _counting_lp_chk
         try:
-            # Second scan on unchanged files must hit cache (0 VPX / 0 B2S re-parses)
-            mm_cached = scan_109_tables(v13_dest, v13_ctx, only=[mm_folder_name])
+            # Second scan on unchanged files hits Tier 1 snapshot (0 VPX, 0 B2S, 0 os.walk)
+            st_hit: dict = {}
+            mm_cached = scan_109_tables(v13_dest, v13_ctx, only=[mm_folder_name], stats_out=st_hit)
             assert len(mm_cached) == 1 and mm_cached[0].rom == mm_st.rom == "mm_109c", mm_cached
-            assert _call_counts == {"vpx": 0, "b2s": 0}, f"expected cache hit, got {_call_counts}"
+            assert st_hit == {"total": 1, "cached": 1, "scanned": 0, "force_full": 0}, st_hit
+            assert _call_counts == {"vpx": 0, "b2s": 0, "walk": 0}, f"expected snapshot hit, got {_call_counts}"
 
-            # Updating .directb2s size invalidates ONLY the B2S cache entry
+            # load_cached_109_tables restores immediately with live Popper/VPS refresh
+            v13_ctx.popper_109_stems = {mm_folder_name.casefold()}
+            loaded_cached = _m109_mod.load_cached_109_tables(v13_dest, v13_ctx)
+            assert len(loaded_cached) == 1 and loaded_cached[0].in_popper_109 is True, loaded_cached
+            assert _call_counts == {"vpx": 0, "b2s": 0, "walk": 0}, _call_counts
+            v13_ctx.popper_109_stems = None
+
+            # Modifying .ini invalidates Tier 1 snapshot but still hits Tier 2 binary cache
+            ini_mm = mm_dir / f"{mm_folder_name}.ini"
+            ini_mm.write_text("[ScoreView]\nPriority.B2S = 40\n; updated\n", encoding="utf-8")
+            st_ini: dict = {}
+            mm_re_ini = scan_109_tables(v13_dest, v13_ctx, only=[mm_folder_name], stats_out=st_ini)
+            assert len(mm_re_ini) == 1 and st_ini["scanned"] == 1 and st_ini["cached"] == 0, st_ini
+            assert _call_counts == {"vpx": 0, "b2s": 0, "walk": 1}, f"expected Tier 2 hit on .ini edit, got {_call_counts}"
+
+            # Updating .directb2s size invalidates ONLY the B2S binary cache entry
             b2s_mm = mm_dir / f"{mm_folder_name}.directb2s"
             b2s_mm.write_text(
                 '<DirectB2SData Version="1.3"><DMDType Value="3" /><DMDImage Value="AAAA" /></DirectB2SData>',
@@ -4409,18 +4434,26 @@ def run_self_test() -> int:
             )
             mm_re_b2s = scan_109_tables(v13_dest, v13_ctx, only=[mm_folder_name])
             assert len(mm_re_b2s) == 1 and mm_re_b2s[0].b2s_has_3rd_dmd is True, mm_re_b2s[0]
-            assert _call_counts == {"vpx": 0, "b2s": 1}, f"expected B2S-only reparse, got {_call_counts}"
+            assert _call_counts == {"vpx": 0, "b2s": 1, "walk": 2}, f"expected B2S-only reparse, got {_call_counts}"
 
-            # Adding a local scripts/*.vbs invalidates ONLY the VPX cache entry
+            # Adding a local scripts/*.vbs invalidates ONLY the VPX binary cache entry
             (mm_dir / "scripts").mkdir(exist_ok=True)
             (mm_dir / "scripts" / "helper.vbs").write_text("' helper include\n", encoding="utf-8")
             mm_re_vpx = scan_109_tables(v13_dest, v13_ctx, only=[mm_folder_name])
             assert len(mm_re_vpx) == 1 and mm_re_vpx[0].rom == "mm_109c", mm_re_vpx[0]
-            assert _call_counts == {"vpx": 1, "b2s": 1}, f"expected VPX-only reparse, got {_call_counts}"
+            assert _call_counts == {"vpx": 1, "b2s": 1, "walk": 3}, f"expected VPX-only reparse, got {_call_counts}"
+
+            # force_full=True bypasses BOTH Tier 1 and Tier 2 caches
+            st_full: dict = {}
+            mm_full = scan_109_tables(v13_dest, v13_ctx, only=[mm_folder_name], force_full=True, stats_out=st_full)
+            assert len(mm_full) == 1 and st_full == {"total": 1, "cached": 0, "scanned": 1, "force_full": 1}, st_full
+            assert _call_counts == {"vpx": 2, "b2s": 2, "walk": 4}, f"expected full reparse, got {_call_counts}"
         finally:
             _m109_mod.extract_script = _orig_extract
             _m109_mod.directb2s_inspect = _orig_b2s_insp
-            # Restore original B2S & clean up scripts/ for downstream tests
+            _m109_mod.check_tree_path_lengths = _orig_lp_chk
+            # Restore original files & clean up scripts/ for downstream tests
+            (mm_dir / f"{mm_folder_name}.ini").write_text("[ScoreView]\nPriority.B2S = 40\n", encoding="utf-8")
             (mm_dir / f"{mm_folder_name}.directb2s").write_text(
                 '<DirectB2SData Version="1.3"><DMDType Value="0" /></DirectB2SData>',
                 encoding="utf-8",

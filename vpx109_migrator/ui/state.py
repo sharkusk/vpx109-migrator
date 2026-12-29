@@ -1698,6 +1698,7 @@ class MigratorAppState:
         tables: list[core.Table109Status],
         ctx: core.Manage109Context,
         ini_check: core.Vpx109IniCheckResult | None = None,
+        scan_stats: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         counts: dict[str, int] = {
             "total": len(tables),
@@ -1764,6 +1765,7 @@ class MigratorAppState:
             "downloads_dir": str(dl_dir),
             "central_rom_dir": str(rom_dir) if rom_dir is not None else "",
             "popper_playlists": core.list_popper_playlists(popper_db),
+            "scan_stats": dict(scan_stats) if scan_stats is not None else None,
         }
 
     def _prepare_manage109_scan(
@@ -1827,6 +1829,8 @@ class MigratorAppState:
         *,
         progress_cb: Any = None,
         cancel_check: Any = None,
+        force_full: bool = False,
+        cached_only: bool = False,
     ) -> dict[str, Any] | None:
         with self.lock:
             opts_snap = dict(self.options)
@@ -1848,10 +1852,39 @@ class MigratorAppState:
             default_nodmd_bg=Path(def_nodmd_raw) if def_nodmd_raw else None,
             default_dmd_rect=core.parse_rect_4(opts_snap.get("default_dmd_rect")),
             nixie_layout_folder=Path(nlf_raw) if nlf_raw else None,
+            skip_media_index=cached_only,
         )
-        tables = core.scan_109_tables(dest, ctx, progress_cb=progress_cb, cancel_check=cancel_check)
-        if cancel_check is not None and cancel_check():
-            return None
+        scan_stats: dict[str, Any] = {}
+        if cached_only:
+            tables = core.load_cached_109_tables(dest, ctx)
+            if not tables:
+                return {"loaded": False, "dest_tables": str(dest)}
+            scan_stats = {
+                "total": len(tables),
+                "cached": len(tables),
+                "scanned": 0,
+                "force_full": False,
+                "from_cache_only": True,
+            }
+        else:
+            raw_stats: dict[str, int] = {}
+            tables = core.scan_109_tables(
+                dest,
+                ctx,
+                progress_cb=progress_cb,
+                cancel_check=cancel_check,
+                force_full=force_full,
+                stats_out=raw_stats,
+            )
+            if cancel_check is not None and cancel_check():
+                return None
+            scan_stats = {
+                "total": int(raw_stats.get("total", len(tables))),
+                "cached": int(raw_stats.get("cached", 0)),
+                "scanned": int(raw_stats.get("scanned", len(tables))),
+                "force_full": bool(force_full),
+                "from_cache_only": False,
+            }
         ini_check: core.Vpx109IniCheckResult | None = None
         try:
             dof_chk = self.last_dof_check
@@ -1894,7 +1927,10 @@ class MigratorAppState:
                 self.last_vpx109_ini_check = ini_check
                 self.last_dest = dest
 
-        return self._manage109_summary(dest, tables, ctx, ini_check)
+        summary = self._manage109_summary(dest, tables, ctx, ini_check, scan_stats=scan_stats)
+        if cached_only:
+            summary["loaded"] = True
+        return summary
 
     def manage109_scan(
         self,
@@ -1904,6 +1940,8 @@ class MigratorAppState:
         popper_db: str | None = None,
         dmd_origin: str | None = None,
         cabinet_profile: str | None = None,
+        force_full: bool = False,
+        cached_only: bool = False,
     ) -> dict[str, Any]:
         """Scan ``10.9/Tables`` directly (no 10.8 source tables required)."""
         params = self._prepare_manage109_scan(
@@ -1913,7 +1951,7 @@ class MigratorAppState:
             dmd_origin=dmd_origin,
             cabinet_profile=cabinet_profile,
         )
-        summary = self._run_manage109_scan_core(*params)
+        summary = self._run_manage109_scan_core(*params, force_full=force_full, cached_only=cached_only)
         assert summary is not None
         return summary
 
@@ -1925,6 +1963,7 @@ class MigratorAppState:
         popper_db: str | None = None,
         dmd_origin: str | None = None,
         cabinet_profile: str | None = None,
+        force_full: bool = False,
     ) -> dict[str, Any]:
         """Start an asynchronous Manage 10.9 table scan with live job progress."""
         params = self._prepare_manage109_scan(
@@ -1947,14 +1986,14 @@ class MigratorAppState:
                 "current": 0,
                 "total": 0,
                 "current_item": "Discovering 10.9 table folders...",
-                "message": "Scanning VPX 10.9 tables...",
+                "message": "Running full VPX 10.9 rescan..." if force_full else "Scanning VPX 10.9 tables...",
                 "error": "",
                 "result": None,
             }
 
         thread = threading.Thread(
             target=self._run_manage109_scan_worker,
-            args=(job_id, params),
+            args=(job_id, params, force_full),
             daemon=True,
         )
         thread.start()
@@ -1964,6 +2003,7 @@ class MigratorAppState:
         self,
         job_id: int,
         params: tuple[Path, str, str, str, str, str, Path | None, str],
+        force_full: bool = False,
     ) -> None:
         dest = params[0]
 
@@ -1979,6 +2019,7 @@ class MigratorAppState:
                 *params,
                 progress_cb=_on_progress,
                 cancel_check=self.cancel_event.is_set,
+                force_full=force_full,
             )
             if self.cancel_event.is_set() or summary is None:
                 with self.lock:
@@ -1987,13 +2028,22 @@ class MigratorAppState:
                     self.job["message"] = "10.9 scan cancelled."
                 return
             total_found = int((summary.get("counts") or {}).get("total", 0))
+            st = summary.get("scan_stats") or {}
+            cached_n = int(st.get("cached", 0))
+            scanned_n = int(st.get("scanned", total_found))
+            if force_full:
+                msg = f"Full rescan complete: {total_found} table(s) in {dest}."
+            elif cached_n > 0:
+                msg = f"Scanned {total_found} table(s) ({scanned_n} updated, {cached_n} cached)."
+            else:
+                msg = f"Scanned {total_found} table(s) in {dest}."
             with self.lock:
                 self.job["status"] = "done"
                 self.job["current"] = total_found
                 self.job["total"] = total_found
                 self.job["current_item"] = ""
                 self.job["result"] = summary
-                self.job["message"] = f"Scanned {total_found} table(s) in {dest}."
+                self.job["message"] = msg
         except Exception as exc:
             traceback.print_exc()
             with self.lock:

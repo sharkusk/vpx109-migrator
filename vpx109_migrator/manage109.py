@@ -288,11 +288,25 @@ def _read_pup_dmd_rect(pup_dir: Path, cw: int, ch: int) -> tuple[int, int, int, 
 
 SCAN_META_CACHE_SCHEMA = 1
 SCAN_META_CACHE_FILENAME = "scan_meta_cache.json"
+SCAN_SNAPSHOT_CACHE_SCHEMA = 1
+SCAN_SNAPSHOT_CACHE_FILENAME = "scan_snapshot_cache.json"
+_PUP_FP_CONTROL_FILES = (
+    "screens.pup",
+    "playlists.pup",
+    "triggers.pup",
+    "displays.pup",
+    FULLDMD_PUP_MARKER,
+)
 
 
 def default_scan_cache_path(dest_tables: Path) -> Path:
     """Return ``<dest_tables.parent>/_cache/scan_meta_cache.json``."""
     return default_vps_cache_dir(dest_tables) / SCAN_META_CACHE_FILENAME
+
+
+def default_scan_snapshot_path(dest_tables: Path) -> Path:
+    """Return ``<dest_tables.parent>/_cache/scan_snapshot_cache.json``."""
+    return default_vps_cache_dir(dest_tables) / SCAN_SNAPSHOT_CACHE_FILENAME
 
 
 def _load_scan_meta_cache(dest_tables: Path) -> dict[str, dict[str, Any]]:
@@ -327,10 +341,62 @@ def _save_scan_meta_cache(dest_tables: Path, cache: dict[str, dict[str, Any]]) -
         pass
 
 
-def _snapshot_dir_entries(table_dir: Path) -> tuple[dict[str, Path], dict[str, Path]]:
-    """Read ``table_dir`` once via ``os.scandir`` into ``(files_ci, dirs_ci)`` maps."""
+def _load_scan_snapshot_cache(dest_tables: Path) -> dict[str, Any]:
+    """Load persisted per-table ``Table109Status`` snapshot cache."""
+    path = default_scan_snapshot_path(dest_tables)
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {"schema": SCAN_SNAPSHOT_CACHE_SCHEMA, "context_sig": None, "tables": {}}
+    if not isinstance(raw, dict) or raw.get("schema") != SCAN_SNAPSHOT_CACHE_SCHEMA:
+        return {"schema": SCAN_SNAPSHOT_CACHE_SCHEMA, "context_sig": None, "tables": {}}
+    tbls = raw.get("tables")
+    return {
+        "schema": SCAN_SNAPSHOT_CACHE_SCHEMA,
+        "context_sig": raw.get("context_sig") if isinstance(raw.get("context_sig"), dict) else None,
+        "tables": dict(tbls) if isinstance(tbls, dict) else {},
+    }
+
+
+def _save_scan_snapshot_cache(dest_tables: Path, snap: dict[str, Any]) -> None:
+    """Atomically persist per-table scan snapshot cache; ignore read-only errors."""
+    path = default_scan_snapshot_path(dest_tables)
+    payload = {
+        "schema": SCAN_SNAPSHOT_CACHE_SCHEMA,
+        "context_sig": snap.get("context_sig"),
+        "tables": snap.get("tables") or {},
+    }
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        _atomic_write_bytes(path, json.dumps(payload, separators=(",", ":")).encode("utf-8"))
+    except OSError:
+        pass
+
+
+def _manage109_context_sig(ctx: Manage109Context) -> dict[str, Any]:
+    """Compact signature of global display/cabinet settings that influence table classification."""
+    nd = ctx.nixie_defaults
+    return {
+        "cabinet_profile": normalize_cabinet_profile(ctx.cabinet_profile),
+        "pup_off_fallback": bool(ctx.pup_off_fallback),
+        "topper_on_sv": ctx.topper_on_sv,
+        "default_cutout": list(ctx.default_cutout),
+        "global_dmd_active": bool(nd is not None and nd.has_dmd_default and nd.ini_matches),
+        "global_nodmd_active": bool(nd is not None and nd.has_nodmd_default),
+        "global_dmd_rect": list(nd.dmd_rect) if (nd is not None and nd.dmd_rect is not None) else None,
+        "popper_media_path": str(ctx.popper_media_path).casefold() if ctx.popper_media_path is not None else "",
+        "dmd_overrides_count": len(ctx.dmd_overrides),
+    }
+
+
+def _snapshot_dir_entries_with_stats(
+    table_dir: Path,
+) -> tuple[dict[str, Path], dict[str, Path], dict[str, tuple[int, int]], dict[str, int]]:
+    """Read ``table_dir`` once via ``os.scandir`` into file/dir maps plus cached stat metadata."""
     files_ci: dict[str, Path] = {}
     dirs_ci: dict[str, Path] = {}
+    file_stats: dict[str, tuple[int, int]] = {}
+    dir_mtimes: dict[str, int] = {}
     try:
         with os.scandir(table_dir) as it:
             for entry in it:
@@ -338,13 +404,370 @@ def _snapshot_dir_entries(table_dir: Path) -> tuple[dict[str, Path], dict[str, P
                 try:
                     if entry.is_dir():
                         dirs_ci[key] = Path(entry.path)
+                        dir_mtimes[key] = int(entry.stat().st_mtime_ns)
                     elif entry.is_file():
                         files_ci[key] = Path(entry.path)
+                        st = entry.stat()
+                        file_stats[key] = (int(st.st_size), int(st.st_mtime_ns))
                 except OSError:
                     continue
     except OSError:
         pass
+    return files_ci, dirs_ci, file_stats, dir_mtimes
+
+
+def _snapshot_dir_entries(table_dir: Path) -> tuple[dict[str, Path], dict[str, Path]]:
+    """Read ``table_dir`` once via ``os.scandir`` into ``(files_ci, dirs_ci)`` maps."""
+    files_ci, dirs_ci, _fs, _dm = _snapshot_dir_entries_with_stats(table_dir)
     return files_ci, dirs_ci
+
+
+def _stat_pair_or_none(path: Path) -> list[int] | None:
+    try:
+        st = path.stat()
+        return [int(st.st_size), int(st.st_mtime_ns)]
+    except OSError:
+        return None
+
+
+def _compute_table_fingerprint(
+    vpx_name: str,
+    file_stats: dict[str, tuple[int, int]],
+    dir_mtimes: dict[str, int],
+    dir_subdirs: dict[str, Path],
+) -> dict[str, Any]:
+    """Compute a fast, non-recursive change fingerprint for one 10.9 table folder."""
+    top_files = [[k, file_stats[k][0], file_stats[k][1]] for k in sorted(file_stats)]
+    top_dirs = [[k, dir_mtimes[k]] for k in sorted(dir_mtimes)]
+
+    pup_fp: list[Any] = []
+    pv_dir = dir_subdirs.get("pupvideos")
+    if pv_dir is not None:
+        try:
+            with os.scandir(pv_dir) as it:
+                pv_subs: list[tuple[str, int, Path]] = []
+                for entry in it:
+                    try:
+                        if entry.is_dir():
+                            pv_subs.append((entry.name.casefold(), int(entry.stat().st_mtime_ns), Path(entry.path)))
+                    except OSError:
+                        continue
+            pv_subs.sort(key=lambda r: r[0])
+            for sub_ci, sub_mt, sub_p in pv_subs:
+                ctrl: list[Any] = []
+                for fn in _PUP_FP_CONTROL_FILES:
+                    sp = _stat_pair_or_none(sub_p / fn)
+                    if sp is not None:
+                        ctrl.append([fn, sp[0], sp[1]])
+                for fd_name in ("FullDMD", "FullDMD_VPX109"):
+                    fd_p = sub_p / fd_name
+                    try:
+                        if fd_p.is_dir():
+                            ctrl.append([fd_name.casefold(), int(fd_p.stat().st_mtime_ns)])
+                    except OSError:
+                        pass
+                pup_fp.append([sub_ci, sub_mt, ctrl])
+        except OSError:
+            pass
+
+    pm_fp: list[Any] = []
+    pm_dir = dir_subdirs.get("pinmame")
+    if pm_dir is not None:
+        al_sp = _stat_pair_or_none(pm_dir / "alias.txt")
+        if al_sp is not None:
+            pm_fp.append(["alias.txt", al_sp[0], al_sp[1]])
+        roms_p = pm_dir / "roms"
+        try:
+            if roms_p.is_dir():
+                pm_fp.append(["roms", int(roms_p.stat().st_mtime_ns)])
+        except OSError:
+            pass
+
+    scripts_fp: list[Any] = []
+    sc_dir = dir_subdirs.get("scripts")
+    if sc_dir is not None:
+        try:
+            with os.scandir(sc_dir) as it:
+                for entry in it:
+                    try:
+                        if entry.is_file() and entry.name.casefold().endswith(".vbs"):
+                            st = entry.stat()
+                            scripts_fp.append([entry.name.casefold(), int(st.st_size), int(st.st_mtime_ns)])
+                    except OSError:
+                        continue
+            scripts_fp.sort(key=lambda r: r[0])
+        except OSError:
+            pass
+
+    color_fp: list[Any] = []
+    for c_key in ("serum", "vni"):
+        c_dir = dir_subdirs.get(c_key)
+        if c_dir is None:
+            continue
+        c_entries: list[Any] = []
+        try:
+            with os.scandir(c_dir) as it:
+                for entry in it:
+                    try:
+                        st = entry.stat()
+                        is_d = entry.is_dir()
+                        c_entries.append([entry.name.casefold(), is_d, 0 if is_d else int(st.st_size), int(st.st_mtime_ns)])
+                    except OSError:
+                        continue
+            c_entries.sort(key=lambda r: r[0])
+        except OSError:
+            pass
+        color_fp.append([c_key, c_entries])
+
+    return {
+        "vpx": vpx_name.casefold(),
+        "files": top_files,
+        "dirs": top_dirs,
+        "pup": pup_fp,
+        "pm": pm_fp,
+        "scripts": scripts_fp,
+        "color": color_fp,
+    }
+
+
+def _encode_cached_path(path: Path | None, table_dir: Path) -> list[str] | None:
+    if path is None:
+        return None
+    try:
+        rel = path.relative_to(table_dir)
+        return ["rel", rel.as_posix()]
+    except ValueError:
+        return ["abs", str(path)]
+
+
+def _decode_cached_path(spec: Any, table_dir: Path) -> Path | None:
+    if not isinstance(spec, list) or len(spec) != 2:
+        return None
+    kind, val = spec[0], spec[1]
+    if not isinstance(val, str) or not val:
+        return None
+    if kind == "rel":
+        return table_dir / Path(*val.split("/"))
+    if kind == "abs":
+        return Path(val)
+    return None
+
+
+def _table_status_to_cache_dict(tbl: Table109Status) -> dict[str, Any]:
+    """Serialize ``Table109Status`` into a portable JSON-compatible dict."""
+    tdir = tbl.table_dir
+    return {
+        "stem": tbl.stem,
+        "folder_name": tbl.folder_name or tdir.name,
+        "vpx_name": tbl.vpx.name,
+        "companion_stem": tbl.companion_stem,
+        "rom": tbl.rom,
+        "uses_vpinmame": bool(tbl.uses_vpinmame),
+        "is_native_pupdmd": bool(tbl.is_native_pupdmd),
+        "has_dmd": bool(tbl.has_dmd),
+        "dmd_visible": bool(tbl.dmd_visible),
+        "has_colorization": bool(tbl.has_colorization),
+        "colorization_kind": tbl.colorization_kind,
+        "b2s_has_3rd_dmd": bool(tbl.b2s_has_3rd_dmd),
+        "b2s_can_overlay": bool(tbl.b2s_can_overlay),
+        "b2s_self_contained": bool(tbl.b2s_self_contained),
+        "b2s_duplicate_bg_dmd": bool(tbl.b2s_duplicate_bg_dmd),
+        "b2s_has_backglass_scores": bool(tbl.b2s_has_backglass_scores),
+        "scoreview_mode": tbl.scoreview_mode,
+        "nix_has_dmd": tbl.nix_has_dmd,
+        "nix_bg_source": tbl.nix_bg_source,
+        "pup_off_mode": tbl.pup_off_mode,
+        "pup_off_supported": bool(tbl.pup_off_supported),
+        "b2s_fallback_capable": bool(tbl.b2s_fallback_capable),
+        "ini_priorities": tbl.ini_priorities,
+        "b2s_overlay_state": tbl.b2s_overlay_state,
+        "b2s_path": _encode_cached_path(tbl.b2s_path, tdir),
+        "b2s_dmd_img_size": list(tbl.b2s_dmd_img_size) if tbl.b2s_dmd_img_size is not None else None,
+        "pup_dir": _encode_cached_path(tbl.pup_dir, tdir),
+        "pup_is_generated": bool(tbl.pup_is_generated),
+        "has_nix": bool(tbl.has_nix),
+        "has_info": bool(tbl.has_info),
+        "has_pac_only": bool(tbl.has_pac_only),
+        "pac_files": [_encode_cached_path(p, tdir) for p in tbl.pac_files],
+        "long_path_count": int(tbl.long_path_count),
+        "max_path_len": int(tbl.max_path_len),
+        "media_count": int(tbl.media_count),
+        "bg_media": _encode_cached_path(tbl.bg_media, tdir),
+        "bg_media_kind": tbl.bg_media_kind,
+        "bg_media_source": tbl.bg_media_source,
+        "needs_attention": bool(tbl.needs_attention),
+        "attention_reason": tbl.attention_reason,
+        "fix_details": list(tbl.fix_details),
+        "notes": list(tbl.notes),
+        "dmd_targets": tbl.dmd_targets,
+        "scoreview_preview": tbl.scoreview_preview,
+        "info_meta": tbl.info_meta,
+        "vpx_mtime": int(tbl.vpx_mtime),
+        "vpx_size": int(tbl.vpx_size),
+    }
+
+
+def _table_status_from_cache_dict(
+    data: Any,
+    dest_tables: Path,
+    *,
+    table_dir: Path | None = None,
+    vpx: Path | None = None,
+) -> Table109Status | None:
+    """Reconstruct ``Table109Status`` from cached snapshot data."""
+    if not isinstance(data, dict):
+        return None
+    folder_name = str(data.get("folder_name") or "").strip()
+    vpx_name = str(data.get("vpx_name") or "").strip()
+    stem = str(data.get("stem") or "").strip()
+    if not folder_name or not vpx_name or not stem:
+        return None
+    tdir = table_dir if table_dir is not None else (dest_tables / folder_name)
+    vpx_path = vpx if vpx is not None else (tdir / vpx_name)
+    raw_sz = data.get("b2s_dmd_img_size")
+    b2s_sz: tuple[int, int] | None = (
+        (int(raw_sz[0]), int(raw_sz[1]))
+        if isinstance(raw_sz, list) and len(raw_sz) == 2
+        else None
+    )
+    pac_list: list[Path] = []
+    for spec in data.get("pac_files") or ():
+        p = _decode_cached_path(spec, tdir)
+        if p is not None:
+            pac_list.append(p)
+    raw_ini = data.get("ini_priorities")
+    ini_priorities = raw_ini if isinstance(raw_ini, dict) else {}
+    raw_targets = data.get("dmd_targets")
+    dmd_targets = raw_targets if isinstance(raw_targets, dict) else {}
+    raw_prev = data.get("scoreview_preview")
+    sv_prev = raw_prev if isinstance(raw_prev, dict) else None
+    raw_info = data.get("info_meta")
+    info_meta = raw_info if isinstance(raw_info, dict) else {}
+    raw_nix_dmd = data.get("nix_has_dmd")
+    nix_has_dmd = bool(raw_nix_dmd) if raw_nix_dmd is not None else None
+    return Table109Status(
+        stem=stem,
+        table_dir=tdir,
+        vpx=vpx_path,
+        folder_name=folder_name,
+        companion_stem=str(data.get("companion_stem") or stem),
+        rom=str(data.get("rom") or ""),
+        uses_vpinmame=bool(data.get("uses_vpinmame")),
+        is_native_pupdmd=bool(data.get("is_native_pupdmd")),
+        has_dmd=bool(data.get("has_dmd", True)),
+        dmd_visible=bool(data.get("dmd_visible", True)),
+        has_colorization=bool(data.get("has_colorization")),
+        colorization_kind=str(data.get("colorization_kind") or ""),
+        b2s_has_3rd_dmd=bool(data.get("b2s_has_3rd_dmd")),
+        b2s_can_overlay=bool(data.get("b2s_can_overlay")),
+        b2s_self_contained=bool(data.get("b2s_self_contained")),
+        b2s_duplicate_bg_dmd=bool(data.get("b2s_duplicate_bg_dmd")),
+        b2s_has_backglass_scores=bool(data.get("b2s_has_backglass_scores")),
+        scoreview_mode=str(data.get("scoreview_mode") or "plain"),
+        nix_has_dmd=nix_has_dmd,
+        nix_bg_source=str(data.get("nix_bg_source") or ""),
+        pup_off_mode=str(data.get("pup_off_mode") or "same"),
+        pup_off_supported=bool(data.get("pup_off_supported")),
+        b2s_fallback_capable=bool(data.get("b2s_fallback_capable")),
+        ini_priorities=ini_priorities,
+        b2s_overlay_state=str(data.get("b2s_overlay_state") or "none"),
+        b2s_path=_decode_cached_path(data.get("b2s_path"), tdir),
+        b2s_dmd_img_size=b2s_sz,
+        pup_dir=_decode_cached_path(data.get("pup_dir"), tdir),
+        pup_is_generated=bool(data.get("pup_is_generated")),
+        has_nix=bool(data.get("has_nix")),
+        has_info=bool(data.get("has_info")),
+        has_pac_only=bool(data.get("has_pac_only")),
+        pac_files=pac_list,
+        long_path_count=int(data.get("long_path_count") or 0),
+        max_path_len=int(data.get("max_path_len") or 0),
+        media_count=int(data.get("media_count") or 0),
+        bg_media=_decode_cached_path(data.get("bg_media"), tdir),
+        bg_media_kind=str(data.get("bg_media_kind") or ""),
+        bg_media_source=str(data.get("bg_media_source") or ""),
+        in_popper_109=None,
+        needs_attention=bool(data.get("needs_attention")),
+        attention_reason=str(data.get("attention_reason") or ""),
+        fix_details=[str(x) for x in (data.get("fix_details") or ())],
+        notes=[str(x) for x in (data.get("notes") or ())],
+        dmd_targets=dmd_targets,
+        scoreview_preview=sv_prev,
+        vpx_info={},
+        info_meta=info_meta,
+        vps_status={},
+        vpx_mtime=int(data.get("vpx_mtime") or 0),
+        vpx_size=int(data.get("vpx_size") or 0),
+    )
+
+
+def _refresh_live_status_fields(tbl: Table109Status, ctx: Manage109Context) -> None:
+    """Re-evaluate fast in-memory VPS & Popper status fields on a cached ``Table109Status``."""
+    folder_name = tbl.folder_name or tbl.table_dir.name
+    st_rec = (
+        ctx.migration_state.get(folder_name.casefold())
+        or ctx.migration_state.get(tbl.stem.casefold())
+        or {}
+    )
+    info_meta = tbl.info_meta or {}
+    vps_id_val = str(info_meta.get("vps_id") or st_rec.get("vps_id") or "").strip()
+    vps_fid_val = str(info_meta.get("vps_file_id") or st_rec.get("vps_file_id") or "").strip()
+    vps_ver_val = str(info_meta.get("version") or st_rec.get("vps_version") or "").strip()
+    vps_upd_val = info_meta.get("updated_at")
+    if vps_upd_val is None and st_rec.get("vps_updated_at") is not None:
+        try:
+            vps_upd_val = int(st_rec["vps_updated_at"])
+        except (TypeError, ValueError):
+            vps_upd_val = None
+    vps_manual_val = bool(info_meta.get("manual_version") or st_rec.get("vps_manual_version"))
+    tbl.vps_status = evaluate_table_vps_status(
+        ctx.vps_catalog,
+        vps_id=vps_id_val,
+        vps_file_id=vps_fid_val,
+        installed_version=vps_ver_val,
+        installed_updated_at=vps_upd_val,
+        manual_version=vps_manual_val,
+        exclude_vpu_patch=ctx.vps_exclude_vpu_patch,
+        exclude_vr_only=ctx.vps_exclude_vr_only,
+    )
+    if ctx.popper_109_stems is not None:
+        tbl.in_popper_109 = (
+            tbl.stem.casefold() in ctx.popper_109_stems
+            or folder_name.casefold() in ctx.popper_109_stems
+        )
+    else:
+        tbl.in_popper_109 = None
+
+
+def load_cached_109_tables(
+    dest_tables: Path,
+    ctx: Manage109Context,
+) -> list[Table109Status]:
+    """Load previously scanned ``Table109Status`` rows from disk cache without walking ``dest_tables``.
+
+    Returns an empty list if no compatible snapshot cache exists yet.
+    """
+    if not dest_tables.is_dir():
+        return []
+    snap = _load_scan_snapshot_cache(dest_tables)
+    saved_ctx = snap.get("context_sig")
+    if not isinstance(saved_ctx, dict):
+        return []
+    if saved_ctx.get("cabinet_profile") != normalize_cabinet_profile(ctx.cabinet_profile):
+        return []
+    snap_tables = snap.get("tables")
+    if not isinstance(snap_tables, dict) or not snap_tables:
+        return []
+    loaded: list[Table109Status] = []
+    for entry in snap_tables.values():
+        if not isinstance(entry, dict):
+            continue
+        tbl = _table_status_from_cache_dict(entry.get("status"), dest_tables)
+        if tbl is None:
+            continue
+        _refresh_live_status_fields(tbl, ctx)
+        loaded.append(tbl)
+    loaded.sort(key=lambda t: ((t.folder_name or t.table_dir.name).casefold(), t.stem.casefold()))
+    return loaded
 
 
 def _resolve_companion_file(
@@ -519,6 +942,7 @@ def build_manage109_context(
     default_dmd_rect: tuple[int, int, int, int] | None = None,
     nixie_layout_folder: Path | None = None,
     vpx109_ini_path: Path | None = None,
+    skip_media_index: bool = False,
 ) -> Manage109Context:
     """Load optional cabinet display, Popper media, centralized Nixie defaults, and Popper 10.9 DB metadata."""
     profile = normalize_cabinet_profile(cabinet_profile)
@@ -586,7 +1010,7 @@ def build_manage109_context(
         ctx.dmd_mon, ctx.dmd_global, ctx.pinup_dmd_rect, ctx.dmd_origin
     )
 
-    if popper_media is not None and popper_media.is_dir():
+    if (not skip_media_index) and popper_media is not None and popper_media.is_dir():
         try:
             ctx.media_index = index_media(popper_media)
         except Exception:
@@ -788,8 +1212,18 @@ def scan_109_tables(
     only: Sequence[str] = (),
     progress_cb: Callable[[int, int, str], None] | None = None,
     cancel_check: Callable[[], bool] | None = None,
+    force_full: bool = False,
+    stats_out: dict[str, int] | None = None,
 ) -> list[Table109Status]:
-    """Inspect all migrated or newly-added table folders in ``dest_tables``."""
+    """Inspect all migrated or newly-added table folders in ``dest_tables``.
+
+    Uses a two-tier disk cache under ``<dest_tables.parent>/_cache/``:
+      1. ``scan_snapshot_cache.json``: full per-table status cache validated by a fast
+         non-recursive directory/file fingerprint (re-evaluates VPS & Popper status live).
+      2. ``scan_meta_cache.json``: binary ``.vpx`` script & ``.directb2s`` inspection cache
+         validated by ``(size, mtime_ns)`` when lightweight companion files change.
+    Pass ``force_full=True`` to bypass both caches and re-inspect everything from disk.
+    """
     only_set = {s.casefold() for s in only if s}
     discovered = [
         (table_dir, vpx)
@@ -798,12 +1232,24 @@ def scan_109_tables(
     ]
     total = len(discovered)
     results: list[Table109Status] = []
-    scan_cache = _load_scan_meta_cache(dest_tables)
+    scan_cache = {"vpx": {}, "b2s": {}} if (force_full and not only_set) else _load_scan_meta_cache(dest_tables)
     vpx_cache = scan_cache["vpx"]
     b2s_cache = scan_cache["b2s"]
     seen_vpx_keys: set[str] = set()
     seen_b2s_keys: set[str] = set()
     cache_dirty = False
+
+    cur_ctx_sig = _manage109_context_sig(ctx)
+    snap_cache = _load_scan_snapshot_cache(dest_tables)
+    snap_ctx_matches = (not force_full) and (snap_cache.get("context_sig") == cur_ctx_sig)
+    snap_tables: dict[str, Any] = snap_cache["tables"] if (snap_ctx_matches or only_set) else {}
+    if not snap_ctx_matches and not only_set:
+        snap_cache["context_sig"] = cur_ctx_sig
+        snap_cache["tables"] = snap_tables
+    seen_snap_keys: set[str] = set()
+    snap_dirty = False
+    cached_count = 0
+    scanned_count = 0
     cancelled = False
 
     for idx, (table_dir, vpx) in enumerate(discovered, start=1):
@@ -815,17 +1261,48 @@ def scan_109_tables(
             progress_cb(idx, total, stem)
 
         folder_name = table_dir.name
-        dir_files, dir_subdirs = _snapshot_dir_entries(table_dir)
+        dir_files, dir_subdirs, dir_file_stats, dir_mtimes = _snapshot_dir_entries_with_stats(table_dir)
+        snap_key = folder_name.casefold()
+        seen_snap_keys.add(snap_key)
+        table_fp = _compute_table_fingerprint(vpx.name, dir_file_stats, dir_mtimes, dir_subdirs)
 
-        try:
-            vpx_stat = vpx.stat()
-            vpx_mtime = int(vpx_stat.st_mtime * 1000)
-            vpx_mtime_ns = int(vpx_stat.st_mtime_ns)
-            vpx_size = int(vpx_stat.st_size)
-        except OSError:
-            vpx_mtime = 0
-            vpx_mtime_ns = 0
-            vpx_size = 0
+        if snap_ctx_matches:
+            snap_entry = snap_tables.get(snap_key)
+            if isinstance(snap_entry, dict) and snap_entry.get("fp") == table_fp:
+                cached_tbl = _table_status_from_cache_dict(
+                    snap_entry.get("status"),
+                    dest_tables,
+                    table_dir=table_dir,
+                    vpx=vpx,
+                )
+                if cached_tbl is not None:
+                    ext_bg_ok = True
+                    if cached_tbl.bg_media_source == "popmedia" and cached_tbl.bg_media is not None:
+                        ext_bg_ok = cached_tbl.bg_media.is_file()
+                    if ext_bg_ok:
+                        _refresh_live_status_fields(cached_tbl, ctx)
+                        seen_vpx_keys.add(f"{folder_name}/{vpx.name}".casefold())
+                        if cached_tbl.b2s_path is not None:
+                            seen_b2s_keys.add(f"{folder_name}/{cached_tbl.b2s_path.name}".casefold())
+                        results.append(cached_tbl)
+                        cached_count += 1
+                        continue
+
+        vpx_st_pair = dir_file_stats.get(vpx.name.casefold())
+        if vpx_st_pair is not None:
+            vpx_size = vpx_st_pair[0]
+            vpx_mtime_ns = vpx_st_pair[1]
+            vpx_mtime = int(vpx_mtime_ns // 1_000_000)
+        else:
+            try:
+                vpx_stat = vpx.stat()
+                vpx_mtime = int(vpx_stat.st_mtime * 1000)
+                vpx_mtime_ns = int(vpx_stat.st_mtime_ns)
+                vpx_size = int(vpx_stat.st_size)
+            except OSError:
+                vpx_mtime = 0
+                vpx_mtime_ns = 0
+                vpx_size = 0
 
         local_scripts: dict[str, Path] = {}
         scripts_sig: list[list[Any]] = []
@@ -860,7 +1337,7 @@ def scan_109_tables(
 
         vpx_cache_key = f"{folder_name}/{vpx.name}".casefold()
         seen_vpx_keys.add(vpx_cache_key)
-        cached_vpx = vpx_cache.get(vpx_cache_key)
+        cached_vpx = None if force_full else vpx_cache.get(vpx_cache_key)
         if (
             vpx_size > 0
             and isinstance(cached_vpx, dict)
@@ -976,14 +1453,19 @@ def scan_109_tables(
         if b2s_exists:
             b2s_cache_key = f"{folder_name}/{b2s_cand.name}".casefold()
             seen_b2s_keys.add(b2s_cache_key)
-            try:
-                b2s_stat = b2s_cand.stat()
-                b2s_size = int(b2s_stat.st_size)
-                b2s_mtime_ns = int(b2s_stat.st_mtime_ns)
-            except OSError:
-                b2s_size = 0
-                b2s_mtime_ns = 0
-            cached_b2s = b2s_cache.get(b2s_cache_key)
+            b2s_st_pair = dir_file_stats.get(b2s_cand.name.casefold())
+            if b2s_st_pair is not None:
+                b2s_size = b2s_st_pair[0]
+                b2s_mtime_ns = b2s_st_pair[1]
+            else:
+                try:
+                    b2s_stat = b2s_cand.stat()
+                    b2s_size = int(b2s_stat.st_size)
+                    b2s_mtime_ns = int(b2s_stat.st_mtime_ns)
+                except OSError:
+                    b2s_size = 0
+                    b2s_mtime_ns = 0
+            cached_b2s = None if force_full else b2s_cache.get(b2s_cache_key)
             if (
                 b2s_size > 0
                 and isinstance(cached_b2s, dict)
@@ -1740,6 +2222,12 @@ def scan_109_tables(
             }
         tbl_obj.scoreview_preview = sv_prev
         results.append(tbl_obj)
+        scanned_count += 1
+        snap_tables[snap_key] = {
+            "fp": table_fp,
+            "status": _table_status_to_cache_dict(tbl_obj),
+        }
+        snap_dirty = True
 
     if not only_set and not cancelled:
         stale_vpx = [k for k in vpx_cache if k not in seen_vpx_keys]
@@ -1750,8 +2238,26 @@ def scan_109_tables(
         for k in stale_b2s:
             del b2s_cache[k]
             cache_dirty = True
-    if cache_dirty:
+        stale_snap = [k for k in snap_tables if k not in seen_snap_keys]
+        for k in stale_snap:
+            del snap_tables[k]
+            snap_dirty = True
+        if snap_cache.get("context_sig") != cur_ctx_sig:
+            snap_cache["context_sig"] = cur_ctx_sig
+            snap_dirty = True
+    if cache_dirty or (force_full and not only_set and not cancelled):
         _save_scan_meta_cache(dest_tables, scan_cache)
+    if snap_dirty:
+        if snap_cache.get("context_sig") is None:
+            snap_cache["context_sig"] = cur_ctx_sig
+        snap_cache["tables"] = snap_tables
+        _save_scan_snapshot_cache(dest_tables, snap_cache)
+
+    if stats_out is not None:
+        stats_out["total"] = len(results)
+        stats_out["cached"] = cached_count
+        stats_out["scanned"] = scanned_count
+        stats_out["force_full"] = 1 if force_full else 0
 
     return results
 

@@ -816,6 +816,24 @@ def run_ui_self_test() -> int:
             mb_sugg = post_json("/api/manage109/vps-suggest", {"stem": "Monster Bash (Williams 1998)"})
             assert mb_sugg.get("vpx_info", {}).get("TableName") == "Monster Bash", mb_sugg
 
+            # Verify instant cached_only load, incremental rescan hit, and force_full bypass
+            mb_cached_only = post_json(
+                "/api/manage109/scan",
+                {"dest_tables": str(dest_dir), "popper_db": str(popper_db), "popper_media": str(pop_media), "cached_only": True},
+            )
+            assert mb_cached_only.get("loaded") is True, mb_cached_only
+            assert mb_cached_only["scan_stats"]["from_cache_only"] is True, mb_cached_only["scan_stats"]
+            mb_inc = post_json(
+                "/api/manage109/scan",
+                {"dest_tables": str(dest_dir), "popper_db": str(popper_db), "popper_media": str(pop_media)},
+            )
+            assert mb_inc["scan_stats"]["cached"] == mb_inc["scan_stats"]["total"] and mb_inc["scan_stats"]["scanned"] == 0, mb_inc["scan_stats"]
+            mb_full = post_json(
+                "/api/manage109/scan",
+                {"dest_tables": str(dest_dir), "popper_db": str(popper_db), "popper_media": str(pop_media), "force_full": True},
+            )
+            assert mb_full["scan_stats"]["force_full"] is True and mb_full["scan_stats"]["cached"] == 0, mb_full["scan_stats"]
+
             # Two-Way Media Sync endpoints (Popper GameName is 'AFM' in fixture DB)
             (pop_media / "BackGlass").mkdir(parents=True, exist_ok=True)
             (pop_media / "BackGlass" / "AFM.mp4").write_bytes(b"bg-mp4-ui")

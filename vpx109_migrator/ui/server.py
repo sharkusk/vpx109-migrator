@@ -557,13 +557,16 @@ def make_handler(state: MigratorAppState, shutdown_fn: Any) -> type[BaseHTTPRequ
                     self._send_json(res)
                     return
                 if path == "/api/manage109/scan":
-                    if bool(body.get("async")):
+                    cached_only = bool(body.get("cached_only"))
+                    force_full = bool(body.get("force_full"))
+                    if bool(body.get("async")) and not cached_only:
                         res = state.start_manage109_scan(
                             dest_tables=body.get("dest_tables"),
                             popper_media=body.get("popper_media"),
                             popper_db=body.get("popper_db"),
                             dmd_origin=body.get("dmd_origin"),
                             cabinet_profile=body.get("cabinet_profile"),
+                            force_full=force_full,
                         )
                     else:
                         res = state.manage109_scan(
@@ -572,6 +575,8 @@ def make_handler(state: MigratorAppState, shutdown_fn: Any) -> type[BaseHTTPRequ
                             popper_db=body.get("popper_db"),
                             dmd_origin=body.get("dmd_origin"),
                             cabinet_profile=body.get("cabinet_profile"),
+                            force_full=force_full,
+                            cached_only=cached_only,
                         )
                     self._send_json(res)
                     return
