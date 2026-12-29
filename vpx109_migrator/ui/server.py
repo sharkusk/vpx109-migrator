@@ -722,6 +722,10 @@ def make_handler(state: MigratorAppState, shutdown_fn: Any) -> type[BaseHTTPRequ
                     )
                     self._send_json(res)
                     return
+                if path == "/api/manage109/table-metadata":
+                    res = state.manage109_table_metadata(str(body.get("stem") or ""))
+                    self._send_json(res)
+                    return
                 if path == "/api/manage109/vps-suggest":
                     res = state.manage109_vps_suggest(str(body.get("stem") or ""))
                     self._send_json(res)

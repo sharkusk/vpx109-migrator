@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import concurrent.futures
 import inspect
+import json
 import os
 import secrets
 import shutil
@@ -19,6 +20,7 @@ from typing import Any, Sequence
 
 import vpx109_migrator as core
 from .. import installer as _installer
+from .. import manage109 as _manage109
 from .. import media_sync as _media_sync
 from .. import vps as _vps
 from .helpers import (
@@ -3127,8 +3129,8 @@ class MigratorAppState:
                 installed_matches.append(self._serialize_manage109_table(t))
         return {"game": game, "installed_matches": installed_matches}
 
-    def manage109_vps_suggest(self, stem: str) -> dict[str, Any]:
-        """Return table metadata and ranked VPS game/release suggestions for a 10.9 table."""
+    def manage109_table_metadata(self, stem: str) -> dict[str, Any]:
+        """Return aggregated table metadata from VPX, script, ``.info``, Popper DB, and VPS."""
         clean_stem = (stem or "").strip()
         if not clean_stem:
             raise ValueError("stem is required.")
@@ -3143,9 +3145,11 @@ class MigratorAppState:
                 ),
                 None,
             )
+            cached_vpx_info = dict(tbl.vpx_info) if tbl is not None else {}
         if tbl is None:
             raise ValueError(f"Table '{clean_stem}' was not found in scanned 10.9 tables.")
-        vpx_info = dict(tbl.vpx_info)
+
+        vpx_info = cached_vpx_info
         if not vpx_info and tbl.vpx.is_file():
             try:
                 vpx_info = core.read_vpx_table_info(tbl.vpx)
@@ -3154,6 +3158,7 @@ class MigratorAppState:
             if vpx_info:
                 with self.lock:
                     tbl.vpx_info = dict(vpx_info)
+
         script_versions: list[str] = []
         if tbl.vpx.is_file():
             try:
@@ -3161,6 +3166,32 @@ class MigratorAppState:
                 script_versions = core.extract_script_version_hints(script or "")
             except Exception:
                 script_versions = []
+
+        info_path: Path | None = getattr(tbl, "info_path", None)
+        if info_path is None:
+            cand = _manage109._resolve_companion_file(tbl.table_dir, tbl.stem, ".info")
+            if cand.is_file():
+                info_path = cand
+            else:
+                alt_stem = tbl.folder_name or tbl.companion_stem or tbl.stem
+                alt_cand = tbl.table_dir / f"{alt_stem}.info"
+                info_path = alt_cand if alt_cand.is_file() else cand
+        info_exists = bool(info_path is not None and info_path.is_file())
+        info_filename = info_path.name if (info_exists and info_path is not None) else ""
+        info_doc: dict[str, Any] = {}
+        if info_exists and info_path is not None:
+            try:
+                parsed_info = json.loads(core.read_text(info_path))
+                if isinstance(parsed_info, dict):
+                    info_doc = parsed_info
+            except (OSError, ValueError, TypeError):
+                info_doc = {}
+        info_meta = (
+            _vps.read_info_vps_fields(info_path)
+            if (info_exists and info_path is not None)
+            else dict(tbl.info_meta)
+        )
+
         popper_db = (ctx.popper_db_path if ctx is not None else None) or self._resolved_popper_db()
         popper_configured = bool(popper_db and popper_db.is_file())
         popper_info: dict[str, Any] = {"found": False, "configured": popper_configured}
@@ -3211,23 +3242,122 @@ class MigratorAppState:
                     "manufacturer": rec.manufacturer or "",
                     "year": rec.year,
                     "ipdb": rec.ipdb or "",
+                    "game_type": rec.game_type or "",
+                    "theme": rec.theme or "",
+                    "designer": rec.designer or "",
+                    "players": rec.players,
+                    "tags": list(rec.tags or ()),
                     "start_count": rec.start_count,
+                    "last_run": rec.last_run or "",
+                    "run_time": rec.run_time,
+                    "alt_run_mode": rec.alt_run_mode or "",
+                    "alt_exe": rec.alt_exe or "",
+                    "keep_displays": rec.keep_displays or "",
                 }
+
+        vps_status = dict(tbl.vps_status)
+        raw_vps_id = str(
+            vps_status.get("vps_id")
+            or info_meta.get("vps_id")
+            or (popper_info.get("vps_id") if popper_info.get("found") else "")
+            or ""
+        ).strip()
+        existing_vps_id, parsed_fid = _vps.parse_vps_ref(raw_vps_id)
+        existing_file_id = str(
+            vps_status.get("vps_file_id")
+            or info_meta.get("vps_file_id")
+            or parsed_fid
+            or ""
+        ).strip()
+        cat = self._get_vps_catalog(ctx.dest_tables if ctx is not None else None)
+        vps_game: dict[str, Any] | None = None
+        if existing_vps_id and cat is not None:
+            raw_game = cat.get_game(existing_vps_id)
+            if raw_game is not None:
+                fmt_game = cat.format_game_details(raw_game)
+                matched_file: dict[str, Any] | None = None
+                if existing_file_id:
+                    fid_cf = existing_file_id.casefold()
+                    for tf in fmt_game.get("table_files") or ():
+                        if str(tf.get("file_id") or "").strip().casefold() == fid_cf:
+                            tf_urls = tf.get("urls") or []
+                            matched_file = {
+                                "file_id": str(tf.get("file_id") or ""),
+                                "authors": list(tf.get("authors") or ()),
+                                "version": str(tf.get("version") or ""),
+                                "release_date": tf.get("release_date"),
+                                "features": list(tf.get("features") or ()),
+                                "comment": str(tf.get("comment") or ""),
+                                "url": str(tf_urls[0]) if tf_urls else "",
+                            }
+                            break
+                vps_game = {
+                    "id": str(fmt_game.get("id") or ""),
+                    "name": str(fmt_game.get("name") or ""),
+                    "manufacturer": str(fmt_game.get("manufacturer") or ""),
+                    "year": fmt_game.get("year"),
+                    "ipdb_id": str(fmt_game.get("ipdb_id") or ""),
+                    "type": str(fmt_game.get("type") or ""),
+                    "theme": list(fmt_game.get("theme") or ()),
+                    "designers": list(fmt_game.get("designers") or ()),
+                    "players": fmt_game.get("players"),
+                    "roms": _vps._game_roms(raw_game),
+                    "matched_file": matched_file,
+                }
+
+        b2s_path = getattr(tbl, "b2s_path", None)
+        return {
+            "stem": tbl.stem,
+            "folder_name": tbl.folder_name or tbl.stem,
+            "table_dir": str(tbl.table_dir),
+            "vpx_filename": tbl.vpx.name,
+            "vpx_mtime": int(tbl.vpx_mtime),
+            "vpx_size": int(tbl.vpx_size),
+            "rom": tbl.rom or "",
+            "rom_alias_lhs": getattr(tbl, "rom_alias_lhs", "") or "",
+            "rom_alias_target": getattr(tbl, "rom_alias_target", "") or "",
+            "has_colorization": bool(getattr(tbl, "has_colorization", False)),
+            "colorization_kind": tbl.colorization_kind or "",
+            "has_b2s": bool(getattr(tbl, "has_b2s", False) or b2s_path is not None),
+            "has_b2spro": bool(getattr(tbl, "has_b2spro", False) or getattr(tbl, "b2s_is_pro", False)),
+            "b2s_filename": Path(b2s_path).name if b2s_path is not None else "",
+            "has_pup": bool(getattr(tbl, "has_pup", False) or getattr(tbl, "pup_dir", None) is not None),
+            "scoreview_mode": getattr(tbl, "scoreview_mode", "") or "",
+            "media_count": int(getattr(tbl, "media_count", 0) or 0),
+            "vpx_info": dict(vpx_info),
+            "script_versions": script_versions,
+            "info_exists": info_exists,
+            "info_filename": info_filename,
+            "info_meta": info_meta,
+            "info_doc": info_doc,
+            "popper_info": popper_info,
+            "vps_status": vps_status,
+            "vps_game": vps_game,
+        }
+
+    def manage109_vps_suggest(self, stem: str) -> dict[str, Any]:
+        """Return table metadata and ranked VPS game/release suggestions for a 10.9 table."""
+        meta = self.manage109_table_metadata(stem)
+        with self.lock:
+            ctx = self.manage109_ctx
         cat = self._get_vps_catalog(ctx.dest_tables if ctx is not None else None)
         suggestions: list[dict[str, Any]] = []
         if cat is not None:
+            vps_status = meta["vps_status"]
+            info_meta = meta["info_meta"]
+            popper_info = meta["popper_info"]
             existing_vps_id = str(
-                (tbl.vps_status or {}).get("vps_id")
-                or (tbl.info_meta or {}).get("vps_id")
+                vps_status.get("vps_id")
+                or info_meta.get("vps_id")
                 or (popper_info.get("vps_id") if popper_info.get("found") else "")
                 or ""
             ).strip()
             existing_file_id = str(
-                (tbl.vps_status or {}).get("vps_file_id")
-                or (tbl.info_meta or {}).get("vps_file_id")
+                vps_status.get("vps_file_id")
+                or info_meta.get("vps_file_id")
                 or ""
             ).strip()
-            match_table_info = dict(vpx_info)
+            match_table_info = dict(meta["vpx_info"])
             if popper_info.get("found"):
                 if not match_table_info.get("TableVersion") and popper_info.get("version"):
                     match_table_info["TableVersion"] = str(popper_info["version"])
@@ -3235,28 +3365,15 @@ class MigratorAppState:
                     match_table_info["AuthorName"] = str(popper_info["author"])
             suggestions = core.suggest_vps_matches(
                 cat,
-                folder_name=tbl.folder_name or tbl.stem,
-                vpx_stem=tbl.stem,
-                rom=tbl.rom,
+                folder_name=meta["folder_name"],
+                vpx_stem=meta["stem"],
+                rom=meta["rom"],
                 table_info=match_table_info,
                 existing_vps_id=existing_vps_id,
                 existing_file_id=existing_file_id,
             )
-        return {
-            "stem": tbl.stem,
-            "folder_name": tbl.folder_name or tbl.stem,
-            "vpx_filename": tbl.vpx.name,
-            "vpx_mtime": int(tbl.vpx_mtime),
-            "vpx_size": int(tbl.vpx_size),
-            "rom": tbl.rom or "",
-            "colorization_kind": tbl.colorization_kind or "",
-            "vpx_info": dict(vpx_info),
-            "info_meta": dict(tbl.info_meta),
-            "vps_status": dict(tbl.vps_status),
-            "script_versions": script_versions,
-            "popper_info": popper_info,
-            "suggestions": suggestions,
-        }
+        meta["suggestions"] = suggestions
+        return meta
 
     def manage109_vps_link(
         self,

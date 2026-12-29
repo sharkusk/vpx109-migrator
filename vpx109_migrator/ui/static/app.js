@@ -2627,6 +2627,7 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
       document.getElementById('install-preview-modal')?.classList.remove('open');
       document.getElementById('media-sync-modal')?.classList.remove('open');
       document.getElementById('table-rename-modal')?.classList.remove('open');
+      document.getElementById('table-meta-modal')?.classList.remove('open');
       document.getElementById('popper-script-modal')?.classList.remove('open');
       document.getElementById('fs-modal')?.classList.remove('open');
       const dmdModal = document.getElementById('m109-dmd-pos-modal');
@@ -3219,7 +3220,8 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
     const popBadge = tbl.in_popper_109 === true
       ? '<span class="badge b-popper">In Popper 10.9</span>'
       : (tbl.in_popper_109 === false ? '<span class="badge b-warn">Not in Popper 10.9</span>' : '');
-    const infoBadge = tbl.has_info ? '<span class="badge b-ok">.info</span>' : '<span class="badge b-warn">no .info</span>';
+    const infoBadge = `<button type="button" class="badge ${tbl.has_info ? 'b-ok' : 'b-warn'} insp-badge-btn" id="insp-btn-info-badge" title="View all-sources Table Metadata (.vpx, .info, Popper, VPS)">${tbl.has_info ? '.info' : 'no .info'}</button>`;
+    const headMetaPill = '<button type="button" class="badge b-empty insp-badge-btn" id="insp-btn-head-metadata" title="View all-sources Table Metadata (.vpx, .info, Popper, VPS)">Metadata&hellip;</button>';
 
     // Repairs alert
     let alertHtml = '';
@@ -3446,7 +3448,7 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
     Object.entries(bgP).forEach(([k, v]) => prioBits.push(`BG.${k}=${v}`));
     const prioText = prioBits.length ? prioBits.join(' · ') : 'Inherits global VPinballX.ini priorities';
 
-    let quickBtns = `<button type="button" class="btn-sm" id="insp-btn-rename-folder">Rename Folder&hellip;</button> <button type="button" class="btn-sm" id="insp-btn-sync-media">Sync Media&hellip;</button>`;
+    let quickBtns = `<button type="button" class="btn-sm" id="insp-btn-metadata">Metadata&hellip;</button> <button type="button" class="btn-sm" id="insp-btn-rename-folder">Rename Folder&hellip;</button> <button type="button" class="btn-sm" id="insp-btn-sync-media">Sync Media&hellip;</button>`;
     if (tbl.b2s_overlay_state === 'active') {
       quickBtns += ` <button type="button" class="btn-sm" id="insp-btn-b2s-rm">Remove B2S Overlay&hellip;</button>`;
     } else if (tbl.b2s_overlay_state === 'eligible' || tbl.b2s_overlay_state === 'needs_reapply') {
@@ -3680,6 +3682,7 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
           ${b2sProBadge}
           ${colorBadge}
           ${infoBadge}
+          ${headMetaPill}
           ${popBadge}
           <span class="muted">${tbl.media_count} media</span>
         </div>
@@ -3806,6 +3809,15 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
     });
     panel.querySelector('#insp-btn-expand-dmd')?.addEventListener('click', () => {
       openDmdPosModal(tbl, m109InspDmdTarget);
+    });
+    panel.querySelector('#insp-btn-metadata')?.addEventListener('click', () => {
+      openTableMetadataModal(tbl);
+    });
+    panel.querySelector('#insp-btn-info-badge')?.addEventListener('click', () => {
+      openTableMetadataModal(tbl);
+    });
+    panel.querySelector('#insp-btn-head-metadata')?.addEventListener('click', () => {
+      openTableMetadataModal(tbl);
     });
     panel.querySelector('#insp-btn-rename-folder')?.addEventListener('click', () => {
       openTableRenameModal('single', { tbl });
@@ -6058,85 +6070,524 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
     renderM109Rows();
   }
 
+  function metaToStrList(val) {
+    if (Array.isArray(val)) {
+      return val.map((x) => (x == null ? '' : String(x).trim())).filter(Boolean);
+    }
+    if (typeof val === 'string') {
+      return val.split(',').map((x) => x.trim()).filter(Boolean);
+    }
+    return [];
+  }
+
+  function metaPickVal(...vals) {
+    for (const v of vals) {
+      if (v == null) continue;
+      if (Array.isArray(v)) {
+        if (metaToStrList(v).length) return v;
+        continue;
+      }
+      if (typeof v === 'string') {
+        if (v.trim() !== '') return v.trim();
+        continue;
+      }
+      return v;
+    }
+    return null;
+  }
+
+  function isSafeHttpUrl(url) {
+    return /^https?:\/\/\S+$/i.test(String(url || '').trim());
+  }
+
+  function fmtMetaDate(val) {
+    if (val == null || val === '') return '';
+    if (typeof val === 'number' || /^\d+$/.test(String(val).trim())) {
+      return formatEpochDate(Number(val));
+    }
+    const s = String(val).trim();
+    if (/^\d{4}-\d{2}-\d{2}/.test(s)) return s.slice(0, 10);
+    return s;
+  }
+
+  function fmtMetaDateTime(val) {
+    if (val == null || val === '') return '';
+    if (typeof val === 'number' || /^\d+$/.test(String(val).trim())) {
+      return formatEpochDateTime(Number(val));
+    }
+    const s = String(val).trim();
+    if (/^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}/.test(s)) return s.slice(0, 16).replace('T', ' ');
+    return s;
+  }
+
+  function fmtMetaDurationSecs(val) {
+    if (val == null || val === '') return '';
+    const n = Number(val);
+    if (!Number.isFinite(n) || n <= 0) return '';
+    const s = Math.round(n);
+    if (s < 60) return `${s}s`;
+    const m = Math.floor(s / 60);
+    if (m < 60) return `${m}m ${s % 60}s`;
+    const h = Math.floor(m / 60);
+    return `${h}h ${m % 60}m`;
+  }
+
+  function renderMetaPillsHtml(items, isCode) {
+    const list = metaToStrList(items);
+    if (!list.length) return '';
+    const cls = isCode ? 'meta-pill meta-pill-code' : 'meta-pill';
+    return `<div class="meta-pills">${list.map((it) => `<span class="${cls}">${esc(it)}</span>`).join('')}</div>`;
+  }
+
+  function renderMetaKvRowsHtml(rows) {
+    const htmlRows = [];
+    for (const row of rows) {
+      const [label, rawVal, opts] = row;
+      const o = opts || {};
+      let valHtml = '';
+      if (o.pills) {
+        valHtml = renderMetaPillsHtml(rawVal, Boolean(o.pillCode));
+      } else if (o.isHtml) {
+        valHtml = rawVal ? String(rawVal) : '';
+      } else if (rawVal != null && String(rawVal).trim() !== '') {
+        const str = String(rawVal).trim();
+        valHtml = o.code ? `<code>${esc(str)}</code>` : esc(str);
+      }
+      if (!valHtml) continue;
+      htmlRows.push(`<div class="meta-kv-row"><div class="meta-k">${esc(label)}</div><div class="meta-v">${valHtml}</div></div>`);
+    }
+    return {
+      count: htmlRows.length,
+      html: htmlRows.length ? `<div class="meta-kv">${htmlRows.join('')}</div>` : '',
+    };
+  }
+
+  function renderMetaVpsLinkHtml(vpsId) {
+    const id = String(vpsId || '').trim();
+    if (!id) return '';
+    return `<a href="${esc(vpsGameUrl(id))}" target="_blank" rel="noopener" class="vps-ext-link" title="Open on Virtual Pinball Spreadsheet"><code>${esc(id)}</code> &#8599;</a>`;
+  }
+
+  function renderMetaExternalUrlHtml(url, linkText) {
+    const u = String(url || '').trim();
+    if (!u) return '';
+    if (isSafeHttpUrl(u)) {
+      return `<a href="${esc(u)}" target="_blank" rel="noopener" class="vps-ext-link">${esc(linkText || u)} &#8599;</a>`;
+    }
+    return esc(u);
+  }
+
+  function renderAllSourcesMetadataHtml(data, opts) {
+    const compact = Boolean(opts && opts.compact);
+    const d = data || {};
+    const vi = d.vpx_info || {};
+    const im = d.info_meta || {};
+    const infoDoc = (d.info_doc && typeof d.info_doc === 'object') ? d.info_doc : null;
+    const infoSec = (infoDoc && infoDoc.Info && typeof infoDoc.Info === 'object') ? infoDoc.Info : {};
+    const vpxSec = (infoDoc && infoDoc.VPX && typeof infoDoc.VPX === 'object') ? infoDoc.VPX : {};
+    const userSec = (infoDoc && infoDoc.User && typeof infoDoc.User === 'object') ? infoDoc.User : {};
+    const vs = d.vps_status || {};
+    const vg = d.vps_game || null;
+    const pi = d.popper_info || null;
+
+    const readInfo = (pascalKey, lowerKey, altPascalKey) => metaPickVal(
+      infoSec[pascalKey],
+      altPascalKey ? infoSec[altPascalKey] : undefined,
+      im[lowerKey],
+      im[pascalKey]
+    );
+
+    const folderName = metaPickVal(d.folder_name, d.stem) || '';
+    const vpxName = metaPickVal(d.vpx_filename, d.vpx_name) || (d.stem ? `${d.stem}.vpx` : '');
+    const vpxSz = d.vpx_size ? fmtBytes(d.vpx_size) : '';
+    const vpxDate = formatEpochDate(d.vpx_mtime);
+    const vpxMetaParen = [vpxSz, vpxDate].filter(Boolean).join(', ');
+    const romVal = metaPickVal(d.rom);
+    const romAliasLhs = metaPickVal(d.rom_alias_lhs, romVal);
+    const romAliasTarget = metaPickVal(d.rom_alias_target);
+    const hasB2sPro = Boolean(d.has_b2spro || d.b2s_is_pro);
+    const hasB2s = Boolean(d.has_b2s || d.b2s_filename || hasB2sPro);
+    const b2sLabel = hasB2sPro ? '.B2SPro' : (hasB2s ? '.directb2s' : '');
+    const colorLabel = d.has_colorization ? String(d.colorization_kind || 'AltColor').toUpperCase() : '';
+    const pupLabel = d.has_pup ? 'PuP-Pack' : (d.scoreview_mode ? String(d.scoreview_mode) : '');
+    const curVpsId = metaPickVal(readInfo('VPSId', 'vps_id'), vs.vps_id, vg && vg.id) || '';
+
+    const chip = (lbl, valHtml, titleAttr) => (
+      `<span class="meta-summary-chip"${titleAttr ? ` title="${esc(titleAttr)}"` : ''}><span class="meta-summary-chip-lbl">${esc(lbl)}:</span><span class="meta-summary-chip-val">${valHtml}</span></span>`
+    );
+
+    const summaryChips = [
+      chip('Folder', `<code>${esc(folderName || '—')}</code>`, d.table_dir || ''),
+      chip(
+        '.vpx',
+        `<code>${esc(vpxName || '—')}</code>${vpxMetaParen ? ` <span class="muted">(${esc(vpxMetaParen)})</span>` : ''}`
+      ),
+      chip(
+        'ROM',
+        romAliasTarget
+          ? `<code>${esc(romAliasLhs || '')} &rarr; ${esc(romAliasTarget)}</code>`
+          : (romVal ? `<code>${esc(romVal)}</code>` : '<span class="muted">None</span>')
+      ),
+      chip(
+        'Backglass',
+        b2sLabel ? `<code>${esc(b2sLabel)}</code>` : '<span class="muted">None</span>',
+        d.b2s_filename || ''
+      ),
+      chip(
+        'Colorization',
+        colorLabel ? `<code>${esc(colorLabel)}</code>` : '<span class="muted">None</span>'
+      ),
+      chip(
+        'PuP',
+        pupLabel ? `<code>${esc(pupLabel)}</code>` : '<span class="muted">None</span>'
+      ),
+      chip(
+        'VPS',
+        curVpsId ? renderMetaVpsLinkHtml(curVpsId) : '<span class="muted">Unlinked</span>'
+      ),
+    ];
+    if (!compact && d.media_count != null) {
+      summaryChips.push(chip('Media', `<span>${esc(String(d.media_count))}</span>`));
+    }
+
+    // 1. .vpx Embedded (TableInfo + Script)
+    const vpxRows = renderMetaKvRowsHtml([
+      ['Title', vi.TableName],
+      ['Author', vi.AuthorName],
+      ['Version', vi.TableVersion],
+      ['Release Date', vi.ReleaseDate],
+      ['Website', renderMetaExternalUrlHtml(vi.AuthorWebSite), { isHtml: true }],
+      ['Email', vi.AuthorEmail],
+      ['Script Hints', d.script_versions, { pills: true, pillCode: true }],
+    ]);
+    const longVpxFields = [
+      ['TableBlurb', vi.TableBlurb],
+      ['TableRules', vi.TableRules],
+      ['TableDescription', vi.TableDescription],
+    ].filter(([, txt]) => txt != null && String(txt).trim() !== '');
+    const longVpxHtml = longVpxFields.map(([lbl, txt]) => (
+      `<details class="meta-long-details"><summary>${esc(lbl)}</summary><div class="meta-long-body">${esc(String(txt).trim())}</div></details>`
+    )).join('');
+    const vpxTotalCount = vpxRows.count + longVpxFields.length;
+    const vpxBadge = vpxTotalCount > 0
+      ? `<span class="badge b-ok">${vpxTotalCount} field${vpxTotalCount === 1 ? '' : 's'}</span>`
+      : '<span class="badge b-empty">Empty</span>';
+    const vpxCardHtml = `
+      <div class="meta-src-card">
+        <div class="meta-src-head">
+          <div>
+            <div class="meta-src-title">.vpx Embedded (TableInfo)</div>
+            ${vpxName ? `<div class="meta-src-sub"><code>${esc(vpxName)}</code></div>` : ''}
+          </div>
+          ${vpxBadge}
+        </div>
+        ${vpxRows.html || (!longVpxHtml ? '<div class="meta-empty">No embedded TableInfo or script version hints found.</div>' : '')}
+        ${longVpxHtml}
+      </div>
+    `;
+
+    // 2. VPX 10.9 .info File
+    const infoYear = readInfo('Year', 'year');
+    const infoPlayers = readInfo('Players', 'players');
+    const infoVpsId = readInfo('VPSId', 'vps_id');
+    const infoTags = metaPickVal(userSec.Tags, infoSec.Tags, im.tags);
+    const infoRows = renderMetaKvRowsHtml([
+      ['Title', readInfo('Title', 'title')],
+      ['Manufacturer', readInfo('Manufacturer', 'manufacturer')],
+      ['Year', (infoYear != null && String(infoYear).trim() !== '' && Number(infoYear) !== 0) ? infoYear : null],
+      ['Authors', metaToStrList(readInfo('Authors', 'authors')).join(', ')],
+      ['Version', readInfo('Version', 'version')],
+      ['ROM', readInfo('ROM', 'rom'), { code: true }],
+      ['Type', readInfo('Type', 'type')],
+      ['Theme', metaToStrList(readInfo('Theme', 'theme')).join(', ')],
+      ['Designer', metaToStrList(readInfo('Designer', 'designer', 'Designers')).join(', ')],
+      ['Players', (infoPlayers != null && String(infoPlayers).trim() !== '' && Number(infoPlayers) !== 0) ? infoPlayers : null],
+      ['IPDB', readInfo('IPDBId', 'ipdb_id', 'IPDB')],
+      ['VPS ID', infoVpsId ? renderMetaVpsLinkHtml(infoVpsId) : '', { isHtml: true }],
+      ['Release Date', fmtMetaDate(readInfo('VPSReleaseDate', 'release_date', 'ReleaseDate'))],
+      ['Installed Date', fmtMetaDate(readInfo('VPSInstalledAt', 'installed_at', 'DateAdded'))],
+      ['Base File', readInfo('BaseFile', 'base_file'), { code: true }],
+      ['Tags', infoTags, { pills: true }],
+    ]);
+
+    let infoSubHtml = '';
+    if (!compact) {
+      const vpxSubRows = renderMetaKvRowsHtml([
+        ['Version', metaPickVal(vpxSec.Version, vpxSec.VPXVersion)],
+        ['SaveDate', fmtMetaDateTime(vpxSec.SaveDate)],
+      ]);
+      const userSubRows = renderMetaKvRowsHtml([
+        ['StartCount', (userSec.StartCount != null && userSec.StartCount !== '') ? String(userSec.StartCount) : null],
+        ['LastRun', fmtMetaDateTime(userSec.LastRun)],
+        ['RunTime', fmtMetaDurationSecs(userSec.RunTime)],
+      ]);
+      if (vpxSubRows.html) {
+        infoSubHtml += `<div class="meta-sub-section"><div class="meta-sub-title">.info [VPX]</div>${vpxSubRows.html}</div>`;
+      }
+      if (userSubRows.html) {
+        infoSubHtml += `<div class="meta-sub-section"><div class="meta-sub-title">.info [User]</div>${userSubRows.html}</div>`;
+      }
+    }
+    const infoHasContent = Boolean(infoRows.html || infoSubHtml);
+    const infoExists = d.info_exists !== undefined ? Boolean(d.info_exists) : Boolean(d.has_info || infoHasContent);
+    const infoBadge = infoHasContent
+      ? `<span class="badge b-ok">${infoRows.count} field${infoRows.count === 1 ? '' : 's'}</span>`
+      : `<span class="badge b-empty">${infoExists ? 'Empty' : 'Not found'}</span>`;
+    const infoCardHtml = `
+      <div class="meta-src-card">
+        <div class="meta-src-head">
+          <div>
+            <div class="meta-src-title">VPX 10.9 .info File</div>
+            ${d.info_filename ? `<div class="meta-src-sub"><code>${esc(d.info_filename)}</code></div>` : ''}
+          </div>
+          ${infoBadge}
+        </div>
+        ${infoRows.html || (!infoSubHtml ? `<div class="meta-empty">${infoExists ? 'No populated fields in .info.' : 'No .info file found for this table.'}</div>` : '')}
+        ${infoSubHtml}
+      </div>
+    `;
+
+    // 3. PinUP Popper DB
+    let popBadge = '<span class="badge b-empty">Checking&hellip;</span>';
+    let popRows = { count: 0, html: '' };
+    let popEmptyMsg = 'Loading PinUP Popper DB info&hellip;';
+    if (pi) {
+      if (pi.found) {
+        popBadge = '<span class="badge b-ok">Found</span>';
+        const popVer = metaPickVal(pi.version, pi.game_ver, pi.GameVer);
+        const popAuthor = metaPickVal(pi.author, pi.Author, metaToStrList(pi.authors).join(', '));
+        const popVps = metaPickVal(pi.vps_id, pi.web_game_id, pi.WEBGameID);
+        const popYear = metaPickVal(pi.year, pi.Year);
+        const popPlayers = metaPickVal(pi.players, pi.Players);
+        const popRowsList = [
+          ['Display', metaPickVal(pi.display, pi.Display)],
+          ['GameName', metaPickVal(pi.game_name, pi.GameName), { code: true }],
+          ['File Ver', popVer],
+          ['Author', popAuthor],
+          ['Manufacturer', metaPickVal(pi.manufacturer, pi.Manufacturer)],
+          ['Year', (popYear != null && String(popYear).trim() !== '' && Number(popYear) !== 0) ? popYear : null],
+          ['ROM', metaPickVal(pi.rom, pi.ROM), { code: true }],
+          ['Type', metaPickVal(pi.game_type, pi.GameType)],
+          ['Theme', metaToStrList(metaPickVal(pi.theme, pi.Theme)).join(', ')],
+          ['Designer', metaToStrList(metaPickVal(pi.designer, pi.Designer)).join(', ')],
+          ['Players', (popPlayers != null && String(popPlayers).trim() !== '' && Number(popPlayers) !== 0) ? popPlayers : null],
+          ['IPDB', metaPickVal(pi.ipdb, pi.IPDB)],
+          ['WEBGameID', popVps ? renderMetaVpsLinkHtml(popVps) : '', { isHtml: true }],
+          ['File Date', fmtMetaDate(pi.date_file_updated)],
+          ['Tags', metaPickVal(pi.tags, pi.Tags), { pills: true }],
+        ];
+        if (!compact) {
+          popRowsList.push(
+            ['Plays', (pi.start_count != null && pi.start_count !== '') ? String(pi.start_count) : null],
+            ['Last Run', fmtMetaDateTime(pi.last_run)],
+            ['Run Time', fmtMetaDurationSecs(pi.run_time)],
+            ['AltRunMode', pi.alt_run_mode],
+            ['AltExe', pi.alt_exe, { code: true }],
+            ['KeepDisplays', pi.keep_displays]
+          );
+        }
+        popRows = renderMetaKvRowsHtml(popRowsList);
+        popEmptyMsg = 'Matched in Popper DB, but no fields populated.';
+      } else if (pi.configured) {
+        popBadge = '<span class="badge b-empty">Not in 10.9 DB</span>';
+        popEmptyMsg = 'Not found in PinUP Popper 10.9 database.';
+      } else {
+        popBadge = '<span class="badge b-empty">Not configured</span>';
+        popEmptyMsg = 'PinUP Popper database is not configured in Settings.';
+      }
+    }
+    const popCardHtml = `
+      <div class="meta-src-card">
+        <div class="meta-src-head">
+          <div>
+            <div class="meta-src-title">PinUP Popper DB</div>
+          </div>
+          ${popBadge}
+        </div>
+        ${popRows.html || `<div class="meta-empty">${esc(popEmptyMsg)}</div>`}
+      </div>
+    `;
+
+    // 4. VPS-DB (Linked) — shown in full mode only (skip in compact mode to avoid redundancy with VPS catalog below)
+    let vpsCardHtml = '';
+    if (!compact) {
+      let vpsBadge = '<span class="badge b-empty">Unlinked</span>';
+      if (vs.matched_update_available) {
+        vpsBadge = '<span class="badge b-warn">Update Available</span>';
+      } else if (vs.alt_newer_available) {
+        vpsBadge = '<span class="badge b-popper">Newer Alt</span>';
+      } else if (vs.linked && vs.matched_file) {
+        vpsBadge = '<span class="badge b-ok">Up-to-Date</span>';
+      } else if (vs.linked) {
+        vpsBadge = '<span class="badge b-empty">Game Only</span>';
+      }
+
+      let vpsContentHtml = '<div class="meta-empty">Not linked to a VPS-DB entry yet. Click &ldquo;Link / Match VPS&hellip;&rdquo; below to match this table.</div>';
+      if (vg || vs.linked) {
+        const gObj = vg || {};
+        const vpsGameId = metaPickVal(gObj.id, vs.vps_id);
+        const gYear = metaPickVal(gObj.year, vs.year);
+        const gPlayers = metaPickVal(gObj.players);
+        const gameKv = renderMetaKvRowsHtml([
+          ['Game Name', metaPickVal(gObj.name, vs.game_name)],
+          ['Manufacturer', metaPickVal(gObj.manufacturer, vs.manufacturer)],
+          ['Year', (gYear != null && String(gYear).trim() !== '' && Number(gYear) !== 0) ? gYear : null],
+          ['VPS ID', vpsGameId ? renderMetaVpsLinkHtml(vpsGameId) : '', { isHtml: true }],
+          ['Type', gObj.type],
+          ['Theme', metaToStrList(gObj.theme).join(', ')],
+          ['Designers', metaToStrList(gObj.designers).join(', ')],
+          ['Players', (gPlayers != null && String(gPlayers).trim() !== '' && Number(gPlayers) !== 0) ? gPlayers : null],
+          ['IPDB', gObj.ipdb_id],
+          ['ROMs', gObj.roms, { pills: true, pillCode: true }],
+        ]);
+
+        const mf = (gObj.matched_file && typeof gObj.matched_file === 'object') ? gObj.matched_file : (vs.matched_file || null);
+        let relHtml = '';
+        if (mf || vs.installed_version) {
+          const mfUrl = mf ? metaPickVal(mf.url, Array.isArray(mf.urls) ? mf.urls[0] : '') : '';
+          const relKv = renderMetaKvRowsHtml([
+            ['Authors', mf ? metaToStrList(mf.authors).join(', ') : ''],
+            ['Version', metaPickVal(mf && mf.version, vs.installed_version)],
+            ['Release Date', fmtMetaDate(metaPickVal(mf && mf.release_date, mf && mf.updated_at, vs.release_date, vs.installed_updated_at))],
+            ['Features', mf ? mf.features : null, { pills: true }],
+            ['Comment', mf ? mf.comment : ''],
+            ['Release Link', mfUrl ? renderMetaExternalUrlHtml(mfUrl, 'Open Release Page') : '', { isHtml: true }],
+          ]);
+          if (relKv.html) {
+            relHtml = `<div class="meta-sub-section"><div class="meta-sub-title">Matched Release</div>${relKv.html}</div>`;
+          }
+        }
+        vpsContentHtml = (gameKv.html || '') + relHtml;
+        if (!vpsContentHtml) {
+          vpsContentHtml = '<div class="meta-empty">Linked VPS ID recorded, but catalog details are unavailable (refresh VPS-DB cache).</div>';
+        }
+      }
+
+      vpsCardHtml = `
+        <div class="meta-src-card">
+          <div class="meta-src-head">
+            <div>
+              <div class="meta-src-title">VPS-DB (Linked)</div>
+            </div>
+            ${vpsBadge}
+          </div>
+          ${vpsContentHtml}
+        </div>
+      `;
+    }
+
+    const rawJsonHtml = (!compact && infoDoc)
+      ? `<details class="meta-long-details meta-raw-json"><summary>Raw .info JSON</summary><pre><code>${esc(JSON.stringify(infoDoc, null, 2))}</code></pre></details>`
+      : '';
+
+    return `
+      <div class="meta-root${compact ? ' meta-compact' : ''}">
+        <div class="meta-summary-strip">${summaryChips.join('')}</div>
+        <div class="meta-src-grid">
+          ${vpxCardHtml}
+          ${infoCardHtml}
+          ${popCardHtml}
+          ${vpsCardHtml}
+        </div>
+        ${rawJsonHtml}
+      </div>
+    `;
+  }
+
+  let tableMetaCtx = {
+    stem: '',
+    tbl: null,
+    reqSeq: 0,
+  };
+
+  async function fetchAndRenderTableMetadata(tbl) {
+    if (!tbl) return;
+    const bodyEl = document.getElementById('table-meta-body');
+    const refreshBtn = document.getElementById('btn-table-meta-refresh');
+    const seq = ++tableMetaCtx.reqSeq;
+    if (refreshBtn) refreshBtn.disabled = true;
+    try {
+      const res = await api('/api/manage109/table-metadata', {
+        method: 'POST',
+        body: JSON.stringify({ stem: tbl.stem }),
+      });
+      if (seq !== tableMetaCtx.reqSeq) return;
+      const merged = Object.assign({}, tbl, res || {});
+      if (bodyEl) {
+        bodyEl.innerHTML = renderAllSourcesMetadataHtml(merged, { compact: false });
+      }
+    } catch (err) {
+      if (seq !== tableMetaCtx.reqSeq) return;
+      const loadingEl = document.getElementById('table-meta-loading');
+      if (loadingEl) {
+        loadingEl.style.color = 'var(--err)';
+        loadingEl.textContent = `Failed to load full metadata: ${err.message}`;
+      }
+    } finally {
+      if (seq === tableMetaCtx.reqSeq && refreshBtn) {
+        refreshBtn.disabled = false;
+      }
+    }
+  }
+
+  function openTableMetadataModal(tbl) {
+    if (!tbl) return;
+    tableMetaCtx.stem = tbl.stem;
+    tableMetaCtx.tbl = tbl;
+    const modal = document.getElementById('table-meta-modal');
+    const titleEl = document.getElementById('table-meta-title');
+    const subEl = document.getElementById('table-meta-sub');
+    const bodyEl = document.getElementById('table-meta-body');
+    if (titleEl) titleEl.textContent = `Table Metadata \u2014 ${tbl.stem}`;
+    if (subEl) subEl.textContent = 'All metadata sources: .vpx embedded TableInfo, .info JSON, PinUP Popper DB, and VPS-DB.';
+    if (bodyEl) {
+      bodyEl.innerHTML = `
+        <div id="table-meta-loading" class="muted" style="font-size:12px; margin-bottom:8px;">Loading full metadata from .vpx, .info, Popper DB, and VPS-DB&hellip;</div>
+        ${renderAllSourcesMetadataHtml(tbl, { compact: false })}
+      `;
+    }
+    modal?.classList.add('open');
+    fetchAndRenderTableMetadata(tbl);
+  }
+
+  document.getElementById('btn-table-meta-close')?.addEventListener('click', () => {
+    document.getElementById('table-meta-modal')?.classList.remove('open');
+  });
+  document.getElementById('table-meta-modal')?.addEventListener('click', (ev) => {
+    if (ev.target && ev.target.id === 'table-meta-modal') {
+      ev.target.classList.remove('open');
+    }
+  });
+  document.getElementById('btn-table-meta-refresh')?.addEventListener('click', () => {
+    if (!tableMetaCtx.tbl) return;
+    const latest = m109Tables.find((t) => t.stem === tableMetaCtx.stem) || tableMetaCtx.tbl;
+    tableMetaCtx.tbl = latest;
+    const bodyEl = document.getElementById('table-meta-body');
+    if (bodyEl) {
+      let loadingEl = document.getElementById('table-meta-loading');
+      if (!loadingEl) {
+        loadingEl = document.createElement('div');
+        loadingEl.id = 'table-meta-loading';
+        loadingEl.className = 'muted';
+        loadingEl.style.cssText = 'font-size:12px; margin-bottom:8px;';
+        bodyEl.prepend(loadingEl);
+      }
+      loadingEl.style.color = '';
+      loadingEl.textContent = 'Refreshing metadata\u2026';
+    }
+    fetchAndRenderTableMetadata(latest);
+  });
+  document.getElementById('btn-table-meta-vps')?.addEventListener('click', () => {
+    const tbl = m109Tables.find((t) => t.stem === tableMetaCtx.stem) || tableMetaCtx.tbl;
+    document.getElementById('table-meta-modal')?.classList.remove('open');
+    if (tbl) openVpsMatchModal(tbl);
+  });
+
   function renderVpsMatchContextCard(tbl, details) {
     const box = document.getElementById('vps-match-context');
     if (!box) return;
     const d = Object.assign({}, tbl || {}, details || {});
-    const vi = d.vpx_info || {};
-    const im = d.info_meta || {};
-    const vs = d.vps_status || {};
-    const vpxName = d.vpx_filename || d.vpx_name || (d.stem ? `${d.stem}.vpx` : '');
-    const vpxSz = d.vpx_size ? fmtBytes(d.vpx_size) : '—';
-    const vpxDate = formatEpochDate(d.vpx_mtime) || '—';
-    const colorTxt = d.has_colorization
-      ? String(d.colorization_kind || 'AltColor').toUpperCase()
-      : 'None';
-    const authorsTxt = Array.isArray(im.Authors) ? im.Authors.join(', ') : (im.Authors || '');
-    let popperHtml = '';
-    const pi = d.popper_info;
-    if (pi) {
-      if (pi.found) {
-        const popVer = pi.version ?? pi.game_ver ?? pi.GameVer;
-        const popAuthor = pi.author ?? pi.Author ?? (Array.isArray(pi.authors) ? pi.authors.join(', ') : '');
-        const popVps = pi.vps_id ?? pi.web_game_id ?? pi.WEBGameID;
-        const popFileDate = pi.date_file_updated ? String(pi.date_file_updated).slice(0, 10) : '';
-        const pFields = [
-          ['Display', pi.Display ?? pi.display],
-          ['GameName', pi.GameName ?? pi.game_name],
-          ['File Ver (GAMEVER)', popVer],
-          ['Author', popAuthor],
-          ['WEBGameID', popVps],
-          ['ROM', pi.ROM ?? pi.rom],
-          ['Manufacturer', pi.Manufacturer ?? pi.manufacturer],
-          ['Year', pi.Year ?? pi.year],
-          ['IPDB', pi.IPDB ?? pi.ipdb],
-          ...(popFileDate ? [['File Date', popFileDate]] : []),
-        ];
-        const pBits = pFields.map(([lbl, val]) =>
-          `<span><strong>${esc(lbl)}:</strong> ${val != null && String(val).trim() !== '' ? `<code>${esc(val)}</code>` : '<span class="muted">&mdash;</span>'}</span>`
-        ).join(' &middot; ');
-        popperHtml = `<div style="border-top:1px solid #222c3c; padding-top:6px;"><strong>PinUP Popper DB:</strong> ${pBits}</div>`;
-      } else if (pi.configured) {
-        popperHtml = `<div style="border-top:1px solid #222c3c; padding-top:6px;"><strong>PinUP Popper DB:</strong> <span class="muted">Not found in Popper 10.9 DB</span></div>`;
-      }
-    }
-    const scriptHintsHtml = (Array.isArray(d.script_versions) && d.script_versions.length)
-      ? `<div style="border-top:1px solid #222c3c; padding-top:6px;"><strong>Script Version Hints:</strong> ${d.script_versions.map((sv) => `<code>${esc(sv)}</code>`).join(' ')}</div>`
-      : '';
-    const descHtml = vi.TableDescription
-      ? `<details style="margin-top:4px;"><summary class="muted" style="cursor:pointer;">TableDescription (from .vpx)</summary><div style="margin-top:4px; white-space:pre-wrap; font-size:11.5px; color:var(--muted); max-height:110px; overflow-y:auto;">${esc(vi.TableDescription)}</div></details>`
-      : '';
-    box.innerHTML = `
-      <div style="font-weight:700; font-size:12px; color:var(--muted); text-transform:uppercase; letter-spacing:.03em;">Installed Table Details</div>
-      <div class="vps-ctx-grid">
-        <div><strong>Folder:</strong> <code>${esc(d.folder_name || d.stem || '')}</code></div>
-        <div><strong>.vpx File:</strong> <code>${esc(vpxName)}</code> <span class="muted">(${esc(vpxSz)}, ${esc(vpxDate)})</span></div>
-        <div><strong>ROM:</strong> <code>${esc(d.rom || 'none')}</code> &middot; <strong>Colorization:</strong> ${esc(colorTxt)}</div>
-        <div><strong>Current VPS:</strong> ${(im.VPSId || vs.vps_id) ? `<a href="${esc(vpsGameUrl(im.VPSId || vs.vps_id))}" target="_blank" rel="noopener" class="vps-ext-link"><code>${esc(im.VPSId || vs.vps_id)}</code> &#8599;</a>` : '<code>unlinked</code>'}</div>
-      </div>
-      <div class="vps-ctx-grid" style="border-top:1px solid #222c3c; padding-top:6px;">
-        <div>
-          <strong>.vpx TableInfo:</strong>
-          ${vi.TableName ? esc(vi.TableName) : '<span class="muted">(none)</span>'}
-          ${vi.AuthorName ? ` &middot; by ${esc(vi.AuthorName)}` : ''}
-          ${vi.TableVersion ? ` &middot; ${esc(formatVerBadge(vi.TableVersion))}` : ''}
-          ${vi.ReleaseDate ? ` &middot; ${esc(vi.ReleaseDate)}` : ''}
-          ${vi.AuthorWebSite ? ` <span class="muted">(${esc(vi.AuthorWebSite)})</span>` : ''}
-        </div>
-        <div>
-          <strong>Existing .info:</strong>
-          ${im.Title ? esc(im.Title) : '<span class="muted">(none)</span>'}
-          ${im.Manufacturer ? ` &middot; ${esc(im.Manufacturer)}` : ''}
-          ${im.Year ? ` (${esc(im.Year)})` : ''}
-          ${authorsTxt ? ` &middot; ${esc(authorsTxt)}` : ''}
-          ${im.Version ? ` &middot; ${esc(formatVerBadge(im.Version))}` : ''}
-          ${im.IPDBId ? ` &middot; IPDB ${esc(im.IPDBId)}` : ''}
-        </div>
-      </div>
-      ${popperHtml}
-      ${scriptHintsHtml}
-      ${descHtml}
-    `;
+    box.innerHTML = renderAllSourcesMetadataHtml(d, { compact: true });
   }
 
   function confBadgeHtml(conf) {
@@ -6346,7 +6797,8 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
       }
     }
 
-    const qSeed = (tbl.info_meta && tbl.info_meta.Title) || (tbl.vpx_info && tbl.vpx_info.TableName) || tbl.stem.replace(/\s*\([^)]*\)\s*$/, '');
+    const infoObj = (tbl.info_doc && tbl.info_doc.Info) || {};
+    const qSeed = infoObj.Title || (tbl.info_meta && (tbl.info_meta.title || tbl.info_meta.Title)) || (tbl.vpx_info && tbl.vpx_info.TableName) || tbl.stem.replace(/\s*\([^)]*\)\s*$/, '');
     const qEl = document.getElementById('vps-match-q');
     if (qEl) qEl.value = qSeed;
     const metaDet = document.getElementById('vps-match-meta-details');
@@ -6417,10 +6869,11 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
     const det = vpsMatchCtx.details || vpsMatchCtx.tbl || {};
     const vi = det.vpx_info || {};
     const im = det.info_meta || {};
+    const infoSec = (det.info_doc && det.info_doc.Info) || {};
     const pi = (det.popper_info && det.popper_info.found) ? det.popper_info : {};
     const verInp = document.getElementById('vps-match-ver');
     const instDateInp = document.getElementById('vps-match-install-date');
-    if (verInp) verInp.value = cleanVerPrefixJS(vi.TableVersion || im.Version || pi.version || pi.game_ver || '');
+    if (verInp) verInp.value = cleanVerPrefixJS(vi.TableVersion || infoSec.Version || im.version || im.Version || pi.version || pi.game_ver || '');
     if (instDateInp) instDateInp.value = formatEpochDate(det.vpx_mtime) || '';
     verInp?.focus();
   });

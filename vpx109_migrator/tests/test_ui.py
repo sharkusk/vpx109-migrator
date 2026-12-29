@@ -844,11 +844,25 @@ def run_ui_self_test() -> int:
             assert len(mb_rows) == 1 and mb_rows[0].get("vpx_info") == {}, mb_rows
             mb_sugg = post_json("/api/manage109/vps-suggest", {"stem": "Monster Bash (Williams 1998)"})
             assert mb_sugg.get("vpx_info", {}).get("TableName") == "Monster Bash", mb_sugg
+            assert mb_sugg.get("info_exists") is True and isinstance(mb_sugg.get("info_doc"), dict), mb_sugg
             mb_pi = mb_sugg.get("popper_info") or {}
             assert mb_pi.get("found") is True, mb_sugg
             assert mb_pi.get("version") == "1.0" and mb_pi.get("game_ver") == "1.0", mb_pi
             assert mb_pi.get("author") == "VPW" and mb_pi.get("authors") == ["VPW"], mb_pi
             assert mb_pi.get("vps_id") == "mb1998" and mb_pi.get("web_game_id") == "mb1998", mb_pi
+            for expected_popper_key in (
+                "game_type",
+                "theme",
+                "designer",
+                "players",
+                "tags",
+                "last_run",
+                "run_time",
+                "alt_run_mode",
+                "alt_exe",
+                "keep_displays",
+            ):
+                assert expected_popper_key in mb_pi, (expected_popper_key, mb_pi)
             assert "1.0 (Const TableVersion)" in (mb_sugg.get("script_versions") or []), mb_sugg
 
             # Verify /api/manage109/vps-link accepts separated release_date, installed_at, and title_sort_style="library"
@@ -899,6 +913,31 @@ def run_ui_self_test() -> int:
             assert mb_sync_doc["Info"]["Designer"] == "George Gomez", mb_sync_doc
             assert mb_sync_doc["Info"]["Players"] == 4, mb_sync_doc
             assert mb_sync_doc["User"]["Tags"] == ["VPW", "B2S"], mb_sync_doc
+
+            # Verify /api/manage109/table-metadata returns all-sources metadata and 400 on missing stem
+            mb_meta = post_json("/api/manage109/table-metadata", {"stem": "Monster Bash (Williams 1998)"})
+            assert mb_meta.get("folder_name") == "Monster Bash (Williams 1998)", mb_meta
+            assert mb_meta.get("table_dir") == str(mb_dest_dir), mb_meta
+            assert mb_meta.get("vpx_info", {}).get("TableName") == "Monster Bash", mb_meta
+            assert mb_meta.get("info_exists") is True and mb_meta.get("info_filename") == "Monster Bash (Williams 1998).info", mb_meta
+            assert mb_meta.get("info_doc", {}).get("Info", {}).get("Title") == "Monster Bash, The", mb_meta
+            assert mb_meta.get("info_doc", {}).get("User", {}).get("Tags") == ["VPW", "B2S"], mb_meta
+            assert mb_meta.get("info_meta", {}).get("vps_id") == "mb1998", mb_meta
+            assert mb_meta.get("info_meta", {}).get("vps_file_id") == "tf_mb_1", mb_meta
+            assert mb_meta.get("popper_info", {}).get("found") is True, mb_meta
+            assert mb_meta.get("popper_info", {}).get("vps_id") == "mb1998", mb_meta
+            assert mb_meta.get("vps_status", {}).get("status") == "up-to-date", mb_meta
+            mb_vps_game = mb_meta.get("vps_game") or {}
+            assert mb_vps_game.get("id") == "mb1998" and mb_vps_game.get("name") == "Monster Bash", mb_vps_game
+            assert (mb_vps_game.get("matched_file") or {}).get("file_id") == "tf_mb_1", mb_vps_game
+            assert "1.0 (Const TableVersion)" in (mb_meta.get("script_versions") or []), mb_meta
+            assert mb_meta.get("has_b2s") is True and mb_meta.get("b2s_filename") == "Monster Bash (Williams 1998).directb2s", mb_meta
+            for bad_payload in ({}, {"stem": ""}, {"stem": "Nonexistent Table (2099)"}):
+                try:
+                    post_json("/api/manage109/table-metadata", bad_payload)
+                    raise AssertionError(f"Expected 400 for bad table-metadata payload {bad_payload!r}")
+                except urllib.error.HTTPError as err:
+                    assert err.code == 400, err.code
 
             # Verify instant cached_only load, incremental rescan hit, and force_full bypass
             mb_cached_only = post_json(
