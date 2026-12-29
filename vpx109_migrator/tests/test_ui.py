@@ -1101,6 +1101,20 @@ def run_ui_self_test() -> int:
             assert upd_res["options"]["title_sort_style"] == "library", upd_res["options"]
             assert upd_res["options"]["library_sort_tables"] is True, upd_res["options"]
             assert upd_res["options"]["save_vni_key"] is True, upd_res["options"]
+
+            # Unified Sort Order: changing title_sort_style drives library_sort_tables,
+            # and legacy library_sort_tables=True upgrades preserve -> library.
+            strict_res = post_json("/api/settings/update", {"options": {"title_sort_style": "strict"}})
+            assert strict_res["options"]["title_sort_style"] == "strict", strict_res["options"]
+            assert strict_res["options"]["library_sort_tables"] is False, strict_res["options"]
+            legacy_res = post_json(
+                "/api/settings/update",
+                {"options": {"title_sort_style": "preserve", "library_sort_tables": True}},
+            )
+            assert legacy_res["options"]["title_sort_style"] == "library", legacy_res["options"]
+            assert legacy_res["options"]["library_sort_tables"] is True, legacy_res["options"]
+            upd_res = post_json("/api/settings/update", {"options": {"title_sort_style": "library"}})
+            assert upd_res["options"]["library_sort_tables"] is True, upd_res["options"]
             assert upd_res["options"]["remove_pac"] is False, upd_res["options"]
             assert upd_res["options"]["vps_sync_fields"] == ["title", "year", "features"], upd_res["options"]
             assert upd_res["options"]["vps_fill_blank_only"] is True, upd_res["options"]

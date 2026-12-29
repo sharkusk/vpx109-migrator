@@ -906,6 +906,7 @@ def suggest_folder_name(
     year: int | None = None,
     vpx_stem: str = "",
     library_sort: bool = False,
+    title_sort_style: str = "",
 ) -> str:
     """Build canonical ``Table Name (Manufacturer Year)`` folder name."""
 
@@ -928,8 +929,11 @@ def suggest_folder_name(
     else:
         candidate = base
 
-    if library_sort:
+    style = (title_sort_style or "").strip().casefold()
+    if library_sort or style == "library":
         candidate = format_info_title(candidate, "library")
+    elif style == "strict":
+        candidate = format_info_title(candidate, "strict")
     return sanitize_folder_name(candidate)
 
 
@@ -1800,6 +1804,8 @@ def plan_table_install(
         )
 
     # Determine initial folder name
+    norm_sort_style = (title_sort_style or "preserve").strip().casefold()
+    eff_lib_sort = bool(library_sort_tables) or norm_sort_style == "library"
     if existing_folder.strip():
         resolved_folder = existing_folder.strip()
     elif folder_name.strip():
@@ -1814,7 +1820,8 @@ def plan_table_install(
                 if staged_vpx is not None
                 else (staged_dif.source_path.stem if staged_dif is not None else "")
             ),
-            library_sort=bool(library_sort_tables),
+            library_sort=eff_lib_sort,
+            title_sort_style=norm_sort_style,
         )
     else:
         fallback_stem = (
@@ -1826,6 +1833,10 @@ def plan_table_install(
                 else (Path(active[0].display_name).stem if active else "Untitled Table")
             )
         )
+        if eff_lib_sort:
+            fallback_stem = format_info_title(fallback_stem, "library")
+        elif norm_sort_style == "strict":
+            fallback_stem = format_info_title(fallback_stem, "strict")
         resolved_folder = sanitize_folder_name(fallback_stem)
 
     dest_dir = _find_existing_table_dir(dest_tables, resolved_folder)

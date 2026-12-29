@@ -294,8 +294,13 @@ def _merge_options(base: dict[str, Any], incoming: dict[str, Any]) -> dict[str, 
     opts["remove_pac"] = bool(opts.get("remove_pac", True))
     opts["hardlink_media"] = bool(opts.get("hardlink_media", False))
     ts = str(opts.get("title_sort_style") or "preserve").strip().casefold()
-    opts["title_sort_style"] = ts if ts in {"preserve", "library", "strict"} else "preserve"
-    opts["library_sort_tables"] = bool(opts.get("library_sort_tables", False))
+    ts = ts if ts in {"preserve", "library", "strict"} else "preserve"
+    # Backward compatibility: legacy INIs or API callers that set library_sort_tables=True
+    # while title_sort_style is preserve/unset upgrade to title_sort_style="library".
+    if "library_sort_tables" in incoming and bool(incoming.get("library_sort_tables")) and ts == "preserve":
+        ts = "library"
+    opts["title_sort_style"] = ts
+    opts["library_sort_tables"] = (ts == "library")
     if "vps_sync_fields" in incoming:
         opts["vps_sync_fields"] = core.normalize_vps_sync_fields(incoming.get("vps_sync_fields"))
     else:

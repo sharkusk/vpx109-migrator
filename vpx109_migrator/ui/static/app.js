@@ -265,15 +265,13 @@
       const hasPac = Boolean((appState && appState.has_pac_key) || getPacKey());
       const pacLbl = hasPac ? `Ready${appState && appState.pac_key_source ? ` (${appState.pac_key_source})` : ''}` : 'Not set';
       const hlMedia = Boolean((document.getElementById('opt-hardlink_media') || {}).checked);
-      const libSort = Boolean((document.getElementById('opt-library_sort_tables') || {}).checked);
       migDefEl.innerHTML =
         `<strong>Profile:</strong> ${esc(profLbl)} &middot; ` +
         `<strong>PuP-Off Fallback:</strong> ${esc(pupOffLbl)} &middot; ` +
         `<strong>Defaults:</strong> ${esc(defLbl)} &middot; ` +
         `<strong>DMD Origin:</strong> <code>${esc(dmdOrig)}</code> &middot; ` +
-        `<strong>Title Order:</strong> ${esc(titleLbl)} &middot; ` +
+        `<strong>Sort Order:</strong> ${esc(titleLbl)} &middot; ` +
         `<strong>PAC Key:</strong> ${esc(pacLbl)}` +
-        (libSort ? ' &middot; <strong>Library Sort</strong>' : '') +
         (hlMedia ? ' &middot; <strong>Hardlink media</strong>' : '');
     }
     if (typeof syncInstallPopperToggle === 'function') {
@@ -415,8 +413,8 @@
       generate_nix: fulldmdMode === 'nix',
       dmd_origin: ((document.getElementById('opt-dmd_origin') || {}).value || '').trim(),
       parked_b2s: parked,
-      library_sort_tables: Boolean((document.getElementById('opt-library_sort_tables') || {}).checked),
       title_sort_style: getTitleSortStyle(),
+      library_sort_tables: getTitleSortStyle() === 'library',
       html_report: Boolean((document.getElementById('opt-html_report') || {}).checked ?? true),
       vps_sync_fields: getSettingsVpsSyncFields(),
       vps_fill_blank_only: Boolean((document.getElementById('opt-vps_fill_blank_only') || {}).checked),
@@ -439,11 +437,10 @@
       const card = r.closest('.mode-card');
       if (card) card.classList.toggle('active', r.checked);
     });
-    for (const k of ['copy_media', 'update_media', 'skip_menu_media', 'recursive', 'include_tests', 'split_parents', 'empty_vpreg', 'migrate_dmd_positions', 'force_dmd_ini', 'pup_off_fallback', 'save_vni_key', 'remove_pac', 'hardlink_media', 'library_sort_tables', 'html_report']) {
+    for (const k of ['copy_media', 'update_media', 'skip_menu_media', 'recursive', 'include_tests', 'split_parents', 'empty_vpreg', 'migrate_dmd_positions', 'force_dmd_ini', 'pup_off_fallback', 'save_vni_key', 'remove_pac', 'hardlink_media', 'html_report']) {
       const el = document.getElementById('opt-' + k);
       if (el) el.checked = (k in o) ? Boolean(o[k]) : el.defaultChecked;
     }
-    syncLibrarySortBulkBtn();
     const defDmd = document.getElementById('opt-default_dmd_bg');
     const defNo = document.getElementById('opt-default_nodmd_bg');
     if (defDmd) defDmd.value = String(o.default_dmd_bg || '');
@@ -468,7 +465,10 @@
     if (advEl && (o.recursive || o.include_tests || o.split_parents === false || o.empty_vpreg || o.html_report === false || parked !== 'auto')) {
       advEl.open = true;
     }
-    syncTitleSortStyle(o.title_sort_style || 'preserve');
+    const effSort = (o.title_sort_style && o.title_sort_style !== 'preserve')
+      ? o.title_sort_style
+      : (o.library_sort_tables ? 'library' : 'preserve');
+    syncTitleSortStyle(effSort);
     const syncFields = ('vps_sync_fields' in o) ? normalizeVpsSyncFields(o.vps_sync_fields) : [...VPS_META_DEFAULT_KEYS];
     const fillBlank = ('vps_fill_blank_only' in o) ? Boolean(o.vps_fill_blank_only) : false;
     setSettingsVpsSyncFields(syncFields, fillBlank);
@@ -2750,72 +2750,16 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
     const v = String(val || 'preserve');
     const el = document.getElementById('opt-title_sort_style');
     if (el && el.value !== v) el.value = v;
-    if (appState && appState.options) appState.options.title_sort_style = v;
+    if (appState && appState.options) {
+      appState.options.title_sort_style = v;
+      appState.options.library_sort_tables = (v === 'library');
+    }
   }
 
   document.getElementById('opt-title_sort_style')?.addEventListener('change', (ev) => {
     syncTitleSortStyle(ev.target.value);
     refreshTabSummaries();
-  });
-
-  function syncLibrarySortBulkBtn() {
-    const chk = document.getElementById('opt-library_sort_tables');
-    const btn = document.getElementById('btn-settings-bulk-rename');
-    if (!btn) return;
-    btn.textContent = (chk && chk.checked)
-      ? 'Bulk Rename Existing Tables to Library Sort\u2026'
-      : 'Bulk Rename Existing Tables to Strict A\u2013Z\u2026';
-  }
-
-  document.getElementById('opt-library_sort_tables')?.addEventListener('change', (ev) => {
-    const checked = Boolean(ev.target.checked);
-    if (checked && getTitleSortStyle() === 'preserve') {
-      syncTitleSortStyle('library');
-    }
-    syncLibrarySortBulkBtn();
-    refreshTabSummaries();
     markSettingsDirty(true);
-  });
-
-  document.getElementById('btn-settings-bulk-rename')?.addEventListener('click', async () => {
-    hideBanner();
-    const dest = getSettingPath('dest_tables');
-    if (!dest) {
-      showBanner('Set your VPX 10.9 Tables folder in Settings first.', 'err');
-      return;
-    }
-    const btn = document.getElementById('btn-settings-bulk-rename');
-    const style = Boolean((document.getElementById('opt-library_sort_tables') || {}).checked) ? 'library' : 'strict';
-    try {
-      if (settingsDirty) await syncSettingsToServer();
-      let stems = m109Tables.map((t) => t.stem);
-      if (!stems.length) {
-        if (btn) { btn.disabled = true; btn.textContent = 'Scanning 10.9 Tables\u2026'; }
-        const scanRes = await api('/api/manage109/scan', {
-          method: 'POST',
-          body: JSON.stringify({
-            dest_tables: dest,
-            popper_media: getSettingPath('source_popper_media'),
-            popper_db: getSettingPath('source_popper_db'),
-            dmd_origin: ((document.getElementById('opt-dmd_origin') || {}).value || '').trim(),
-            cabinet_profile: getCabinetProfile(),
-            async: false,
-          }),
-        });
-        renderM109Table(scanRes);
-        stems = m109Tables.map((t) => t.stem);
-      }
-      if (!stems.length) {
-        showBanner('No VPX 10.9 tables found in your destination folder.', 'info');
-        return;
-      }
-      openTableRenameModal('bulk', { stems, style });
-    } catch (err) {
-      showBanner(err.message, 'err');
-    } finally {
-      if (btn) btn.disabled = false;
-      syncLibrarySortBulkBtn();
-    }
   });
 
   function switchTab(tabName) {
