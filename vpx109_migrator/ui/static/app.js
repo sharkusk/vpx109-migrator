@@ -5222,16 +5222,21 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
     const pi = d.popper_info;
     if (pi) {
       if (pi.found) {
+        const popVer = pi.version ?? pi.game_ver ?? pi.GameVer;
+        const popAuthor = pi.author ?? pi.Author ?? (Array.isArray(pi.authors) ? pi.authors.join(', ') : '');
+        const popVps = pi.vps_id ?? pi.web_game_id ?? pi.WEBGameID;
+        const popFileDate = pi.date_file_updated ? String(pi.date_file_updated).slice(0, 10) : '';
         const pFields = [
           ['Display', pi.Display ?? pi.display],
           ['GameName', pi.GameName ?? pi.game_name],
-          ['GameVer', pi.GameVer ?? pi.game_ver],
-          ['Author', pi.Author ?? pi.author],
-          ['WEBGameID', pi.WEBGameID ?? pi.web_game_id],
+          ['File Ver (GAMEVER)', popVer],
+          ['Author', popAuthor],
+          ['WEBGameID', popVps],
           ['ROM', pi.ROM ?? pi.rom],
           ['Manufacturer', pi.Manufacturer ?? pi.manufacturer],
           ['Year', pi.Year ?? pi.year],
           ['IPDB', pi.IPDB ?? pi.ipdb],
+          ...(popFileDate ? [['File Date', popFileDate]] : []),
         ];
         const pBits = pFields.map(([lbl, val]) =>
           `<span><strong>${esc(lbl)}:</strong> ${val != null && String(val).trim() !== '' ? `<code>${esc(val)}</code>` : '<span class="muted">&mdash;</span>'}</span>`
@@ -5498,7 +5503,13 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
       });
       const details = res.table || res.details || res;
       vpsMatchCtx.details = details || null;
-      if (details) renderVpsMatchContextCard(tbl, details);
+      if (details) {
+        renderVpsMatchContextCard(tbl, details);
+        if (verInp && !verInp.value.trim() && details.popper_info && details.popper_info.found) {
+          const popVer = details.popper_info.version || details.popper_info.game_ver || '';
+          if (popVer) verInp.value = popVer;
+        }
+      }
       const cands = res.suggestions || res.candidates || [];
       const initGid = vs.vps_id || (cands[0] ? (cands[0].vps_id || cands[0].id || '') : '');
       const initFid = vs.vps_id ? (vs.vps_file_id || '') : (cands[0] ? (cands[0].best_file_id || '') : '');
@@ -5534,9 +5545,10 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
     const det = vpsMatchCtx.details || vpsMatchCtx.tbl || {};
     const vi = det.vpx_info || {};
     const im = det.info_meta || {};
+    const pi = (det.popper_info && det.popper_info.found) ? det.popper_info : {};
     const verInp = document.getElementById('vps-match-ver');
     const instDateInp = document.getElementById('vps-match-install-date');
-    if (verInp) verInp.value = vi.TableVersion || im.Version || '';
+    if (verInp) verInp.value = vi.TableVersion || im.Version || pi.version || pi.game_ver || '';
     if (instDateInp) instDateInp.value = formatEpochDate(det.vpx_mtime) || '';
     verInp?.focus();
   });

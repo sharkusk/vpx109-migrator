@@ -77,7 +77,8 @@ def run_ui_self_test() -> int:
                     GameType TEXT, GameTheme TEXT, GameYear INTEGER, Manufact TEXT,
                     NumPlayers INTEGER, Author TEXT, GAMEVER TEXT, IPDBNum TEXT,
                     DesignedBy TEXT, CUSTOM2 TEXT, TAGS TEXT,
-                    ROM TEXT, VISIBLE INTEGER, ALTEXE TEXT, DateAdded TEXT, DateUpdated TEXT
+                    ROM TEXT, VISIBLE INTEGER, ALTEXE TEXT, DateAdded TEXT, DateUpdated TEXT,
+                    DateFileUpdated TEXT, WEBGameID TEXT
                 );
                 CREATE TABLE GamesStats (
                     UniqueID INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -836,7 +837,11 @@ def run_ui_self_test() -> int:
             assert len(mb_rows) == 1 and mb_rows[0].get("vpx_info") == {}, mb_rows
             mb_sugg = post_json("/api/manage109/vps-suggest", {"stem": "Monster Bash (Williams 1998)"})
             assert mb_sugg.get("vpx_info", {}).get("TableName") == "Monster Bash", mb_sugg
-            assert mb_sugg.get("popper_info", {}).get("found") is True, mb_sugg
+            mb_pi = mb_sugg.get("popper_info") or {}
+            assert mb_pi.get("found") is True, mb_sugg
+            assert mb_pi.get("version") == "1.0" and mb_pi.get("game_ver") == "1.0", mb_pi
+            assert mb_pi.get("author") == "VPW" and mb_pi.get("authors") == ["VPW"], mb_pi
+            assert mb_pi.get("vps_id") == "mb1998" and mb_pi.get("web_game_id") == "mb1998", mb_pi
             assert "1.0 (Const TableVersion)" in (mb_sugg.get("script_versions") or []), mb_sugg
 
             # Verify /api/manage109/vps-link accepts separated release_date, installed_at, and title_sort_style="library"

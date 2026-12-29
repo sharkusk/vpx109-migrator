@@ -2888,25 +2888,42 @@ class MigratorAppState:
                 popper_games = {}
             rec = None
             for cand in (
+                f"{tbl.folder_name}\\{tbl.vpx.name}" if tbl.folder_name else "",
+                f"{tbl.folder_name}/{tbl.vpx.name}" if tbl.folder_name else "",
+                tbl.vpx.name,
+                f"{tbl.folder_name}.vpx" if tbl.folder_name else "",
                 tbl.folder_name,
                 tbl.stem,
                 tbl.vpx.stem,
-                tbl.vpx.name,
-                f"{tbl.folder_name}.vpx" if tbl.folder_name else "",
             ):
                 if cand:
                     rec = popper_games.get(cand.casefold())
                     if rec is not None:
                         break
+            if rec is None:
+                want_names = {
+                    s.casefold()
+                    for s in (tbl.folder_name, tbl.stem, tbl.vpx.stem)
+                    if s
+                }
+                for cand_rec in popper_games.values():
+                    if cand_rec.game_name and cand_rec.game_name.casefold() in want_names:
+                        rec = cand_rec
+                        break
             if rec is not None:
+                authors_list = list(rec.authors or ())
                 popper_info = {
                     "found": True,
                     "configured": True,
                     "game_name": rec.game_name or "",
                     "display": rec.display or "",
                     "version": rec.version or "",
-                    "authors": list(rec.authors or ()),
+                    "game_ver": rec.version or "",
+                    "date_file_updated": rec.date_file_updated or "",
+                    "authors": authors_list,
+                    "author": ", ".join(authors_list),
                     "vps_id": rec.vps_id or "",
+                    "web_game_id": rec.vps_id or "",
                     "rom": rec.rom or "",
                     "manufacturer": rec.manufacturer or "",
                     "year": rec.year,
@@ -2919,6 +2936,7 @@ class MigratorAppState:
             existing_vps_id = str(
                 (tbl.vps_status or {}).get("vps_id")
                 or (tbl.info_meta or {}).get("vps_id")
+                or (popper_info.get("vps_id") if popper_info.get("found") else "")
                 or ""
             ).strip()
             existing_file_id = str(
@@ -2926,12 +2944,18 @@ class MigratorAppState:
                 or (tbl.info_meta or {}).get("vps_file_id")
                 or ""
             ).strip()
+            match_table_info = dict(vpx_info)
+            if popper_info.get("found"):
+                if not match_table_info.get("TableVersion") and popper_info.get("version"):
+                    match_table_info["TableVersion"] = str(popper_info["version"])
+                if not match_table_info.get("AuthorName") and popper_info.get("author"):
+                    match_table_info["AuthorName"] = str(popper_info["author"])
             suggestions = core.suggest_vps_matches(
                 cat,
                 folder_name=tbl.folder_name or tbl.stem,
                 vpx_stem=tbl.stem,
                 rom=tbl.rom,
-                table_info=vpx_info,
+                table_info=match_table_info,
                 existing_vps_id=existing_vps_id,
                 existing_file_id=existing_file_id,
             )
