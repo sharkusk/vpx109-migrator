@@ -5036,5 +5036,55 @@ def run_self_test() -> int:
         assert saved_key_path == nested_dest.parent / "vni.key" and saved_key_path.is_file()
         got_key, got_src = _rpk(extra_search_dirs=(nested_dest.parent,))
         assert got_key == dummy_key and got_src == "vni.key", (got_key, got_src)
+
+        # 24. Windows long-path formatting & resilient directory copy
+        from .. import executor as _exec_mod
+        short_win = "C:\\VP109\\Tables\\AFM\\afm.vpx"
+        assert _exec_mod._format_win_long_path(short_win) == short_win
+        long_win = "C:\\VP109\\Tables\\" + ("A" * 240) + "\\clip.wav"
+        assert _exec_mod._format_win_long_path(long_win) == "\\\\?\\" + long_win
+        assert _exec_mod._format_win_long_path("\\\\?\\" + long_win) == "\\\\?\\" + long_win
+        long_unc = "\\\\pinballnas\\share\\" + ("B" * 240) + "\\clip.wav"
+        assert _exec_mod._format_win_long_path(long_unc) == "\\\\?\\UNC\\pinballnas\\share\\" + ("B" * 240) + "\\clip.wav"
+
+        # _copy_file_atomic succeeds even if copystat raises PermissionError
+        cs_src = v13_root / "cs_src.bin"
+        cs_dst = v13_root / "cs_dst.bin"
+        cs_src.write_bytes(b"copy-resilience-test")
+        _orig_copystat = _exec_mod.shutil.copystat
+        try:
+            def _fail_copystat(*_a, **_kw):
+                raise PermissionError("simulated exFAT copystat denied")
+            _exec_mod.shutil.copystat = _fail_copystat
+            _exec_mod._copy_file_atomic(cs_src, cs_dst)
+        finally:
+            _exec_mod.shutil.copystat = _orig_copystat
+        assert cs_dst.read_bytes() == b"copy-resilience-test"
+
+        # _transfer_tree copies all healthy files even when one file fails with OSError
+        tr_src = v13_root / "resilient_src"
+        tr_dst = v13_root / "resilient_dst"
+        (tr_src / "sub").mkdir(parents=True, exist_ok=True)
+        (tr_src / "a_good.wav").write_bytes(b"good-a")
+        (tr_src / "b_bad.wav").write_bytes(b"bad-b")
+        (tr_src / "sub" / "c_good.wav").write_bytes(b"good-c")
+        _orig_tf = _exec_mod._transfer_file
+        try:
+            def _flaky_tf(s, d, act):
+                if s.name == "b_bad.wav":
+                    raise OSError(206, "Filename too long")
+                return _orig_tf(s, d, act)
+            _exec_mod._transfer_file = _flaky_tf
+            tree_err = ""
+            try:
+                _exec_mod._transfer_tree(tr_src, tr_dst, "COPY")
+            except RuntimeError as exc:
+                tree_err = str(exc)
+        finally:
+            _exec_mod._transfer_file = _orig_tf
+        assert "1 of 3 file(s) failed" in tree_err and "2 succeeded" in tree_err and "b_bad.wav" in tree_err, tree_err
+        assert (tr_dst / "a_good.wav").read_bytes() == b"good-a"
+        assert (tr_dst / "sub" / "c_good.wav").read_bytes() == b"good-c"
+        assert not (tr_dst / "b_bad.wav").exists()
     print("self-test passed")
     return 0

@@ -7,6 +7,7 @@ import concurrent.futures
 import os
 import shutil
 import sys
+import time
 from pathlib import Path
 from typing import Any, Sequence
 
@@ -147,13 +148,7 @@ def execute_transfer(transfer: Transfer, dry_run: bool, *, pac_key: str = "") ->
             _atomic_write_bytes(transfer.dest, transfer.payload)
             return "updated"
         if transfer.source is not None and transfer.source.is_file():
-            tmp = _temp_sibling_path(transfer.dest)
-            try:
-                shutil.copy2(transfer.source, tmp)
-                os.replace(tmp, transfer.dest)
-            except BaseException:
-                tmp.unlink(missing_ok=True)
-                raise
+            _copy_file_atomic(transfer.source, transfer.dest)
             return "updated"
         return "skipped"
     if transfer.action == "CREATE":
@@ -186,52 +181,146 @@ def execute_transfer(transfer: Transfer, dry_run: bool, *, pac_key: str = "") ->
     return _transfer_file(source, dest, transfer.action)
 
 
-def _transfer_file(source: Path, dest: Path, action: str) -> str:
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    if dest.exists():
+def _format_win_long_path(raw: str, *, threshold: int = 240) -> str:
+    """Convert an absolute Windows drive or UNC path into ``\\\\?\\`` extended-length form when long."""
+
+    if len(raw) < threshold or raw.startswith("\\\\?\\"):
+        return raw
+    norm = raw.replace("/", "\\")
+    if norm.startswith("\\\\"):
+        return "\\\\?\\UNC\\" + norm.lstrip("\\")
+    if len(norm) >= 2 and norm[1] == ":":
+        return "\\\\?\\" + norm
+    return raw
+
+
+def _fs_path(path: Path) -> Path:
+    """Return a Windows ``\\\\?\\`` extended-length ``Path`` when approaching ``MAX_PATH``."""
+
+    if sys.platform != "win32":
+        return path
+    try:
+        abs_str = os.path.abspath(str(path))
+    except OSError:
+        return path
+    ext = _format_win_long_path(abs_str)
+    return Path(ext) if ext != abs_str else path
+
+
+def _safe_unlink(path: Path) -> None:
+    try:
+        _fs_path(path).unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+def _copy_file_atomic(source: Path, dest: Path) -> None:
+    """Copy ``source`` -> temp sibling -> ``dest`` with long-path, metadata, and AV-lock resilience."""
+
+    src_p = _fs_path(source)
+    dst_p = _fs_path(dest)
+    tmp = _temp_sibling_path(dest)
+    tmp_p = _fs_path(tmp)
+    try:
+        shutil.copyfile(src_p, tmp_p)
         try:
-            same = dest.stat().st_size == source.stat().st_size
+            shutil.copystat(src_p, tmp_p)
+        except OSError:
+            pass  # Preserve content even if destination FS (exFAT/SMB) rejects metadata/ACL copy
+        last_perm: PermissionError | None = None
+        for delay in (0.0, 0.05, 0.15, 0.3):
+            if delay > 0:
+                time.sleep(delay)
+            try:
+                os.replace(tmp_p, dst_p)
+                last_perm = None
+                break
+            except PermissionError as exc:
+                last_perm = exc
+        if last_perm is not None:
+            raise last_perm
+    except BaseException:
+        _safe_unlink(tmp)
+        raise
+
+
+def _transfer_file(source: Path, dest: Path, action: str) -> str:
+    src_p = _fs_path(source)
+    dst_p = _fs_path(dest)
+    _fs_path(dest.parent).mkdir(parents=True, exist_ok=True)
+    if dst_p.exists():
+        try:
+            same = dst_p.stat().st_size == src_p.stat().st_size
         except OSError:
             same = False
         return "skipped-same-size" if same else "skipped-exists"
     if action == "MOVE":
-        shutil.move(str(source), str(dest))
+        shutil.move(str(src_p), str(dst_p))
         return "moved"
     if action == "LINK":
         try:
-            os.link(source, dest)
+            os.link(src_p, dst_p)
             return "hardlinked"
         except OSError:
             pass  # Cross-volume or unsupported filesystem; fall back to atomic copy.
-    tmp = _temp_sibling_path(dest)
-    try:
-        shutil.copy2(source, tmp)
-        os.replace(tmp, dest)
-    except BaseException:
-        tmp.unlink(missing_ok=True)
-        raise
+    _copy_file_atomic(source, dest)
     return "copied"
 
 
 def _transfer_tree(source: Path, dest: Path, action: str) -> str:
     if action == "MOVE":
-        if dest.exists():
+        if _fs_path(dest).exists():
             return "skipped-exists"
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        shutil.move(str(source), str(dest))
+        _fs_path(dest.parent).mkdir(parents=True, exist_ok=True)
+        shutil.move(str(_fs_path(source)), str(_fs_path(dest)))
         return "moved"
     file_action = "LINK" if action == "LINK" else "COPY"
     result = "hardlinked" if file_action == "LINK" else "copied"
-    for directory, _dirs, files in os.walk(source):
-        relative = Path(directory).relative_to(source)
+    succeeded = 0
+    failed_items: list[str] = []
+
+    def _on_walk_err(exc: OSError) -> None:
+        rel_err = getattr(exc, "filename", None) or str(source)
+        failed_items.append(f"{rel_err}: {exc.strerror or exc}")
+
+    for directory, _dirs, files in os.walk(str(_fs_path(source)), onerror=_on_walk_err):
+        dir_p = Path(directory)
+        try:
+            relative = dir_p.relative_to(_fs_path(source))
+        except ValueError:
+            try:
+                relative = dir_p.relative_to(source)
+            except ValueError:
+                relative = Path(".")
         target_dir = dest / relative
-        target_dir.mkdir(parents=True, exist_ok=True)
+        try:
+            _fs_path(target_dir).mkdir(parents=True, exist_ok=True)
+        except OSError as exc:
+            failed_items.append(f"{relative.as_posix()}: {exc.strerror or exc}")
+            continue
         for filename in files:
-            status = _transfer_file(Path(directory) / filename, target_dir / filename, file_action)
-            if status == "copied" and result == "hardlinked":
-                result = "copied"
-            elif status.startswith("skipped") and result in {"copied", "hardlinked"}:
-                result = status
+            src_file = dir_p / filename
+            dst_file = target_dir / filename
+            try:
+                status = _transfer_file(src_file, dst_file, file_action)
+                succeeded += 1
+                if status == "copied" and result == "hardlinked":
+                    result = "copied"
+                elif status.startswith("skipped") and result in {"copied", "hardlinked"}:
+                    result = status
+            except OSError as exc:
+                rel_f = (relative / filename).as_posix() if str(relative) != "." else filename
+                failed_items.append(f"{rel_f}: {exc.strerror or exc}")
+
+    if failed_items:
+        total = succeeded + len(failed_items)
+        preview = "; ".join(failed_items[:3])
+        if len(failed_items) > 3:
+            preview += f" (+{len(failed_items) - 3} more)"
+        raise RuntimeError(
+            f"{len(failed_items)} of {total} file(s) failed in {source.name} "
+            f"({succeeded} succeeded): {preview}"
+        )
     return result
 
 
