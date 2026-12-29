@@ -37,6 +37,7 @@ from .manage109 import (
 )
 from .pac_bridge import resolve_pac_key
 from .executor import (
+    check_dest_disk_space,
     compute_size_estimates,
     detect_existing_migrations,
     execute_transfer,
@@ -860,6 +861,11 @@ def run(args: argparse.Namespace) -> int:
     size_estimate = compute_size_estimates(
         plans, move=bool(args.move) and not downgraded, hardlink=bool(args.hardlink)
     )
+    disk_space = check_dest_disk_space(cabinet.dest, size_estimate, source_root=cabinet.vpx_root)
+    if args.execute and disk_space.get("insufficient"):
+        eprint(f"ERROR: {disk_space['warning']}")
+        eprint("Free up space on the destination drive, switch to Hardlink/Move on the same drive, or use --only to migrate fewer tables.")
+        return 1
     already_migrated, partial_new_counts = detect_existing_migrations(plans, media_only=media_only)
     if already_migrated:
         selected_existing = sum(1 for p in plans if p.selected and p.stem in already_migrated)
@@ -1087,6 +1093,7 @@ def run(args: argparse.Namespace) -> int:
             migrated_stems=already_migrated,
             partial_new_counts=partial_new_counts,
             orphans=orphans,
+            disk_space=disk_space,
         )
     if orphans:
         print(
@@ -1101,7 +1108,14 @@ def run(args: argparse.Namespace) -> int:
         dof_check=cabinet.dof_check,
         vpx109_ini_check=cabinet.vpx109_ini_check,
     )
-    print_summary(plans, dry_run, report, size_estimate=size_estimate, html_report=html_report)
+    print_summary(
+        plans,
+        dry_run,
+        report,
+        size_estimate=size_estimate,
+        html_report=html_report,
+        disk_space=disk_space,
+    )
     if dry_run:
         print("\nDry-run only. Pass --execute to apply these changes.")
     return 1 if failed_transfers else 0

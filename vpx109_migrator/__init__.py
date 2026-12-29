@@ -366,6 +366,7 @@ from .executor import (
     _transfer_create_size,
     _transfer_file,
     _transfer_tree,
+    check_dest_disk_space,
     compute_size_estimates,
     detect_existing_migrations,
     execute_transfer,

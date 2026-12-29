@@ -1261,10 +1261,21 @@
     const hlWarnHtml = hlBlocked
       ? ` &middot; <span style="color:var(--warn);">Preview only (Windows same-drive NTFS required to execute)</span>`
       : '';
+    const ds = appState && appState.scan_summary && appState.scan_summary.disk_space;
+    let spaceHtml = '';
+    if (ds && ds.available) {
+      const reqNow = (modeRaw === 'copy' || ds.same_drive === true) ? newEst : foot;
+      if (reqNow > Number(ds.free_bytes || 0)) {
+        const shortBy = reqNow - Number(ds.free_bytes || 0);
+        spaceHtml = ` &middot; <strong style="color:var(--err);">&#9888; Free on dest: ${esc(ds.free_fmt)} (short by ${fmtBytes(shortBy)})</strong>`;
+      } else {
+        spaceHtml = ` &middot; Free on dest: <strong>${esc(ds.free_fmt)}</strong>`;
+      }
+    }
     document.getElementById('exec-summary').innerHTML =
       `<strong>${selectedSet.size}</strong> of ${tables.length} tables selected &middot; ` +
       `Footprint: <strong>${fmtBytes(foot)}</strong> &middot; ` +
-      `Est. new space (${esc(modeLbl)}): <strong>${fmtBytes(newEst)}</strong>${hlWarnHtml}`;
+      `Est. new space (${esc(modeLbl)}): <strong>${fmtBytes(newEst)}</strong>${spaceHtml}${hlWarnHtml}`;
     const btnExec = document.getElementById('btn-execute');
     if (btnExec && (!appState || !appState.job || appState.job.status !== 'running')) {
       btnExec.disabled = selectedSet.size === 0 || hlBlocked;
@@ -1367,18 +1378,34 @@
       }).join('');
       return `<details class="modal-asset-item"${openAttr}><summary><strong>${esc(t.stem)}</strong> &mdash; ${xfers.length} item(s), ${esc(t.size)}</summary><ul class="xfer-list">${liHtml}</ul></details>`;
     }).join('');
+    const ds = appState && appState.scan_summary && appState.scan_summary.disk_space;
+    const modeLow = String(opts.mode || 'copy').toLowerCase();
+    const reqBytes = (ds && ds.available)
+      ? ((modeLow === 'copy' || ds.same_drive === true) ? newEst : foot)
+      : newEst;
+    const diskShort = Boolean(ds && ds.available && reqBytes > Number(ds.free_bytes || 0));
+    const diskLineHtml = (ds && ds.available)
+      ? `<div><strong>Destination free space (${esc(ds.drive_label || ds.probe_path || 'dest')}):</strong> ${esc(ds.free_fmt)} (est. needed: ${fmtBytes(reqBytes)})</div>`
+      : '';
+    const diskWarnHtml = diskShort
+      ? `<div style="margin-top:6px; padding:8px 10px; border-radius:6px; background:rgba(248,81,73,.12); border:1px solid rgba(248,81,73,.45); color:var(--err);"><strong>Not enough free disk space on destination:</strong> need ${fmtBytes(reqBytes)}, only ${esc(ds.free_fmt)} free (short by ${fmtBytes(reqBytes - Number(ds.free_bytes || 0))}). Free up space, uncheck some tables, or switch to Hardlink/Move on the same drive.</div>`
+      : '';
     const det = document.getElementById('confirm-details');
     det.innerHTML = `
       <div><strong>Tables to migrate:</strong> ${stems.length} of ${tables.length}</div>
       <div><strong>Transfer mode:</strong> <code>${esc(opts.mode.toUpperCase())}</code></div>
       <div><strong>Destination folder:</strong> <code>${esc(dest)}</code></div>
       <div><strong>Total footprint:</strong> ${fmtBytes(foot)} (est. new space on same drive: ${fmtBytes(newEst)})</div>
+      ${diskLineHtml}
+      ${diskWarnHtml}
       <details class="modal-asset-group" id="confirm-assets-wrap">
         <summary>Show planned assets (${totalItems} item(s) across ${selTables.length} table(s))</summary>
         ${toggleBar}
         <div class="modal-asset-list">${perTableHtml}</div>
       </details>
     `;
+    const btnConfirmGo = document.getElementById('btn-confirm-go');
+    if (btnConfirmGo) btnConfirmGo.disabled = diskShort;
     const btnCfgToggle = document.getElementById('btn-confirm-toggle-all');
     if (btnCfgToggle) {
       btnCfgToggle.addEventListener('click', () => {

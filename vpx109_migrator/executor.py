@@ -24,6 +24,7 @@ from .models import (
     Transfer,
     _atomic_write_bytes,
     _temp_sibling_path,
+    format_bytes,
     is_inside,
     path_size,
     read_text,
@@ -488,6 +489,129 @@ def hardlink_execution_issue(source_path: Path, dest_path: Path) -> str | None:
     except OSError:
         pass
     return None
+
+
+def _nearest_existing_dir(path: Path) -> Path | None:
+    """Walk up from ``path`` to the closest existing directory for volume/space probes."""
+
+    cur = path
+    try:
+        cur = path.resolve(strict=False)
+    except OSError:
+        cur = path
+    for cand in (cur, *cur.parents):
+        try:
+            if cand.exists():
+                return cand if cand.is_dir() else cand.parent
+        except OSError:
+            continue
+    return None
+
+
+def _paths_same_volume(a: Path, b: Path) -> bool | None:
+    """Return True/False when volume identity can be compared for ``a`` and ``b``, else None."""
+
+    pa = _nearest_existing_dir(a)
+    pb = _nearest_existing_dir(b)
+    if pa is None or pb is None:
+        return None
+    if sys.platform == "win32":
+        da = os.path.splitdrive(str(pa))[0].casefold()
+        db = os.path.splitdrive(str(pb))[0].casefold()
+        if da and db:
+            return da == db
+    try:
+        return pa.stat().st_dev == pb.stat().st_dev
+    except OSError:
+        return None
+
+
+def check_dest_disk_space(
+    dest: Path,
+    size_estimate: SizeEstimate,
+    *,
+    source_root: Path | None = None,
+    margin_bytes: int = 256 * 1024 * 1024,
+) -> dict[str, Any]:
+    """Compare estimated migration disk usage against free space on the destination volume."""
+
+    probe = _nearest_existing_dir(dest)
+    if probe is None:
+        return {
+            "available": False,
+            "probe_path": str(dest),
+            "total_bytes": 0,
+            "free_bytes": 0,
+            "required_bytes": int(size_estimate.estimated_new_same_drive),
+            "same_drive": None,
+            "shortfall_bytes": 0,
+            "insufficient": False,
+            "low_headroom": False,
+            "free_fmt": "",
+            "required_fmt": format_bytes(size_estimate.estimated_new_same_drive),
+            "shortfall_fmt": "0 B",
+            "warning": "",
+        }
+    try:
+        usage = shutil.disk_usage(probe)
+    except OSError:
+        return {
+            "available": False,
+            "probe_path": str(probe),
+            "total_bytes": 0,
+            "free_bytes": 0,
+            "required_bytes": int(size_estimate.estimated_new_same_drive),
+            "same_drive": None,
+            "shortfall_bytes": 0,
+            "insufficient": False,
+            "low_headroom": False,
+            "free_fmt": "",
+            "required_fmt": format_bytes(size_estimate.estimated_new_same_drive),
+            "shortfall_fmt": "0 B",
+            "warning": "",
+        }
+
+    same_drive = _paths_same_volume(source_root, probe) if source_root is not None else None
+    if size_estimate.mode_label == "copy" or same_drive is True:
+        required = int(size_estimate.estimated_new_same_drive)
+    else:
+        required = int(size_estimate.estimated_new_cross_drive)
+
+    free_b = int(usage.free)
+    total_b = int(usage.total)
+    shortfall = max(0, required - free_b)
+    insufficient = required > free_b
+    low_headroom = (not insufficient) and required > 0 and (free_b - required) < margin_bytes
+    drive_label = os.path.splitdrive(str(probe))[0] or str(probe)
+    warning = ""
+    if insufficient:
+        warning = (
+            f"Not enough free disk space on destination ({drive_label}): "
+            f"need {format_bytes(required)}, only {format_bytes(free_b)} free "
+            f"(short by {format_bytes(shortfall)})."
+        )
+    elif low_headroom:
+        warning = (
+            f"Low free disk space on destination ({drive_label}): "
+            f"{format_bytes(free_b)} free vs {format_bytes(required)} needed "
+            f"({format_bytes(free_b - required)} remaining after migration)."
+        )
+    return {
+        "available": True,
+        "probe_path": str(probe),
+        "drive_label": drive_label,
+        "total_bytes": total_b,
+        "free_bytes": free_b,
+        "required_bytes": required,
+        "same_drive": same_drive,
+        "shortfall_bytes": shortfall,
+        "insufficient": insufficient,
+        "low_headroom": low_headroom,
+        "free_fmt": format_bytes(free_b),
+        "required_fmt": format_bytes(required),
+        "shortfall_fmt": format_bytes(shortfall),
+        "warning": warning,
+    }
 
 
 def refuse_writes_into_sources(args: argparse.Namespace) -> None:

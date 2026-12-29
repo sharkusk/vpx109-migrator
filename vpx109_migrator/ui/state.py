@@ -493,6 +493,13 @@ class MigratorAppState:
         if not self.last_plans and self.last_size_estimate is None:
             return None
         est = self.last_size_estimate or core.compute_size_estimates(self.last_plans)
+        dest_p = self.last_dest or (Path(self.paths["dest_tables"]) if self.paths.get("dest_tables") else None)
+        src_p = Path(self.paths["source_vpx"]) if self.paths.get("source_vpx") else None
+        disk_space = (
+            core.check_dest_disk_space(dest_p, est, source_root=src_p)
+            if dest_p is not None
+            else None
+        )
         return {
             "total_tables": len(self.last_plans),
             "skipped_ignore": self.last_skipped_ignore,
@@ -505,6 +512,7 @@ class MigratorAppState:
             "same_drive_fmt": core.format_bytes(est.estimated_new_same_drive),
             "cross_drive_bytes": est.estimated_new_cross_drive,
             "cross_drive_fmt": core.format_bytes(est.estimated_new_cross_drive),
+            "disk_space": disk_space,
             "dest_tables": str(self.last_dest) if self.last_dest else self.paths["dest_tables"],
             "orphans": list(self.last_orphans),
             "report_paths": dict(self.last_report_paths),
@@ -1445,6 +1453,18 @@ class MigratorAppState:
                 hl_issue = self._hardlink_issue()
                 if hl_issue:
                     raise ValueError(hl_issue)
+
+            dest_chk = self.last_dest or Path(self.paths["dest_tables"])
+            src_chk = Path(self.paths["source_vpx"]) if self.paths.get("source_vpx") else None
+            sel_est = core.compute_size_estimates(
+                self.last_plans,
+                move=bool(args.move) and not self.last_downgraded,
+                hardlink=bool(args.hardlink),
+                reuse_existing=True,
+            )
+            ds_chk = core.check_dest_disk_space(dest_chk, sel_est, source_root=src_chk)
+            if ds_chk.get("insufficient"):
+                raise ValueError(str(ds_chk["warning"]))
 
             self.cancel_event.clear()
             self._job_counter += 1

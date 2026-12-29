@@ -125,6 +125,7 @@ def write_html_report(
     migrated_stems: set[str] | None = None,
     partial_new_counts: dict[str, int] | None = None,
     orphans: Sequence[str] | None = None,
+    disk_space: dict[str, Any] | None = None,
 ) -> None:
     """Write a self-contained, offline HTML report with Action vs Info separation and checklist."""
 
@@ -175,6 +176,17 @@ def write_html_report(
             f"&middot; Est. new space (same drive): {esc(format_bytes(same_drive_est))}"
         )
         est_card_lbl = f"Est. New Space ({xfer_mode_label}, same drive)"
+    if disk_space and disk_space.get("available"):
+        free_txt = esc(str(disk_space.get("free_fmt") or ""))
+        if disk_space.get("insufficient"):
+            space_sub += (
+                f" &middot; <strong style='color:var(--err);'>Free on dest: {free_txt} "
+                f"(short by {esc(str(disk_space.get('shortfall_fmt') or ''))})</strong>"
+            )
+        elif disk_space.get("low_headroom"):
+            space_sub += f" &middot; <strong style='color:var(--warn);'>Free on dest: {free_txt} (low space)</strong>"
+        else:
+            space_sub += f" &middot; Free on dest: {free_txt}"
 
     rows_html: list[str] = []
     for plan in plans:
@@ -499,7 +511,7 @@ def write_html_report(
         checklist_items.append(
             (
                 "review-music",
-                f"Verify audio playback on <strong>{dyn_music_tables}</strong> table(s) with dynamic <code>PlayMusic</code> calls.",
+                f"Verify audio playback on <strong>{dyn_music_tables}</strong> table(s) with dynamic <code>PlayMusic</code> calls &mdash; if external music is missing, copy the table's files from <code>10.8\\Music\\</code> into <code>&lt;Table&gt;\\music\\</code> (ignore if audio comes from ROM, AltSound, or PuP).",
                 "dyn-music",
             )
         )
@@ -794,6 +806,7 @@ def print_summary(
     report: Path,
     size_estimate: SizeEstimate | None = None,
     html_report: Path | None = None,
+    disk_space: dict[str, Any] | None = None,
 ) -> None:
     selected = [plan for plan in plans if plan.selected]
     missing = sum(len(plan.missing) for plan in selected)
@@ -873,6 +886,13 @@ def print_summary(
         )
         if breakdown:
             print("  size breakdown: " + " | ".join(breakdown))
+    if disk_space and disk_space.get("available"):
+        print(
+            f"  destination free space ({disk_space.get('drive_label') or disk_space.get('probe_path')}): "
+            f"{disk_space.get('free_fmt')}"
+        )
+        if disk_space.get("warning"):
+            print(f"  WARNING: {disk_space['warning']}")
     print(
         f"  missing items: {missing}   action items: {action_count}   "
         f"info notes: {info_count}   shared-asset overrides: {shared}"

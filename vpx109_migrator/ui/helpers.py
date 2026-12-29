@@ -665,7 +665,8 @@ def _build_checklist(
                 "id": "review-music",
                 "html": (
                     f"Verify audio playback on <strong>{dyn_music_tables}</strong> table(s) with dynamic "
-                    "<code>PlayMusic</code> calls."
+                    "<code>PlayMusic</code> calls &mdash; if external music is missing, copy the table's files from "
+                    "<code>10.8\\Music\\</code> into <code>&lt;Table&gt;\\music\\</code> (ignore if audio comes from ROM, AltSound, or PuP)."
                 ),
                 "jump": "dyn-music",
             }

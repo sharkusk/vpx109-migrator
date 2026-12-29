@@ -5001,5 +5001,32 @@ def run_self_test() -> int:
         )
         assert ms_replan.to_109_count == 0 and ms_replan.to_popper_count == 0, ms_replan.items
         assert ms_replan.in_sync_count == 3, ms_replan.items
+
+        # 22. Destination free disk space check & clarified PlayMusic guidance
+        from ..executor import check_dest_disk_space
+        nested_dest = v13_root / "brand_new_109" / "Tables"
+        ds_ok = check_dest_disk_space(
+            nested_dest,
+            SizeEstimate(total_bytes=4096, copy_bytes=4096, mode_label="copy"),
+            source_root=v13_root,
+        )
+        assert ds_ok["available"] is True and ds_ok["insufficient"] is False and ds_ok["free_bytes"] > 0, ds_ok
+        ds_short = check_dest_disk_space(
+            nested_dest,
+            SizeEstimate(total_bytes=10**18, copy_bytes=10**18, mode_label="copy"),
+            source_root=v13_root,
+        )
+        assert ds_short["available"] is True and ds_short["insufficient"] is True, ds_short
+        assert ds_short["shortfall_bytes"] > 0 and "Not enough free disk space" in ds_short["warning"], ds_short
+        ds_hl = check_dest_disk_space(
+            nested_dest,
+            SizeEstimate(total_bytes=10**18, copy_bytes=1024, link_bytes=10**18 - 1024, mode_label="hardlink"),
+            source_root=v13_root,
+        )
+        assert ds_hl["same_drive"] is True and ds_hl["insufficient"] is False, ds_hl
+        assert classify_warning(
+            "4 PlayMusic call(s) build filenames dynamically in VBScript, so no music file was copied; "
+            "if this table uses external MP3/OGG music (not ROM/AltSound/PuP audio), copy its files from 10.8 Music\\ into Foo\\music\\"
+        ) == "action"
     print("self-test passed")
     return 0

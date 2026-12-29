@@ -1434,13 +1434,13 @@ def _table_file_transfers(
     if info.dynamic_music:
         if copied_music:
             plan.warnings.append(
-                f"{info.dynamic_music} PlayMusic call(s) build the filename in code; "
-                f"copied {copied_music} matching audio file(s)"
+                f"{info.dynamic_music} PlayMusic call(s) build filenames dynamically in VBScript; "
+                f"copied {copied_music} matching audio file(s) into {plan.stem}\\music\\ (verify audio in-game)"
             )
         else:
             plan.warnings.append(
-                f"{info.dynamic_music} PlayMusic call(s) build the filename in code; "
-                "no music file was copied"
+                f"{info.dynamic_music} PlayMusic call(s) build filenames dynamically in VBScript, so no music file was copied; "
+                f"if this table uses external MP3/OGG music (not ROM/AltSound/PuP audio), copy its files from 10.8 Music\\ into {plan.stem}\\music\\"
             )
 
     for filename in included:
