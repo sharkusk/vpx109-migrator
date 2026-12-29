@@ -4782,10 +4782,7 @@ class MigratorAppState:
             popen_kwargs: dict[str, Any]
             if sys.platform == "win32":
                 popen_kwargs = {
-                    "creationflags": (
-                        getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
-                        | getattr(subprocess, "DETACHED_PROCESS", 0)
-                    )
+                    "creationflags": getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
                 }
             else:
                 popen_kwargs = {"start_new_session": True}
@@ -4802,6 +4799,8 @@ class MigratorAppState:
             except OSError as exc:
                 raise ValueError(f"Failed to launch VPX 10.9: {exc}") from exc
             pid = proc.pid
+            if sys.platform == "win32" and pid:
+                _spawn_win32_vpx_focus_helper(proc, pid)
 
         return {
             "ok": True,
@@ -4929,3 +4928,103 @@ class MigratorAppState:
             with self.lock:
                 self._refresh_transition_meta()
         return payload
+
+
+def _spawn_win32_vpx_focus_helper(
+    proc: subprocess.Popen[Any], pid: int, *, timeout_s: float = 20.0
+) -> None:
+    """Windows-only helper that brings a launched VPX 10.9 Player window to foreground focus.
+
+    When launched from a background Web UI server, Windows' foreground lock can
+    prevent VPX from taking foreground focus, causing SDL3 to ignore joystick /
+    analog plunger events until the user Alt-Tabs to VPX.
+    """
+    if sys.platform != "win32":
+        return
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        user32 = ctypes.windll.user32  # type: ignore[attr-defined]
+        user32.AllowSetForegroundWindow(int(pid))
+    except Exception:
+        return
+
+    def _focus_hwnd(hwnd: int) -> None:
+        try:
+            fg_hwnd = int(user32.GetForegroundWindow())
+            if fg_hwnd == hwnd:
+                return
+            fg_tid = int(user32.GetWindowThreadProcessId(fg_hwnd, None)) if fg_hwnd else 0
+            tgt_tid = int(user32.GetWindowThreadProcessId(hwnd, None))
+            attached = False
+            if fg_tid and tgt_tid and fg_tid != tgt_tid:
+                attached = bool(user32.AttachThreadInput(fg_tid, tgt_tid, True))
+            try:
+                user32.AllowSetForegroundWindow(int(pid))
+                user32.BringWindowToTop(hwnd)
+                user32.SetForegroundWindow(hwnd)
+                user32.SwitchToThisWindow(hwnd, True)
+            finally:
+                if attached:
+                    user32.AttachThreadInput(fg_tid, tgt_tid, False)
+        except Exception:
+            pass
+
+    def _find_vpx_hwnd() -> tuple[int, bool]:
+        matches: list[tuple[int, str]] = []
+        enum_cb_type = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+
+        def _cb(hwnd: int, _lparam: int) -> bool:
+            try:
+                if not user32.IsWindowVisible(hwnd):
+                    return True
+                win_pid = wintypes.DWORD(0)
+                user32.GetWindowThreadProcessId(hwnd, ctypes.byref(win_pid))
+                if int(win_pid.value) != int(pid):
+                    return True
+                length = int(user32.GetWindowTextLengthW(hwnd))
+                title = ""
+                if length > 0:
+                    buf = ctypes.create_unicode_buffer(length + 1)
+                    user32.GetWindowTextW(hwnd, buf, length + 1)
+                    title = buf.value
+                matches.append((int(hwnd), title))
+            except Exception:
+                pass
+            return True
+
+        try:
+            user32.EnumWindows(enum_cb_type(_cb), 0)
+        except Exception:
+            return 0, False
+        for hwnd, title in matches:
+            if "visual pinball player" in title.casefold():
+                return hwnd, True
+        if matches:
+            return matches[0][0], False
+        return 0, False
+
+    def _worker() -> None:
+        deadline = time.monotonic() + max(1.0, float(timeout_s))
+        fallback_after = time.monotonic() + 4.0
+        focused = False
+        while time.monotonic() < deadline:
+            if proc.poll() is not None:
+                return
+            hwnd, is_player = _find_vpx_hwnd()
+            if hwnd and (is_player or time.monotonic() >= fallback_after):
+                _focus_hwnd(hwnd)
+                if is_player:
+                    focused = True
+                    break
+            time.sleep(0.25)
+        # Re-assert once after secondary windows (Backglass / ScoreView) finish opening
+        if focused and proc.poll() is None:
+            time.sleep(1.0)
+            if proc.poll() is None:
+                hwnd, _is_player = _find_vpx_hwnd()
+                if hwnd:
+                    _focus_hwnd(hwnd)
+
+    threading.Thread(target=_worker, name=f"vpx109-focus-{pid}", daemon=True).start()
