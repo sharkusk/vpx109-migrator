@@ -17,6 +17,17 @@
   .toggle.disabled { opacity:.5; cursor:not-allowed; }
   .row { display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
   .grid-2 { display:grid; grid-template-columns:repeat(auto-fit,minmax(340px,1fr)); gap:12px; }
+  .grid-3 { display:grid; grid-template-columns:repeat(auto-fit,minmax(220px,1fr)); gap:12px; }
+  .summary-bar { display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap; padding:10px 14px; }
+  .summary-bar-text { display:flex; align-items:center; gap:7px; flex-wrap:wrap; font-size:12.5px; }
+  .summary-strip {
+    display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap;
+    background:rgba(15,19,26,.55); border:1px solid #222c3c; border-radius:7px;
+    padding:7px 10px; margin-bottom:10px; font-size:12px;
+  }
+  .tab-lock-hint.is-unsaved {
+    color:#f2cc60; background:rgba(227,179,65,.16); border-color:rgba(227,179,65,.42);
+  }
   .field { display:flex; flex-direction:column; gap:4px; }
   .field label { font-size:12px; color:var(--muted); display:flex; justify-content:space-between; align-items:center; gap:8px; }
   .field .status-dot { display:inline-flex; align-items:center; gap:5px; font-size:11px; }
@@ -24,11 +35,11 @@
   .dot-ok { background:var(--ok); }
   .dot-miss { background:var(--warn); }
   .input-row { display:flex; gap:6px; }
-  input[type=text], input[type=search], select {
+  input[type=text], input[type=search], input[type=password], select {
     background:var(--card2); color:var(--text); border:1px solid var(--border);
     border-radius:6px; padding:7px 10px; font-size:13px; width:100%;
   }
-  input[type=text]:focus, input[type=search]:focus, select:focus { outline:none; border-color:var(--accent); }
+  input[type=text]:focus, input[type=search]:focus, input[type=password]:focus, select:focus { outline:none; border-color:var(--accent); }
   button {
     background:var(--card2); color:var(--text); border:1px solid var(--border);
     border-radius:6px; padding:7px 12px; font-size:13px; cursor:pointer; font-weight:500;

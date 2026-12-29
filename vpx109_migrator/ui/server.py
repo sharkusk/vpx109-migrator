@@ -441,7 +441,7 @@ def make_handler(state: MigratorAppState, shutdown_fn: Any) -> type[BaseHTTPRequ
                     )
                     self._send_json({"path": picked or ""})
                     return
-                if path == "/api/load-config":
+                if path in ("/api/load-config", "/api/config/load"):
                     cfg_raw = (body.get("config_path") or "").strip()
                     if not cfg_raw:
                         raise ValueError("Config path is empty.")
@@ -450,12 +450,20 @@ def make_handler(state: MigratorAppState, shutdown_fn: Any) -> type[BaseHTTPRequ
                         raise ValueError(f"Config file not found: {cfg}")
                     self._send_json(state.load_config(cfg))
                     return
-                if path == "/api/save-config":
+                if path in ("/api/save-config", "/api/config/save"):
                     cfg_raw = (body.get("config_path") or core.DEFAULT_CONFIG_NAME).strip()
                     res = state.save_config(
                         Path(cfg_raw),
                         body.get("paths") or {},
                         body.get("options") or {},
+                    )
+                    self._send_json(res)
+                    return
+                if path == "/api/settings/update":
+                    res = state.update_settings(
+                        body.get("paths") or {},
+                        body.get("options") or {},
+                        pac_key=body.get("pac_key") if "pac_key" in body else None,
                     )
                     self._send_json(res)
                     return

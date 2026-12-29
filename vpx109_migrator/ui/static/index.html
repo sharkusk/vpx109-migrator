@@ -13,8 +13,6 @@
     <div class="subtitle">Zero-dependency web interface &middot; Legacy VPX &lt;10.8 &rarr; VPX 10.9 per-table folders__LAN_HINT__</div>
   </div>
   <div class="top-actions">
-    <button id="btn-load-cfg" type="button">Load Config</button>
-    <button id="btn-save-cfg" type="button">Save Config</button>
     <button id="btn-quit" type="button" class="btn-danger">Stop Server</button>
   </div>
 </div>
@@ -25,6 +23,7 @@
   <button type="button" class="tab-btn active" id="tab-btn-migrate" data-tab="migrate" role="tab" aria-selected="true">Migrate (10.8 &rarr; 10.9)</button>
   <button type="button" class="tab-btn" id="tab-btn-manage" data-tab="manage" role="tab" aria-selected="false">Manage 10.9</button>
   <button type="button" class="tab-btn is-locked" id="tab-btn-install" data-tab="install" role="tab" aria-selected="false" aria-disabled="true" title="Scan your VPX 10.9 Tables folder on the Manage 10.9 tab first">Install / VPS <span class="tab-lock-hint" id="tab-install-lock-hint">scan 10.9 first</span></button>
+  <button type="button" class="tab-btn" id="tab-btn-settings" data-tab="settings" role="tab" aria-selected="false">Settings <span id="tab-settings-badge" class="tab-lock-hint" style="display:none;"></span></button>
 </div>
 
 <div id="tab-migrate">
@@ -33,20 +32,24 @@
   <button id="btn-resume-transition" type="button" class="btn-primary btn-sm">Scan &amp; Resume Verify / Retire</button>
 </div>
 
-<section class="panel" id="paths-panel">
+<section class="panel summary-bar" id="mig-settings-bar">
+  <div class="summary-bar-text" id="mig-settings-bar-text">
+    <span class="muted">10.8 Tables:</span> <code id="mig-sum-src">not set</code>
+    <span class="muted">&rarr;</span>
+    <span class="muted">10.9 Tables:</span> <code id="mig-sum-dest">not set</code>
+    <span class="muted">&middot;</span>
+    <span class="muted">Popper DB:</span> <code id="mig-sum-popdb">not set</code>
+  </div>
+  <button type="button" class="btn-sm" data-goto-settings="1">Edit in Settings&hellip;</button>
+</section>
+
+<section class="panel" id="scan-panel">
   <div class="panel-header">
     <div class="row">
-      <h2 style="margin:0;">1. Cabinet Paths &amp; Auto-Discovery</h2>
-      <span id="paths-locked-badge" class="badge b-empty" style="display:none;">Locked to current scan</span>
+      <h2 style="margin:0;">Migration Options</h2>
+      <span id="scan-locked-badge" class="badge b-empty" style="display:none;">Locked to current scan</span>
     </div>
-    <div class="row">
-      <div class="row lockable">
-        <input id="scan-root" type="text" placeholder="Optional backup drive / root folder (e.g. D:\Backup)" style="width:290px">
-        <button id="btn-browse-scan-root" type="button" class="btn-sm browse-btn">Browse&hellip;</button>
-        <button id="btn-discover" type="button" class="btn-primary btn-sm">Auto-Discover</button>
-      </div>
-      <button id="btn-unlock-paths" type="button" class="btn-sm" style="display:none;">Edit Paths / Rescan</button>
-    </div>
+    <button id="btn-unlock-scan" type="button" class="btn-sm" style="display:none;">Change Scan Options / Rescan</button>
   </div>
 
   <div class="muted" style="font-size:12px; margin-bottom:10px;">
@@ -54,60 +57,9 @@
   </div>
 
   <div class="lockable">
-    <div class="grid-2" style="margin-bottom:12px;">
-      <div class="field">
-        <label><span>Destination VPX 10.9 Tables Folder</span><span class="status-dot">target directory</span></label>
-        <div class="input-row">
-          <input id="path-dest_tables" type="text" placeholder="C:\VisualPinball109\Tables">
-          <button type="button" class="btn-sm browse-btn" data-browse="dest_tables" data-kind="dir">Browse&hellip;</button>
-        </div>
-      </div>
-      <div class="field">
-        <label><span>Config File (migrate_vpx109.ini)</span><span class="status-dot">optional</span></label>
-        <div class="input-row">
-          <input id="config-path" type="text" placeholder="migrate_vpx109.ini">
-          <button type="button" class="btn-sm browse-btn" data-browse="config_path" data-kind="file">Browse&hellip;</button>
-        </div>
-      </div>
-    </div>
-
-    <div id="primary-paths" class="grid-2"></div>
-
-    <details class="adv">
-      <summary>Advanced Source Paths (Music, User, Scripts, POV, ROMs, NVRAM, AltSound, AltColor, VPMAlias&hellip;)</summary>
-      <div id="advanced-paths" class="grid-2" style="margin-top:10px;"></div>
-    </details>
-  </div>
-</section>
-
-<section class="panel" id="scan-panel">
-  <div class="panel-header">
-    <div class="row">
-      <h2 style="margin:0;">2. Scan Options</h2>
-      <span id="scan-locked-badge" class="badge b-empty" style="display:none;">Locked to current scan</span>
-    </div>
-    <button id="btn-unlock-scan" type="button" class="btn-sm" style="display:none;">Change Scan Options / Rescan</button>
-  </div>
-
-  <div class="lockable">
-    <div class="opt-group">
-      <div class="opt-group-title">Setup Profile <button type="button" class="info-btn" data-info="cabinet_profile" title="Details about 3-Screen Cabinet vs 1-Screen Desktop profiles" aria-label="Details about 3-Screen Cabinet vs 1-Screen Desktop profiles">i</button></div>
-      <div class="mode-grid" id="profile-mode-grid" style="grid-template-columns:repeat(auto-fit,minmax(260px,1fr)); margin-bottom:0;">
-        <label class="mode-card active" data-profile="3-screen">
-          <input type="radio" name="cabinet_profile" value="3-screen" checked>
-          <div>
-            <div class="mode-title">3-Screen Cabinet (FullDMD)</div>
-            <div class="mode-desc">Full 3-screen ScoreView setup: FullDMD backgrounds, 3-screen B2S overlays, PuP ScoreView patching, and multi-monitor DMD coordinates.</div>
-          </div>
-        </label>
-        <label class="mode-card" data-profile="desktop">
-          <input type="radio" name="cabinet_profile" value="desktop">
-          <div>
-            <div class="mode-title">1-Screen Desktop <span class="badge b-empty" style="margin-left:6px; font-weight:500;">Coming in v1.2.1</span></div>
-            <div class="mode-desc">Early preview (full 1-screen desktop view coming in v1.2.1): migrates tables, ROMs, AltColor/.pac, NVRAM, FlexDMD, Music, POV, and VPReg while skipping 3-screen display automation.</div>
-          </div>
-        </label>
-      </div>
+    <div class="summary-strip" id="mig-defaults-summary">
+      <span id="mig-defaults-summary-text" class="muted">Profile: 3-Screen Cabinet &middot; Defaults: loading&hellip;</span>
+      <button type="button" class="btn-sm" data-goto-settings="1">Change in Settings&hellip;</button>
     </div>
 
     <div class="opt-group" id="grp-display-3screen">
@@ -116,7 +68,7 @@
         <strong>1-Screen Desktop profile active:</strong> 3-screen FullDMD backgrounds, 3-screen B2S overlays, PuP ScoreView patching, and multi-monitor <code>DmdDevice.ini</code> translations are skipped. All tables, ROMs, AltColor/<code>.pac</code>, NVRAM, FlexDMD, Music, POV, and <code>VPReg.stg</code> high scores still migrate normally.
       </div>
       <div id="fulldmd-3screen-controls">
-      <div class="muted" style="font-size:12px; margin-bottom:6px;"><strong>A. Primary ScoreView Mode (<code>PuP ON</code>)</strong> &mdash; from Popper <code>KeepDisplays</code> media:</div>
+      <div class="muted" style="font-size:12px; margin-bottom:6px;"><strong>Primary ScoreView Mode (<code>PuP ON</code>)</strong> &mdash; from Popper <code>KeepDisplays</code> media:</div>
       <div class="mode-grid" id="fulldmd-mode-grid" style="margin-bottom:10px;">
         <label class="mode-card active" data-fulldmd="pup-video">
           <input type="radio" name="fulldmd_mode" value="pup-video" checked>
@@ -136,68 +88,12 @@
           <input type="radio" name="fulldmd_mode" value="none">
           <div>
             <div class="mode-title">Off (Plain DMD)</div>
-            <div class="mode-desc">No per-table FullDMD background (tables can still inherit centralized Default backgrounds below).</div>
+            <div class="mode-desc">No per-table FullDMD background (tables can still inherit centralized Default backgrounds from Settings).</div>
           </div>
         </label>
       </div>
 
-      <div class="sv-subbox" style="margin-bottom:10px;">
-        <label class="opt-card" id="lbl-pup_off_fallback" style="border:none; background:transparent; padding:0;">
-          <input id="opt-pup_off_fallback" type="checkbox" checked>
-          <div>
-            <div class="opt-title"><strong>B. PuP-Off ScoreView Fallback</strong> (Popper Backglass / <code>[Plugin.PUP] Enable = 0</code>) <button type="button" class="info-btn" data-info="pup_off_fallback" title="How PuP-Off fallback priorities work in VPX 10.9" aria-label="How PuP-Off fallback priorities work in VPX 10.9">i</button></div>
-            <div class="opt-desc">Also prepares a clean fallback on PuP-Pack and Animated FullDMD tables so launching without PuP (e.g. Popper <code>[ALTMODE]</code>) still shows your DMD over artwork.</div>
-          </div>
-        </label>
-        <div class="cascade-strip" id="mig-pup-off-cascade">
-          <span class="cascade-step is-primary">1. PuP Primary</span>
-          <span class="cascade-arrow">&rarr;</span>
-          <span class="cascade-step">2. 3-Screen B2S Overlay (if present)</span>
-          <span class="cascade-arrow">&rarr;</span>
-          <span class="cascade-step">3. Static .nix (Table Media)</span>
-          <span class="cascade-arrow">&rarr;</span>
-          <span class="cascade-step">4. Global Default</span>
-        </div>
-      </div>
-
-      <div class="sv-subbox" style="margin-bottom:10px;">
-        <div class="row" style="justify-content:space-between; margin-bottom:6px; flex-wrap:wrap; gap:6px;">
-          <div class="opt-title"><strong>C. Centralized Default ScoreView Backgrounds</strong> (<code>[Plugin.Nixie] LayoutFolder</code>) <button type="button" class="info-btn" data-info="default_backgrounds" title="How centralized Nixie LayoutFolder defaults work in VPX 10.9" aria-label="How centralized Nixie LayoutFolder defaults work in VPX 10.9">i</button></div>
-          <span class="muted" style="font-size:11.5px;">Zero per-table copies &mdash; VPX 10.9 auto-selects With-DMD vs. Without-DMD</span>
-        </div>
-        <div class="default-bg-grid">
-          <div class="default-bg-card">
-            <div class="default-bg-thumb" id="prev-mig-dmd"><span class="muted">No image</span></div>
-            <div style="flex:1; min-width:0;">
-              <div class="row" style="justify-content:space-between; gap:6px; margin-bottom:2px;">
-                <div class="opt-title" style="font-size:12.5px;">Default With-DMD <span class="badge b-split" style="margin-left:4px;">default-dmd.nix</span></div>
-                <button id="btn-mig-pos-default-dmd" type="button" class="btn-sm" disabled title="Visually position, resize, or Auto-Detect the DMD cutout for default-dmd.nix">Position Default DMD&hellip;</button>
-              </div>
-              <div class="opt-desc" style="margin-bottom:6px;">Bezel + live DMD cutout for DMD tables without B2S, PuP, or table-specific media.</div>
-              <div class="input-row">
-                <input id="opt-default_dmd_bg" type="text" placeholder="Optional PNG / JPG / WebP (or .mp4 frame)">
-                <button type="button" class="btn-sm browse-btn" data-browse-input="opt-default_dmd_bg" data-kind="file">Browse&hellip;</button>
-                <button type="button" class="btn-sm" data-clear-input="opt-default_dmd_bg" title="Clear default With-DMD background">&times;</button>
-              </div>
-              <div id="mig-default-dmd-rect-hint" class="muted" style="font-size:11px; margin-top:4px;"></div>
-            </div>
-          </div>
-          <div class="default-bg-card">
-            <div class="default-bg-thumb" id="prev-mig-nodmd"><span class="muted">No image</span></div>
-            <div style="flex:1; min-width:0;">
-              <div class="opt-title" style="font-size:12.5px;">Default Without-DMD <span class="badge b-empty" style="margin-left:4px;">default_nodmd.png</span></div>
-              <div class="opt-desc" style="margin-bottom:6px;">Full-screen art (no DMD cutout) for EM &amp; non-DMD tables without 3rd-screen artwork.</div>
-              <div class="input-row">
-                <input id="opt-default_nodmd_bg" type="text" placeholder="Optional PNG / JPG / WebP (or .mp4 frame)">
-                <button type="button" class="btn-sm browse-btn" data-browse-input="opt-default_nodmd_bg" data-kind="file">Browse&hellip;</button>
-                <button type="button" class="btn-sm" data-clear-input="opt-default_nodmd_bg" title="Clear default Without-DMD background">&times;</button>
-              </div>
-            </div>
-          </div>
-        </div>
-      </div>
-
-      <div class="toggle-grid" style="grid-template-columns:repeat(auto-fit,minmax(280px,1fr)); margin-bottom:8px;">
+      <div class="toggle-grid" style="grid-template-columns:repeat(auto-fit,minmax(280px,1fr)); margin-bottom:0;">
         <label class="opt-card" id="lbl-migrate_dmd_positions">
           <input id="opt-migrate_dmd_positions" type="checkbox" checked>
           <div>
@@ -212,11 +108,6 @@
             <div class="opt-desc">Re-runs only (leave off on first migration). Re-applies display settings to already-migrated tables without touching POV/audio.</div>
           </div>
         </label>
-      </div>
-
-      <div class="row" id="row-dmd_origin" style="gap:8px; margin-top:2px;">
-        <label for="opt-dmd_origin" class="muted" style="font-size:12px;">DMD monitor origin (<code>X,Y</code>) <button type="button" class="info-btn" data-info="dmd_origin" title="Details about DMD monitor origin" aria-label="Details about DMD monitor origin">i</button>:</label>
-        <input id="opt-dmd_origin" type="text" placeholder="Auto on Windows / VPinballX.ini (e.g. 6400,0)" style="width:290px; max-width:100%;">
       </div>
       </div>
     </div>
@@ -246,27 +137,6 @@
           </div>
         </label>
       </div>
-      <div class="row" style="gap:8px; margin-top:8px; flex-wrap:wrap; align-items:center;">
-        <label for="opt-title_sort_style" class="muted" style="font-size:12px;"><code>.info</code> Title Order:</label>
-        <select id="opt-title_sort_style" style="width:auto; min-width:260px;">
-          <option value="preserve" selected>Preserve existing title</option>
-          <option value="library">Library order (e.g. &quot;Addams Family, The&quot;)</option>
-          <option value="strict">Strict A&ndash;Z (e.g. &quot;The Addams Family&quot;)</option>
-        </select>
-      </div>
-    </div>
-
-    <div class="opt-group">
-      <div class="opt-group-title">Encrypted <code>.pac</code> Colorizations <button type="button" class="info-btn" data-info="pac_key" title="Details about converting encrypted .pac colorizations and key file formats" aria-label="Details about converting encrypted .pac colorizations and key file formats">i</button> <span id="pac-key-badge" class="badge b-ok" style="display:none; margin-left:6px;"></span></div>
-      <div class="row" id="pac-key-input-row" style="gap:8px; flex-wrap:wrap; align-items:center;">
-        <label for="opt-pac_key" class="muted" style="font-size:12px;">PAC decryption key (<code>vni.key</code>, optional):</label>
-        <input id="opt-pac_key" type="password" autocomplete="off" spellcheck="false" placeholder="32-char hex key (or auto-reads vni.key / pac2vni.ini / DmdDevice.ini / VNI_KEY)" style="flex:1; min-width:260px; max-width:460px;">
-      </div>
-      <div class="muted" id="pac-key-hint" style="font-size:12px; margin-top:4px;">When supplied, converts encrypted Pin2DMD <code>.pac</code> files to VPX 10.9-compatible <code>.pal</code> + <code>.vni</code>. Click <strong>i</strong> for supported key file locations and formats.</div>
-      <label class="toggle" style="font-size:12px; margin-top:6px;" title="Optional: writes a standalone vni.key file to your VPX 10.9 root folder during Execute so Manage 10.9 can still convert future .pac packs after 10.8 is removed">
-        <input id="opt-save_vni_key" type="checkbox">
-        <span>Save <code>vni.key</code> to VPX 10.9 root folder during migration (so Manage 10.9 still finds it if 10.8 is removed)</span>
-      </label>
     </div>
 
     <details class="adv" id="adv-scan-opts" style="margin-top:4px; margin-bottom:10px;">
@@ -301,6 +171,13 @@
               <div class="opt-desc">Start tables with a blank registry instead of splitting high scores from 10.8&#39;s shared <code>VPReg.stg</code>.</div>
             </div>
           </label>
+          <label class="opt-card" id="lbl-html_report">
+            <input id="opt-html_report" type="checkbox" checked>
+            <div>
+              <div class="opt-title">Generate HTML migration report</div>
+              <div class="opt-desc">Builds a browsable HTML report alongside the CSV export.</div>
+            </div>
+          </label>
         </div>
         <div style="padding:8px 10px; border-radius:7px; background:var(--card2); border:1px solid #202938;">
           <div class="row" style="gap:8px;">
@@ -318,7 +195,7 @@
     </details>
 
     <div class="row" style="justify-content:flex-end; margin-top:4px;">
-      <span class="muted" style="font-size:12px;">Read-only &mdash; no files are modified until Step 3</span>
+      <span class="muted" style="font-size:12px;">Read-only &mdash; no files are modified until Migrate</span>
       <button id="btn-scan" type="button" class="btn-primary">Scan Cabinet</button>
       <button id="btn-scan-media" type="button" title="Refresh .info metadata/play stats from Popper and sync missing (or updated) media into already-migrated 10.9 folders.">Sync Media &amp; .info</button>
     </div>
@@ -452,119 +329,17 @@
 
 <div id="tab-manage" style="display:none;">
   <section class="panel" id="m109-paths-panel">
-    <div class="panel-header">
+    <div class="panel-header" style="margin-bottom:6px;">
       <div class="row">
         <h2 style="margin:0;">Manage VPX 10.9 Tables <button type="button" class="info-btn" data-info="manage109_overview" title="Details about Manage 10.9" aria-label="Details about Manage 10.9">i</button></h2>
         <span class="badge b-split">No 10.8 install required</span>
       </div>
       <div class="row" style="gap:8px;">
-        <label class="row" style="gap:6px; font-size:12px; color:var(--muted);">
-          <span>Profile:</span>
-          <select id="m109-cabinet-profile" style="width:auto; padding:4px 8px; font-size:12px;">
-            <option value="3-screen">3-Screen Cabinet</option>
-            <option value="desktop">1-Screen Desktop (Coming in v1.2.1)</option>
-          </select>
-        </label>
         <button id="btn-m109-scan" type="button" class="btn-primary">Scan 10.9 Tables</button>
+        <button type="button" class="btn-sm" data-goto-settings="1">Settings&hellip;</button>
       </div>
     </div>
-
-    <div id="m109-setup-body">
-      <div class="muted" style="font-size:12px; margin-bottom:10px;">
-        Inspect and update already-migrated or newly added VPX 10.9 tables directly &mdash; configure dual-state <strong>PuP ON / PuP OFF</strong> ScoreView priorities, centralized <strong>Global Default</strong> backgrounds, visual DMD positioning, 3-screen B2S overlays, media/<code>.info</code> sync, and <code>.pac</code> conversion.
-      </div>
-      <div class="grid-2" style="gap:10px; margin-bottom:12px;">
-        <div class="field">
-          <label><span>VPX 10.9 Tables Folder</span><span class="status-dot">required</span></label>
-          <div class="input-row">
-            <input id="m109-dest_tables" type="text" placeholder="C:\VisualPinball109\Tables">
-            <button type="button" class="btn-sm browse-btn" data-browse-input="m109-dest_tables" data-kind="dir">Browse&hellip;</button>
-          </div>
-        </div>
-        <div class="field">
-          <label><span>Popper Media Folder (<code>POPMedia</code>)</span><span class="status-dot">optional</span></label>
-          <div class="input-row">
-            <input id="m109-popper_media" type="text" placeholder="C:\PinUPSystem\POPMedia\Visual Pinball X">
-            <button type="button" class="btn-sm browse-btn" data-browse-input="m109-popper_media" data-kind="dir">Browse&hellip;</button>
-          </div>
-        </div>
-        <div class="field">
-          <label><span>Popper Database (<code>PUPDatabase.db</code>)</span><span class="status-dot">optional</span></label>
-          <div class="input-row">
-            <input id="m109-popper_db" type="text" placeholder="C:\PinUPSystem\PUPDatabase.db">
-            <button type="button" class="btn-sm browse-btn" data-browse-input="m109-popper_db" data-kind="file">Browse&hellip;</button>
-          </div>
-        </div>
-        <div class="field">
-          <label><span>DMD Monitor Origin (<code>X,Y</code>)</span><span class="status-dot">auto on Windows</span></label>
-          <input id="m109-dmd_origin" type="text" placeholder="Auto (e.g. 6400,0)">
-        </div>
-        <div class="field">
-          <label for="m109-title_sort_style"><span><code>.info</code> Title Order</span><span class="status-dot">optional</span></label>
-          <select id="m109-title_sort_style">
-            <option value="preserve" selected>Preserve existing title</option>
-            <option value="library">Library order (e.g. &quot;Addams Family, The&quot;)</option>
-            <option value="strict">Strict A&ndash;Z (e.g. &quot;The Addams Family&quot;)</option>
-          </select>
-        </div>
-      </div>
-
-      <div class="sv-subbox" id="m109-defaults-box" style="margin-bottom:10px;">
-        <div class="row" style="justify-content:space-between; flex-wrap:wrap; gap:8px; margin-bottom:8px;">
-          <div class="row" style="gap:8px; flex-wrap:wrap;">
-            <strong style="font-size:13px;">Global Default ScoreView Backgrounds</strong>
-            <span class="badge b-empty" id="m109-nlf-status">Not configured</span>
-            <button type="button" class="info-btn" data-info="default_backgrounds" title="Details about centralized Nixie LayoutFolder defaults" aria-label="Details about centralized Nixie LayoutFolder defaults">i</button>
-          </div>
-          <div class="row" style="gap:6px; flex-wrap:wrap;">
-            <label class="toggle" style="font-size:12px;">
-              <input id="m109-pup_off_fallback" type="checkbox" checked>
-              <span>Enable PuP-Off fallback (Backglass / PuP-Off mode)</span>
-            </label>
-            <button id="btn-m109-save-defaults" type="button" class="btn-primary btn-sm">Save Global Defaults</button>
-          </div>
-        </div>
-        <div class="default-bg-grid">
-          <div class="default-bg-card">
-            <div class="default-bg-thumb" id="prev-m109-dmd"><span class="muted">No image</span></div>
-            <div style="flex:1; min-width:0;">
-              <div class="row" style="justify-content:space-between; margin-bottom:2px;">
-                <span class="opt-title" style="font-size:12.5px;">Default With-DMD</span>
-                <button id="btn-m109-pos-default-dmd" type="button" class="btn-sm" disabled title="Visually position &amp; Auto-Detect the DMD cutout for default-dmd.nix">Position Default DMD&hellip;</button>
-              </div>
-              <div class="opt-desc" style="margin-bottom:6px;">Applied centrally to DMD tables without B2S, PuP, or table media.</div>
-              <div class="input-row">
-                <input id="m109-default_dmd_bg" type="text" placeholder="Optional PNG / JPG / WebP (or .mp4 frame)">
-                <button type="button" class="btn-sm browse-btn" data-browse-input="m109-default_dmd_bg" data-kind="file">Browse&hellip;</button>
-                <button type="button" class="btn-sm" data-clear-input="m109-default_dmd_bg" title="Clear default With-DMD">&times;</button>
-              </div>
-              <div id="m109-default-dmd-rect-hint" class="muted" style="font-size:11px; margin-top:4px;"></div>
-            </div>
-          </div>
-          <div class="default-bg-card">
-            <div class="default-bg-thumb" id="prev-m109-nodmd"><span class="muted">No image</span></div>
-            <div style="flex:1; min-width:0;">
-              <div class="opt-title" style="font-size:12.5px; margin-bottom:2px;">Default Without-DMD (EM / No-DMD)</div>
-              <div class="opt-desc" style="margin-bottom:6px;">Picture-only layout applied centrally to EM &amp; non-DMD tables.</div>
-              <div class="input-row">
-                <input id="m109-default_nodmd_bg" type="text" placeholder="Optional PNG / JPG / WebP (or .mp4 frame)">
-                <button type="button" class="btn-sm browse-btn" data-browse-input="m109-default_nodmd_bg" data-kind="file">Browse&hellip;</button>
-                <button type="button" class="btn-sm" data-clear-input="m109-default_nodmd_bg" title="Clear default Without-DMD">&times;</button>
-              </div>
-            </div>
-          </div>
-        </div>
-        <div class="row" style="gap:8px; margin-top:8px; flex-wrap:wrap; align-items:center;">
-          <span class="muted" style="font-size:11.5px;">Central <code>LayoutFolder</code>:</span>
-          <code id="m109-nlf-path" style="font-size:11.5px;">&lt;10.9 Root&gt;\NixieLayouts</code>
-          <span style="flex:1;"></span>
-          <span id="m109-pac-badge" class="badge b-ok" style="display:none;"></span>
-          <input id="m109-pac-key" type="password" autocomplete="off" spellcheck="false" placeholder="Optional 32-char hex vni.key for .pac" style="width:230px; font-size:12px;">
-          <label class="toggle" style="font-size:11.5px;" title="Delete redundant 10.9 .pac copy after converting to .pal/.vni"><input id="m109-remove-pac" type="checkbox" checked><span>Clean up .pac</span></label>
-          <label class="toggle" style="font-size:11.5px;" title="Optional: save vni.key to VPX 10.9 root folder when converting .pac"><input id="m109-save-vni-key" type="checkbox"><span>Save vni.key</span></label>
-        </div>
-      </div>
-    </div>
+    <div class="muted" id="m109-target-summary" style="font-size:12px;">Target: <code>not set</code></div>
   </section>
 
   <div id="m109-progress-wrap" class="progress-wrap panel" style="margin-bottom:12px;">
@@ -586,7 +361,7 @@
       <input id="m109-q" type="search" placeholder="Search 10.9 tables or ROMs..." style="width:230px; max-width:100%;">
       <div id="m109-filter-pills" class="row" style="gap:5px; flex-wrap:wrap;"></div>
       <div style="flex:1;"></div>
-      <button id="btn-m109-toggle-setup" type="button" class="btn-sm">Defaults &amp; Paths &#9662;</button>
+      <button type="button" class="btn-sm" data-goto-settings="1">Settings&hellip;</button>
       <button id="btn-m109-vps-refresh" type="button" class="btn-sm" title="Refresh local VPS-DB catalog cache">Refresh VPS-DB</button>
       <span id="m109-vps-cache-status" class="muted" style="font-size:11.5px;"></span>
       <button id="btn-m109-rescan" type="button" class="btn-sm" title="Incremental rescan — checks for new or changed tables only">Rescan</button>
@@ -641,54 +416,17 @@
 </div>
 
 <div id="tab-install" style="display:none;">
-  <section class="panel" id="inst-paths-panel">
-    <div class="panel-header">
-      <div class="row">
-        <h2 style="margin:0;">Guided Table Installer / Upgrader</h2>
-        <span class="badge b-popper">VPS-DB + Downloads Watcher</span>
-        <span id="inst-7zip-badge" class="badge b-empty">7-Zip: checking&hellip;</span>
-      </div>
-      <div class="row" style="gap:8px;">
-        <span id="inst-vps-cache-status" class="muted" style="font-size:12px;">VPS-DB: not loaded</span>
-        <button id="btn-inst-vps-refresh" type="button" class="btn-sm">Refresh VPS-DB</button>
-      </div>
+  <section class="panel summary-bar" id="inst-summary-bar">
+    <div class="row" style="gap:8px; flex-wrap:wrap;">
+      <span class="muted">Target:</span> <code id="inst-sum-dest">not set</code>
+      <span class="muted">&middot;</span>
+      <span class="muted">Downloads:</span> <code id="inst-sum-downloads">not set</code>
+      <span id="inst-7zip-badge" class="badge b-empty">7-Zip: checking&hellip;</span>
     </div>
-    <div class="inst-paths-grid">
-      <div class="field">
-        <label><span>VPX 10.9 Tables Folder</span><span class="status-dot">required</span></label>
-        <div class="input-row">
-          <input id="inst-dest_tables" type="text" placeholder="C:\VisualPinball109\Tables">
-          <button type="button" class="btn-sm browse-btn" data-browse-input="inst-dest_tables" data-kind="dir">Browse&hellip;</button>
-        </div>
-      </div>
-      <div class="field">
-        <label><span>Downloads Folder</span><span class="status-dot">watcher</span></label>
-        <div class="input-row">
-          <input id="inst-downloads_dir" type="text" placeholder="Downloads folder">
-          <button type="button" class="btn-sm browse-btn" data-browse-input="inst-downloads_dir" data-kind="dir">Browse&hellip;</button>
-        </div>
-      </div>
-      <div class="field">
-        <label><span>Central ROM Directory</span><span class="status-dot">optional</span></label>
-        <div class="input-row">
-          <input id="inst-central_rom_dir" type="text" placeholder="C:\VisualPinball\VPinMAME\roms">
-          <button type="button" class="btn-sm browse-btn" data-browse-input="inst-central_rom_dir" data-kind="dir">Browse&hellip;</button>
-        </div>
-      </div>
-      <div class="field">
-        <label><span>Popper Database (<code>PUPDatabase.db</code>)</span><span class="status-dot">optional</span></label>
-        <div class="input-row">
-          <input id="inst-popper_db" type="text" placeholder="C:\PinUPSystem\PUPDatabase.db">
-          <button type="button" class="btn-sm browse-btn" data-browse-input="inst-popper_db" data-kind="file">Browse&hellip;</button>
-        </div>
-      </div>
-      <div class="field">
-        <label><span>Popper Media (<code>POPMedia</code>)</span><span class="status-dot">optional</span></label>
-        <div class="input-row">
-          <input id="inst-popper_media" type="text" placeholder="C:\PinUPSystem\POPMedia\Visual Pinball X">
-          <button type="button" class="btn-sm browse-btn" data-browse-input="inst-popper_media" data-kind="dir">Browse&hellip;</button>
-        </div>
-      </div>
+    <div class="row" style="gap:8px; flex-wrap:wrap;">
+      <span id="inst-vps-cache-status" class="muted" style="font-size:12px;">VPS-DB: not loaded</span>
+      <button id="btn-inst-vps-refresh" type="button" class="btn-sm">Refresh VPS-DB</button>
+      <button type="button" class="btn-sm" data-goto-settings="1">Settings&hellip;</button>
     </div>
   </section>
 
@@ -783,14 +521,6 @@
             <div class="muted" style="font-size:11px; margin-top:3px;">Companion <code>.directb2s</code>/<code>.ini</code>/<code>.nix</code>/<code>.info</code>/<code>medias/</code> use folder name.</div>
           </div>
         </div>
-        <div class="field" style="margin-bottom:2px;">
-          <label for="inst-title_sort_style"><span><code>.info</code> Title Order</span></label>
-          <select id="inst-title_sort_style">
-            <option value="preserve" selected>Preserve existing title</option>
-            <option value="library">Library order (e.g. &quot;Addams Family, The&quot;)</option>
-            <option value="strict">Strict A&ndash;Z (e.g. &quot;The Addams Family&quot;)</option>
-          </select>
-        </div>
 
         <div id="inst-rom-variant-box" class="inst-status-box inst-rom-variant-box" style="display:none;">
           <div id="inst-rom-variant-msg" style="font-size:12px; font-weight:600; color:var(--accent); margin-bottom:4px;"></div>
@@ -847,6 +577,199 @@
       </div>
     </section>
   </div>
+</div>
+
+<div id="tab-settings" style="display:none;">
+  <section class="panel" id="settings-config-panel">
+    <div class="panel-header">
+      <div class="row">
+        <h2 style="margin:0;">Cabinet Settings &amp; Paths</h2>
+        <span id="settings-save-status" class="badge b-empty">Not saved yet</span>
+      </div>
+      <div class="row" style="gap:8px; flex-wrap:wrap;">
+        <button id="btn-redetect" type="button" class="btn-sm">Auto-Detect Paths</button>
+        <button id="btn-load-cfg" type="button" class="btn-sm">Load Settings</button>
+        <button id="btn-save-cfg" type="button" class="btn-primary btn-sm">Save Settings</button>
+      </div>
+    </div>
+
+    <div class="grid-2" style="margin-bottom:10px;">
+      <div class="field">
+        <label for="cfg-path"><span>Config File (<code>migrate_vpx109.ini</code>)</span><span class="status-dot">save / load target</span></label>
+        <div class="input-row">
+          <input id="cfg-path" type="text" placeholder="migrate_vpx109.ini">
+          <button type="button" class="btn-sm browse-btn" data-browse-input="cfg-path" data-kind="file">Browse&hellip;</button>
+        </div>
+      </div>
+      <div class="field">
+        <label for="scan-root-input"><span>Scan a specific backup drive / folder (optional)</span><span class="status-dot">auto-discovery</span></label>
+        <div class="input-row">
+          <input id="scan-root-input" type="text" placeholder="e.g. D:\Pinball Backup">
+          <button type="button" class="btn-sm browse-btn" data-browse-input="scan-root-input" data-kind="dir">Browse&hellip;</button>
+          <button id="btn-scan-root" type="button" class="btn-sm">Detect from Folder</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="muted" style="font-size:12px;">
+      <strong>Save Settings</strong> and <strong>Load Settings</strong> save and restore all cabinet paths and defaults across <strong>Migrate</strong>, <strong>Manage 10.9</strong>, and <strong>Install / VPS</strong> (except the secret PAC <code>vni.key</code>, which stays in memory only unless you opt in to saving <code>vni.key</code> in your VPX 10.9 root).
+    </div>
+  </section>
+
+  <section class="panel" id="settings-shared-paths-panel">
+    <h2>1. Shared Cabinet Paths <span class="muted" style="font-weight:400; font-size:12.5px;">(used by Migrate, Manage 10.9 &amp; Install / VPS)</span></h2>
+    <div class="grid-2">
+      <div class="field">
+        <label for="path-dest_tables"><span>VPX 10.9 Tables Folder</span><span class="status-dot" id="status-dest_tables">target directory</span></label>
+        <div class="input-row">
+          <input id="path-dest_tables" type="text" placeholder="C:\VisualPinball109\Tables">
+          <button type="button" class="btn-sm browse-btn" data-browse-input="path-dest_tables" data-kind="dir">Browse&hellip;</button>
+        </div>
+      </div>
+      <div class="field">
+        <label for="set-source_popper_db"><span>PinUP Popper Database (<code>PUPDatabase.db</code>)</span><span class="status-dot" id="status-source_popper_db">optional</span></label>
+        <div class="input-row">
+          <input id="set-source_popper_db" type="text" placeholder="C:\PinUPSystem\PUPDatabase.db">
+          <button type="button" class="btn-sm browse-btn" data-browse-input="set-source_popper_db" data-kind="file">Browse&hellip;</button>
+        </div>
+      </div>
+      <div class="field">
+        <label for="set-source_popper_media"><span>PinUP Popper Media (<code>POPMedia</code>)</span><span class="status-dot" id="status-source_popper_media">optional</span></label>
+        <div class="input-row">
+          <input id="set-source_popper_media" type="text" placeholder="C:\PinUPSystem\POPMedia\Visual Pinball X">
+          <button type="button" class="btn-sm browse-btn" data-browse-input="set-source_popper_media" data-kind="dir">Browse&hellip;</button>
+        </div>
+      </div>
+      <div class="field">
+        <label for="path-central_rom_dir"><span>Central ROMs Folder</span><span class="status-dot" id="status-central_rom_dir">optional</span></label>
+        <div class="input-row">
+          <input id="path-central_rom_dir" type="text" placeholder="Defaults to 10.8 VPinMAME\roms if blank">
+          <button type="button" class="btn-sm browse-btn" data-browse-input="path-central_rom_dir" data-kind="dir">Browse&hellip;</button>
+        </div>
+        <div class="muted" style="font-size:11.5px;">Optional &mdash; defaults to 10.8 <code>VPinMAME/roms</code> if blank.</div>
+      </div>
+      <div class="field">
+        <label for="path-downloads_dir"><span>Downloads Watch Folder</span><span class="status-dot" id="status-downloads_dir">watcher</span></label>
+        <div class="input-row">
+          <input id="path-downloads_dir" type="text" placeholder="Downloads folder">
+          <button type="button" class="btn-sm browse-btn" data-browse-input="path-downloads_dir" data-kind="dir">Browse&hellip;</button>
+        </div>
+        <div class="muted" style="font-size:11.5px;">Used by <strong>Install / VPS</strong> to auto-detect downloaded tables.</div>
+      </div>
+    </div>
+  </section>
+
+  <section class="panel" id="settings-defaults-panel">
+    <h2>2. Display, ScoreView &amp; General Defaults <span class="muted" style="font-weight:400; font-size:12.5px;">(shared across all tabs)</span></h2>
+    <div class="grid-3" style="margin-bottom:12px;">
+      <div class="field">
+        <label for="set-cabinet_profile"><span>Cabinet Profile <button type="button" class="info-btn" data-info="cabinet_profile" title="Details about 3-Screen Cabinet vs 1-Screen Desktop profiles" aria-label="Details about 3-Screen Cabinet vs 1-Screen Desktop profiles">i</button></span></label>
+        <select id="set-cabinet_profile">
+          <option value="3-screen">3-Screen Cabinet</option>
+          <option value="desktop">1-Screen Desktop (Coming in v1.2.1)</option>
+        </select>
+      </div>
+      <div class="field">
+        <label for="opt-title_sort_style"><span><code>.info</code> Title Sort Order</span></label>
+        <select id="opt-title_sort_style">
+          <option value="preserve" selected>Preserve existing title</option>
+          <option value="library">Library order (e.g. &quot;Addams Family, The&quot;)</option>
+          <option value="strict">Strict A&ndash;Z (e.g. &quot;The Addams Family&quot;)</option>
+        </select>
+      </div>
+      <div class="field">
+        <label for="opt-dmd_origin"><span>DMD Monitor Origin (<code>X,Y</code>) <button type="button" class="info-btn" data-info="dmd_origin" title="Details about DMD monitor origin" aria-label="Details about DMD monitor origin">i</button></span></label>
+        <input id="opt-dmd_origin" type="text" placeholder="Auto on Windows / VPinballX.ini (e.g. 6400,0)">
+      </div>
+    </div>
+
+    <div class="sv-subbox" id="settings-defaults-box" style="margin-bottom:12px;">
+      <div class="row" style="justify-content:space-between; flex-wrap:wrap; gap:8px; margin-bottom:8px;">
+        <div class="row" style="gap:8px; flex-wrap:wrap;">
+          <strong style="font-size:13px;">Global Default ScoreView Backgrounds</strong>
+          <span class="badge b-empty" id="settings-nlf-status">Not configured</span>
+          <button type="button" class="info-btn" data-info="default_backgrounds" title="Details about centralized Nixie LayoutFolder defaults" aria-label="Details about centralized Nixie LayoutFolder defaults">i</button>
+        </div>
+        <div class="row" style="gap:8px; flex-wrap:wrap;">
+          <label class="toggle" style="font-size:12px;">
+            <input id="opt-pup_off_fallback" type="checkbox" checked>
+            <span>Enable PuP-Off fallback (Backglass / PuP-Off mode) <button type="button" class="info-btn" data-info="pup_off_fallback" title="How PuP-Off fallback priorities work in VPX 10.9" aria-label="How PuP-Off fallback priorities work in VPX 10.9">i</button></span>
+          </label>
+          <button id="btn-settings-save-defaults" type="button" class="btn-primary btn-sm">Save Global Defaults</button>
+        </div>
+      </div>
+      <div class="default-bg-grid">
+        <div class="default-bg-card">
+          <div class="default-bg-thumb" id="prev-settings-dmd"><span class="muted">No image</span></div>
+          <div style="flex:1; min-width:0;">
+            <div class="row" style="justify-content:space-between; gap:6px; margin-bottom:2px;">
+              <span class="opt-title" style="font-size:12.5px;">Default With-DMD <span class="badge b-split" style="margin-left:4px;">default-dmd.nix</span></span>
+              <button id="btn-settings-pos-default-dmd" type="button" class="btn-sm" disabled title="Visually position &amp; Auto-Detect the DMD cutout for default-dmd.nix">Position Default DMD&hellip;</button>
+            </div>
+            <div class="opt-desc" style="margin-bottom:6px;">Applied centrally to DMD tables without B2S, PuP, or table media.</div>
+            <div class="input-row">
+              <input id="opt-default_dmd_bg" type="text" placeholder="Optional PNG / JPG / WebP (or .mp4 frame)">
+              <button type="button" class="btn-sm browse-btn" data-browse-input="opt-default_dmd_bg" data-kind="file">Browse&hellip;</button>
+              <button type="button" class="btn-sm" data-clear-input="opt-default_dmd_bg" title="Clear default With-DMD">&times;</button>
+            </div>
+            <div id="default-dmd-rect-hint" class="muted" style="font-size:11px; margin-top:4px;"></div>
+          </div>
+        </div>
+        <div class="default-bg-card">
+          <div class="default-bg-thumb" id="prev-settings-nodmd"><span class="muted">No image</span></div>
+          <div style="flex:1; min-width:0;">
+            <div class="opt-title" style="font-size:12.5px; margin-bottom:2px;">Default Without-DMD (EM / No-DMD) <span class="badge b-empty" style="margin-left:4px;">default_nodmd.png</span></div>
+            <div class="opt-desc" style="margin-bottom:6px;">Picture-only layout applied centrally to EM &amp; non-DMD tables.</div>
+            <div class="input-row">
+              <input id="opt-default_nodmd_bg" type="text" placeholder="Optional PNG / JPG / WebP (or .mp4 frame)">
+              <button type="button" class="btn-sm browse-btn" data-browse-input="opt-default_nodmd_bg" data-kind="file">Browse&hellip;</button>
+              <button type="button" class="btn-sm" data-clear-input="opt-default_nodmd_bg" title="Clear default Without-DMD">&times;</button>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div class="row" style="gap:8px; margin-top:8px; flex-wrap:wrap; align-items:center;">
+        <span class="muted" style="font-size:11.5px;">Central <code>LayoutFolder</code>:</span>
+        <code id="settings-nlf-path" style="font-size:11.5px;">&lt;10.9 Root&gt;\NixieLayouts</code>
+      </div>
+    </div>
+
+    <div class="sv-subbox" id="settings-pac-box">
+      <div class="row" style="gap:8px; flex-wrap:wrap; align-items:center;">
+        <strong style="font-size:13px;">PAC Colorization (<code>vni.key</code>)</strong>
+        <button type="button" class="info-btn" data-info="pac_key" title="Details about converting encrypted .pac colorizations and key file formats" aria-label="Details about converting encrypted .pac colorizations and key file formats">i</button>
+        <span id="pac-key-badge" class="badge b-ok" style="display:none;"></span>
+        <div id="pac-key-input-row" style="flex:1; min-width:220px;">
+          <input id="opt-pac_key" type="password" autocomplete="off" spellcheck="false" placeholder="Optional 32-char hex vni.key (or auto-reads vni.key / pac2vni.ini / DmdDevice.ini / VNI_KEY)">
+        </div>
+        <label class="toggle" style="font-size:12px;" title="Delete redundant 10.9 .pac copy after converting to .pal/.vni">
+          <input id="opt-remove_pac" type="checkbox" checked>
+          <span>Clean up .pac</span>
+        </label>
+        <label class="toggle" style="font-size:12px;" title="Optional: writes a standalone vni.key file to your VPX 10.9 root folder">
+          <input id="opt-save_vni_key" type="checkbox">
+          <span>Save <code>vni.key</code> to VPX 10.9 root</span>
+        </label>
+      </div>
+      <div class="muted" id="pac-key-hint" style="font-size:11.5px; margin-top:6px;">
+        When supplied, converts encrypted Pin2DMD <code>.pac</code> files to VPX 10.9-compatible <code>.pal</code> + <code>.vni</code>. Stays in session memory only unless <strong>Save <code>vni.key</code> to VPX 10.9 root</strong> is checked.
+      </div>
+    </div>
+  </section>
+
+  <details class="panel" id="settings-108-details">
+    <summary style="cursor:pointer; font-size:15px; font-weight:600; user-select:none;">3. Legacy VPX 10.8 Source Paths <span class="muted" style="font-weight:400; font-size:12.5px;">(for 10.8 &rarr; 10.9 Migration)</span></summary>
+    <div style="margin-top:12px;">
+      <div id="paths-grid" class="grid-2"></div>
+      <div class="field" style="margin-top:12px;">
+        <label for="path-report"><span>Custom CSV / HTML Report Output Path</span><span class="status-dot">optional</span></label>
+        <div class="input-row">
+          <input id="path-report" type="text" placeholder="Optional custom report path (defaults to reports/ in destination)">
+          <button type="button" class="btn-sm browse-btn" data-browse-input="path-report" data-kind="file">Browse&hellip;</button>
+        </div>
+      </div>
+    </div>
+  </details>
 </div>
 
 <div id="m109-bulk-switch-modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="m109-bulk-switch-title">

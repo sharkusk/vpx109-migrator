@@ -3847,7 +3847,9 @@ def run_self_test() -> int:
         assert svoff_ini_after.get("scoreviewoutput") != "0", svoff_ini_after
         assert scan_109_tables(ds_dest_mig, ds_ctx, only=["HiddenDmdSS"])[0].scoreview_mode == "global-default-nodmd"
 
-        # Config INI round-trip for v1.2.0 options
+        # Config INI round-trip for v1.2.0 + Settings persistence options (never writes pac_key)
+        dl_custom = ds_root / "custom_downloads"
+        rom_archive = ds_root / "central_roms"
         cfg_120 = render_config_ini(
             {},
             dest_tables=str(ds_dest_mig),
@@ -3856,15 +3858,31 @@ def run_self_test() -> int:
             default_nodmd_bg=str(def_nodmd_img),
             default_dmd_rect="100,500,1720,430",
             nixie_layout_folder=str(layout_folder),
+            downloads_dir=str(dl_custom),
+            central_rom_dir=str(rom_archive),
+            title_sort_style="library",
+            save_vni_key=True,
+            remove_pac=False,
         )
+        assert "pac_key =" not in cfg_120.casefold(), cfg_120
+        assert "vni.key =" not in cfg_120.casefold(), cfg_120
         cfg_120_path = ds_root / "migrate_vpx109.ini"
         cfg_120_path.write_text(cfg_120, encoding="utf-8")
         loaded_120 = load_config_ini(cfg_120_path)
+        assert loaded_120.paths.get("downloads_dir") == str(dl_custom), loaded_120.paths
+        assert loaded_120.paths.get("central_rom_dir") == str(rom_archive), loaded_120.paths
         assert loaded_120.options.get("pup_off_fallback") is True
         assert loaded_120.options.get("default_dmd_bg") == str(def_dmd_img)
         assert loaded_120.options.get("default_nodmd_bg") == str(def_nodmd_img)
         assert loaded_120.options.get("default_dmd_rect") == "100,500,1720,430"
         assert loaded_120.options.get("nixie_layout_folder") == str(layout_folder)
+        assert loaded_120.options.get("title_sort_style") == "library", loaded_120.options
+        assert loaded_120.options.get("save_vni_key") is True, loaded_120.options
+        assert loaded_120.options.get("remove_pac") is False, loaded_120.options
+        ini_args = build_parser().parse_args(["--no-config"])
+        apply_config_to_args(ini_args, loaded_120, set())
+        assert ini_args.title_sort_style == "library", ini_args.title_sort_style
+        assert ini_args.save_vni_key is True, ini_args.save_vni_key
 
         # 17) Duplicate-Backglass <DMDImage> detection & Backglass-Score B2S (Aerosmith / IT Pinball Madness)
         #     vs legitimate self-contained B2S with <Score Parent="DMD"> (Space Oddity / Swords of Fury),

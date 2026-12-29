@@ -8,6 +8,17 @@
   let sortAsc = true;
   let pollTimer = null;
   let lastHtmlPath = '';
+  let currentTab = 'migrate';
+  let settingsDirty = false;
+  let settingsSyncPromise = null;
+  const SECTION1_PATH_KEYS = new Set([
+    'dest_tables',
+    'source_popper_db',
+    'source_popper_media',
+    'central_rom_dir',
+    'downloads_dir',
+    'report',
+  ]);
 
   function esc(s) {
     return String(s == null ? '' : s)
@@ -47,18 +58,91 @@
     document.getElementById('banner').className = 'banner';
   }
 
-  function renderPathFields(meta, paths, hasBrowse) {
-    const primaryEl = document.getElementById('primary-paths');
-    const advEl = document.getElementById('advanced-paths');
-    primaryEl.innerHTML = '';
-    advEl.innerHTML = '';
+  function getSettingPath(key) {
+    const idMap = {
+      dest_tables: 'path-dest_tables',
+      source_popper_db: 'set-source_popper_db',
+      popper_db: 'set-source_popper_db',
+      source_popper_media: 'set-source_popper_media',
+      popper_media: 'set-source_popper_media',
+      central_rom_dir: 'path-central_rom_dir',
+      downloads_dir: 'path-downloads_dir',
+      report: 'path-report',
+    };
+    const mappedId = idMap[key];
+    if (mappedId) {
+      const el = document.getElementById(mappedId);
+      if (el) return el.value.trim();
+    }
+    const dynEl = document.getElementById('path-' + key);
+    if (dynEl) return dynEl.value.trim();
+    const p = (appState && appState.paths) || {};
+    return String(p[key] || '').trim();
+  }
+
+  function getEffectiveCentralRomDir() {
+    return getSettingPath('central_rom_dir') || getSettingPath('source_roms');
+  }
+
+  function getEffectiveDownloadsDir() {
+    return getSettingPath('downloads_dir') || String((appState && appState.default_downloads_dir) || '').trim();
+  }
+
+  function getCabinetProfile() {
+    const el = document.getElementById('set-cabinet_profile');
+    if (el) return normalizeProfileJS(el.value);
+    return normalizeProfileJS(appState && appState.options && appState.options.cabinet_profile);
+  }
+
+  function getPacKey() {
+    const el = document.getElementById('opt-pac_key');
+    return el ? el.value.trim() : '';
+  }
+
+  function updatePathStatusBadges(meta, paths) {
+    if (!meta) return;
     for (const key of Object.keys(meta)) {
       const m = meta[key];
-      const dotCls = m.exists ? 'dot-ok' : (paths[key] ? 'dot-miss' : '');
-      const statusText = m.exists ? (m.summary || 'found') : (paths[key] ? 'not found' : 'not set');
-      const browseBtn = hasBrowse
-        ? `<button type="button" class="btn-sm browse-btn" data-browse="${esc(key)}" data-kind="${esc(m.kind)}">Browse&hellip;</button>`
-        : '';
+      const el = document.getElementById('status-' + key);
+      if (!el || !m) continue;
+      const val = (paths && paths[key]) || '';
+      const dotCls = m.exists ? 'dot-ok' : (val ? 'dot-miss' : '');
+      const statusText = m.exists ? (m.summary || 'found') : (val ? 'not found' : 'not set');
+      el.innerHTML = `<span class="dot ${dotCls}"></span>${esc(statusText)}`;
+    }
+  }
+
+  function applyPathsToSettingsUI(paths, meta) {
+    const p = paths || {};
+    const setVal = (id, v) => {
+      const el = document.getElementById(id);
+      if (el) el.value = v || '';
+    };
+    setVal('path-dest_tables', p.dest_tables);
+    setVal('set-source_popper_db', p.source_popper_db);
+    setVal('set-source_popper_media', p.source_popper_media);
+    setVal('path-central_rom_dir', p.central_rom_dir);
+    setVal('path-downloads_dir', p.downloads_dir);
+    setVal('path-report', p.report);
+    const dlInp = document.getElementById('path-downloads_dir');
+    if (dlInp) {
+      dlInp.placeholder = (appState && appState.default_downloads_dir) || 'Downloads folder';
+    }
+    renderPathFields(meta || (appState && appState.path_meta) || {}, p, true);
+    updatePathStatusBadges(meta || (appState && appState.path_meta) || {}, p);
+  }
+
+  function renderPathFields(meta, paths) {
+    const gridEl = document.getElementById('paths-grid');
+    if (!gridEl) return;
+    gridEl.innerHTML = '';
+    const mMap = meta || {};
+    const pMap = paths || {};
+    for (const key of Object.keys(mMap)) {
+      if (SECTION1_PATH_KEYS.has(key)) continue;
+      const m = mMap[key];
+      const dotCls = m.exists ? 'dot-ok' : (pMap[key] ? 'dot-miss' : '');
+      const statusText = m.exists ? (m.summary || 'found') : (pMap[key] ? 'not found' : 'not set');
       const htmlField = `
         <div class="field">
           <label>
@@ -66,18 +150,16 @@
             <span class="status-dot" id="status-${esc(key)}"><span class="dot ${dotCls}"></span>${esc(statusText)}</span>
           </label>
           <div class="input-row">
-            <input id="path-${esc(key)}" type="text" value="${esc(paths[key] || '')}" data-path-key="${esc(key)}">
+            <input id="path-${esc(key)}" type="text" value="${esc(pMap[key] || '')}" data-path-key="${esc(key)}">
             <button type="button" class="btn-sm browse-btn" data-browse="${esc(key)}" data-kind="${esc(m.kind)}">Browse&hellip;</button>
           </div>
         </div>`;
-      (m.primary ? primaryEl : advEl).insertAdjacentHTML('beforeend', htmlField);
+      gridEl.insertAdjacentHTML('beforeend', htmlField);
     }
     document.querySelectorAll('.browse-btn').forEach(btn => {
       btn.style.display = 'inline-block';
     });
-    document.querySelectorAll('input[data-path-key]').forEach(inp => {
-      inp.onchange = () => refreshPathStatuses();
-    });
+    updatePathStatusBadges(mMap, pMap);
   }
 
   async function refreshPathStatuses() {
@@ -87,26 +169,147 @@
         method: 'POST',
         body: JSON.stringify({ paths }),
       });
-      for (const key of Object.keys(checked.path_meta || {})) {
-        const m = checked.path_meta[key];
-        const el = document.getElementById('status-' + key);
-        if (!el) continue;
-        const dotCls = m.exists ? 'dot-ok' : (paths[key] ? 'dot-miss' : '');
-        const statusText = m.exists ? (m.summary || 'found') : (paths[key] ? 'not found' : 'not set');
-        el.innerHTML = `<span class="dot ${dotCls}"></span>${esc(statusText)}`;
-      }
+      if (appState) appState.path_meta = checked.path_meta || appState.path_meta;
+      updatePathStatusBadges(checked.path_meta || {}, paths);
     } catch (_e) {}
   }
 
   function collectPaths() {
     const out = {
-      dest_tables: document.getElementById('path-dest_tables').value.trim(),
-      report: (appState && appState.paths && appState.paths.report) || '',
+      dest_tables: getSettingPath('dest_tables'),
+      source_popper_db: getSettingPath('source_popper_db'),
+      source_popper_media: getSettingPath('source_popper_media'),
+      central_rom_dir: getSettingPath('central_rom_dir'),
+      downloads_dir: getSettingPath('downloads_dir'),
+      report: getSettingPath('report'),
     };
-    document.querySelectorAll('input[data-path-key]').forEach(inp => {
+    document.querySelectorAll('#paths-grid input[data-path-key]').forEach(inp => {
       out[inp.dataset.pathKey] = inp.value.trim();
     });
     return out;
+  }
+
+  function refreshTabSummaries() {
+    const srcTables = getSettingPath('source_tables');
+    const destTables = getSettingPath('dest_tables');
+    const popDb = getSettingPath('source_popper_db');
+    const dlDir = getEffectiveDownloadsDir();
+
+    const setCode = (id, val, emptyTxt) => {
+      const el = document.getElementById(id);
+      if (el) el.textContent = val || emptyTxt || 'not set';
+    };
+    setCode('mig-sum-src', srcTables, 'not set');
+    setCode('mig-sum-dest', destTables, 'not set');
+    setCode('mig-sum-popdb', popDb, 'none');
+    setCode('inst-sum-dest', destTables, 'not set');
+    setCode('inst-sum-downloads', dlDir, 'not set');
+
+    const mTarget = document.getElementById('m109-target-summary');
+    if (mTarget) {
+      const popNote = popDb ? ` &middot; Popper DB: <code>${esc(popDb)}</code>` : '';
+      mTarget.innerHTML = `Target: <code>${esc(destTables || 'not configured (set in Settings)')}</code>${popNote}`;
+    }
+
+    const migDefEl = document.getElementById('mig-defaults-summary-text');
+    if (migDefEl) {
+      const prof = getCabinetProfile();
+      const profLbl = prof === 'desktop' ? '1-Screen Desktop' : '3-Screen Cabinet';
+      const pupOff = Boolean((document.getElementById('opt-pup_off_fallback') || {}).checked);
+      const pupOffLbl = prof === 'desktop' ? 'Skipped (Desktop)' : (pupOff ? 'On' : 'Off');
+      const dmdBg = ((document.getElementById('opt-default_dmd_bg') || {}).value || '').trim();
+      const noDmdBg = ((document.getElementById('opt-default_nodmd_bg') || {}).value || '').trim();
+      const nd = (typeof m109LastData !== 'undefined' && m109LastData && m109LastData.nixie_defaults) || (appState && appState.nixie_defaults) || {};
+      const hasDmdDef = Boolean(dmdBg || nd.has_dmd_default);
+      const hasNoDmdDef = Boolean(noDmdBg || nd.has_nodmd_default);
+      const defParts = [];
+      if (hasDmdDef) defParts.push('With-DMD');
+      if (hasNoDmdDef) defParts.push('No-DMD');
+      const defLbl = defParts.length ? defParts.join(' + ') : 'None';
+      const dmdOrig = ((document.getElementById('opt-dmd_origin') || {}).value || '').trim() || 'Auto';
+      const titleSortMap = { preserve: 'Preserve', library: 'Library', strict: 'Strict A\u2013Z' };
+      const titleLbl = titleSortMap[getTitleSortStyle()] || 'Preserve';
+      const hasPac = Boolean((appState && appState.has_pac_key) || getPacKey());
+      const pacLbl = hasPac ? `Ready${appState && appState.pac_key_source ? ` (${appState.pac_key_source})` : ''}` : 'Not set';
+      migDefEl.innerHTML =
+        `<strong>Profile:</strong> ${esc(profLbl)} &middot; ` +
+        `<strong>PuP-Off Fallback:</strong> ${esc(pupOffLbl)} &middot; ` +
+        `<strong>Defaults:</strong> ${esc(defLbl)} &middot; ` +
+        `<strong>DMD Origin:</strong> <code>${esc(dmdOrig)}</code> &middot; ` +
+        `<strong>Title Order:</strong> ${esc(titleLbl)} &middot; ` +
+        `<strong>PAC Key:</strong> ${esc(pacLbl)}`;
+    }
+    if (typeof syncInstallPopperToggle === 'function') {
+      syncInstallPopperToggle();
+    }
+  }
+
+  function markSettingsDirty(dirty = true) {
+    settingsDirty = Boolean(dirty);
+    const stEl = document.getElementById('settings-save-status');
+    const tabBadge = document.getElementById('tab-settings-badge');
+    const cfgExists = Boolean(appState && appState.config_exists);
+    if (stEl) {
+      if (settingsDirty) {
+        stEl.className = 'badge b-warn';
+        stEl.textContent = 'Unsaved changes';
+      } else if (cfgExists) {
+        stEl.className = 'badge b-ok';
+        stEl.textContent = 'Saved';
+      } else {
+        stEl.className = 'badge b-empty';
+        stEl.textContent = 'Not saved yet';
+      }
+    }
+    if (tabBadge) {
+      if (settingsDirty) {
+        tabBadge.style.display = 'inline-block';
+        tabBadge.className = 'tab-lock-hint is-unsaved';
+        tabBadge.textContent = 'unsaved';
+      } else if (appState && !cfgExists) {
+        tabBadge.style.display = 'inline-block';
+        tabBadge.className = 'tab-lock-hint';
+        tabBadge.textContent = 'setup';
+      } else {
+        tabBadge.style.display = 'none';
+      }
+    }
+    refreshTabSummaries();
+  }
+
+  function syncSettingsToServer(opts) {
+    const force = Boolean(opts && opts.force);
+    const pacKey = getPacKey();
+    if (!force && !settingsDirty && !pacKey) {
+      return settingsSyncPromise || Promise.resolve(appState);
+    }
+    const payload = {
+      paths: collectPaths(),
+      options: collectOptions(),
+    };
+    if (pacKey) payload.pac_key = pacKey;
+    const p = api('/api/settings/update', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }).then((res) => {
+      if (res && typeof res === 'object') {
+        appState = Object.assign(appState || {}, res);
+        if (pacKey) {
+          const pkEl = document.getElementById('opt-pac_key');
+          if (pkEl) pkEl.value = '';
+          renderPacKeyBadge(res.has_pac_key !== undefined ? res.has_pac_key : true, res.pac_key_source || 'session');
+        }
+        if ('nixie_defaults' in res) {
+          renderSettingsDefaultsStatus(res);
+        }
+        refreshTabSummaries();
+      }
+      return res;
+    }).catch(() => null).finally(() => {
+      if (settingsSyncPromise === p) settingsSyncPromise = null;
+    });
+    settingsSyncPromise = p;
+    return p;
   }
 
   function normalizeFulldmdModeJS(raw, genNix) {
@@ -125,102 +328,97 @@
 
   function collectOptions() {
     const modeRadio = document.querySelector('input[name="mode"]:checked');
-    const profRadio = document.querySelector('input[name="cabinet_profile"]:checked');
-    const cabinetProfile = normalizeProfileJS(profRadio ? profRadio.value : '3-screen');
+    const cabinetProfile = getCabinetProfile();
     const fulldmdRadio = document.querySelector('input[name="fulldmd_mode"]:checked');
     const fulldmdMode = fulldmdRadio ? fulldmdRadio.value : 'pup-video';
-    const selParked = document.getElementById('opt-parked_b2s').value;
+    const selParked = (document.getElementById('opt-parked_b2s') || {}).value || 'auto';
     const parked = (selParked === 'auto' || selParked === 'none')
       ? selParked
-      : (document.getElementById('opt-parked_b2s_custom').value.trim() || '.BG,.directb2s.bak');
+      : ((document.getElementById('opt-parked_b2s_custom') || {}).value.trim() || '.BG,.directb2s.bak');
     return {
       mode: modeRadio ? modeRadio.value : 'copy',
       cabinet_profile: cabinetProfile,
       fulldmd_mode: fulldmdMode,
-      copy_media: document.getElementById('opt-copy_media').checked,
-      update_media: document.getElementById('opt-update_media').checked,
-      skip_menu_media: document.getElementById('opt-skip_menu_media').checked,
-      recursive: document.getElementById('opt-recursive').checked,
-      include_tests: document.getElementById('opt-include_tests').checked,
-      split_parents: document.getElementById('opt-split_parents').checked,
-      empty_vpreg: document.getElementById('opt-empty_vpreg').checked,
-      migrate_dmd_positions: document.getElementById('opt-migrate_dmd_positions').checked,
-      force_dmd_ini: document.getElementById('opt-force_dmd_ini').checked,
+      copy_media: Boolean((document.getElementById('opt-copy_media') || {}).checked),
+      update_media: Boolean((document.getElementById('opt-update_media') || {}).checked),
+      skip_menu_media: Boolean((document.getElementById('opt-skip_menu_media') || {}).checked),
+      recursive: Boolean((document.getElementById('opt-recursive') || {}).checked),
+      include_tests: Boolean((document.getElementById('opt-include_tests') || {}).checked),
+      split_parents: Boolean((document.getElementById('opt-split_parents') || {}).checked),
+      empty_vpreg: Boolean((document.getElementById('opt-empty_vpreg') || {}).checked),
+      migrate_dmd_positions: Boolean((document.getElementById('opt-migrate_dmd_positions') || {}).checked),
+      force_dmd_ini: Boolean((document.getElementById('opt-force_dmd_ini') || {}).checked),
       pup_off_fallback: Boolean((document.getElementById('opt-pup_off_fallback') || {}).checked),
       save_vni_key: Boolean((document.getElementById('opt-save_vni_key') || {}).checked),
+      remove_pac: Boolean((document.getElementById('opt-remove_pac') || {}).checked ?? true),
       default_dmd_bg: ((document.getElementById('opt-default_dmd_bg') || {}).value || '').trim(),
       default_nodmd_bg: ((document.getElementById('opt-default_nodmd_bg') || {}).value || '').trim(),
       default_dmd_rect: (appState && appState.options && appState.options.default_dmd_rect) || '',
       nixie_layout_folder: (appState && appState.options && appState.options.nixie_layout_folder) || '',
       generate_nix: fulldmdMode === 'nix',
-      dmd_origin: (document.getElementById('opt-dmd_origin').value || '').trim(),
+      dmd_origin: ((document.getElementById('opt-dmd_origin') || {}).value || '').trim(),
       parked_b2s: parked,
-      title_sort_style: (document.getElementById('opt-title_sort_style') || {}).value || 'preserve',
-      html_report: true,
+      title_sort_style: getTitleSortStyle(),
+      html_report: Boolean((document.getElementById('opt-html_report') || {}).checked ?? true),
     };
   }
 
   function applyOptionsToUI(opts) {
-    const mode = opts.mode || 'copy';
+    const o = opts || {};
+    const mode = o.mode || 'copy';
     document.querySelectorAll('input[name="mode"]').forEach(r => {
       r.checked = r.value === mode;
-      r.closest('.mode-card').classList.toggle('active', r.checked);
+      r.closest('.mode-card')?.classList.toggle('active', r.checked);
     });
-    const prof = normalizeProfileJS(opts.cabinet_profile);
-    document.querySelectorAll('input[name="cabinet_profile"]').forEach(r => {
-      r.checked = r.value === prof;
-      const card = r.closest('.mode-card');
-      if (card) card.classList.toggle('active', r.checked);
-    });
-    const mProf = document.getElementById('m109-cabinet-profile');
-    if (mProf) mProf.value = prof;
-    const fulldmdMode = normalizeFulldmdModeJS(opts.fulldmd_mode, Boolean(opts.generate_nix));
+    const prof = normalizeProfileJS(o.cabinet_profile);
+    const profSel = document.getElementById('set-cabinet_profile');
+    if (profSel) profSel.value = prof;
+    const fulldmdMode = normalizeFulldmdModeJS(o.fulldmd_mode, Boolean(o.generate_nix));
     document.querySelectorAll('input[name="fulldmd_mode"]').forEach(r => {
       r.checked = r.value === fulldmdMode;
       const card = r.closest('.mode-card');
       if (card) card.classList.toggle('active', r.checked);
     });
-    for (const k of ['copy_media', 'update_media', 'skip_menu_media', 'recursive', 'include_tests', 'split_parents', 'empty_vpreg', 'migrate_dmd_positions', 'force_dmd_ini', 'pup_off_fallback', 'save_vni_key']) {
+    for (const k of ['copy_media', 'update_media', 'skip_menu_media', 'recursive', 'include_tests', 'split_parents', 'empty_vpreg', 'migrate_dmd_positions', 'force_dmd_ini', 'pup_off_fallback', 'save_vni_key', 'remove_pac', 'html_report']) {
       const el = document.getElementById('opt-' + k);
-      if (el) el.checked = (k in opts) ? Boolean(opts[k]) : el.defaultChecked;
+      if (el) el.checked = (k in o) ? Boolean(o[k]) : el.defaultChecked;
     }
-    const mPupOff = document.getElementById('m109-pup_off_fallback');
-    if (mPupOff && 'pup_off_fallback' in opts) mPupOff.checked = Boolean(opts.pup_off_fallback);
-    const migDefDmd = document.getElementById('opt-default_dmd_bg');
-    const migDefNo = document.getElementById('opt-default_nodmd_bg');
-    const mDefDmd = document.getElementById('m109-default_dmd_bg');
-    const mDefNo = document.getElementById('m109-default_nodmd_bg');
-    if (migDefDmd) migDefDmd.value = String(opts.default_dmd_bg || '');
-    if (migDefNo) migDefNo.value = String(opts.default_nodmd_bg || '');
-    if (mDefDmd) mDefDmd.value = String(opts.default_dmd_bg || '');
-    if (mDefNo) mDefNo.value = String(opts.default_nodmd_bg || '');
+    const defDmd = document.getElementById('opt-default_dmd_bg');
+    const defNo = document.getElementById('opt-default_nodmd_bg');
+    if (defDmd) defDmd.value = String(o.default_dmd_bg || '');
+    if (defNo) defNo.value = String(o.default_nodmd_bg || '');
     if (typeof refreshDefaultBgPreviews === 'function') refreshDefaultBgPreviews();
     const dmdOrigEl = document.getElementById('opt-dmd_origin');
-    if (dmdOrigEl) dmdOrigEl.value = String(opts.dmd_origin || '');
-    const parked = String(opts.parked_b2s || 'auto');
+    if (dmdOrigEl) dmdOrigEl.value = String(o.dmd_origin || '');
+    const parked = String(o.parked_b2s || 'auto');
     const sel = document.getElementById('opt-parked_b2s');
     const custom = document.getElementById('opt-parked_b2s_custom');
-    if (parked === 'auto' || parked === 'none') {
-      sel.value = parked;
-      custom.style.display = 'none';
-    } else {
-      sel.value = '.BG,.directb2s.bak';
-      custom.value = parked;
-      custom.style.display = 'inline-block';
+    if (sel && custom) {
+      if (parked === 'auto' || parked === 'none') {
+        sel.value = parked;
+        custom.style.display = 'none';
+      } else {
+        sel.value = '.BG,.directb2s.bak';
+        custom.value = parked;
+        custom.style.display = 'inline-block';
+      }
     }
     const advEl = document.getElementById('adv-scan-opts');
-    if (advEl && (opts.recursive || opts.include_tests || opts.split_parents === false || opts.empty_vpreg || parked !== 'auto')) {
+    if (advEl && (o.recursive || o.include_tests || o.split_parents === false || o.empty_vpreg || o.html_report === false || parked !== 'auto')) {
       advEl.open = true;
     }
-    syncTitleSortStyle(opts.title_sort_style || 'preserve');
+    syncTitleSortStyle(o.title_sort_style || 'preserve');
     syncDependentScanOptions();
+    refreshTabSummaries();
   }
 
   let fsCtx = { targetKey: '', kind: 'dir', current: '', parent: '', selectedPath: '' };
 
   function getTargetInput(targetKey) {
-    if (targetKey === 'scan_root') return document.getElementById('scan-root');
-    if (targetKey === 'config_path') return document.getElementById('config-path');
+    if (targetKey === 'scan_root' || targetKey === 'scan-root-input') return document.getElementById('scan-root-input');
+    if (targetKey === 'config_path' || targetKey === 'cfg-path') return document.getElementById('cfg-path');
+    if (targetKey === 'source_popper_db' || targetKey === 'set-source_popper_db') return document.getElementById('set-source_popper_db');
+    if (targetKey === 'source_popper_media' || targetKey === 'set-source_popper_media') return document.getElementById('set-source_popper_media');
     return document.getElementById('path-' + targetKey) || document.getElementById(targetKey);
   }
 
@@ -245,9 +443,10 @@
           extraRoots.push({ label: lbl, path: v });
         }
       };
-      addQuick('Scan Root', (document.getElementById('scan-root') || {}).value);
-      addQuick('VPX Root', (document.getElementById('path-source_vpx') || {}).value);
-      addQuick('VPinMAME', (document.getElementById('path-source_vpinmame') || {}).value);
+      addQuick('Scan Root', (document.getElementById('scan-root-input') || {}).value);
+      addQuick('VPX 10.9', getSettingPath('dest_tables'));
+      addQuick('VPX Root', getSettingPath('source_vpx'));
+      addQuick('VPinMAME', getSettingPath('source_vpinmame'));
       const allRoots = [...extraRoots, ...(data.roots || [])];
       rootsEl.innerHTML = allRoots.map(r =>
         `<button type="button" class="btn-sm" data-root="${esc(r.path)}">${esc(r.label)}</button>`
@@ -296,22 +495,24 @@
     };
     const direct = readVal(targetKey);
     if (direct) return direct;
-    const vpmKeys = ['source_roms', 'source_nvram', 'source_cfg', 'source_altsound', 'source_altcolor', 'source_samples', 'source_vpmalias'];
+    const vpmKeys = ['source_roms', 'source_nvram', 'source_cfg', 'source_altsound', 'source_altcolor', 'source_samples', 'source_vpmalias', 'central_rom_dir', 'path-central_rom_dir'];
     const vpxKeys = ['source_tables', 'source_music', 'source_user', 'source_scripts', 'source_pov', 'source_vpinmame'];
-    const popperKeys = ['source_popper_db', 'source_popper_media', 'source_pupvideos'];
-    let fallbacks = ['scan_root', 'source_vpx'];
+    const popperKeys = ['source_popper_db', 'set-source_popper_db', 'source_popper_media', 'set-source_popper_media', 'source_pupvideos'];
+    let fallbacks = ['scan_root', 'source_vpx', 'dest_tables'];
     if (vpmKeys.includes(targetKey)) {
-      fallbacks = ['source_vpinmame', 'source_vpx', 'scan_root'];
+      fallbacks = ['source_roms', 'source_vpinmame', 'source_vpx', 'scan_root'];
     } else if (vpxKeys.includes(targetKey)) {
       fallbacks = ['source_vpx', 'scan_root'];
     } else if (popperKeys.includes(targetKey)) {
       fallbacks = ['source_popper_db', 'source_pupvideos', 'source_popper_media', 'scan_root', 'source_vpx'];
     } else if (targetKey === 'install_add_file' || targetKey === 'install_base_vpx') {
-      fallbacks = ['inst-downloads_dir', 'inst-dest_tables', 'm109-dest_tables', 'dest_tables', 'scan_root', 'source_vpx'];
-    } else if (targetKey.startsWith('inst-')) {
-      fallbacks = ['inst-dest_tables', 'm109-dest_tables', 'dest_tables', 'inst-downloads_dir', 'scan_root', 'source_vpx'];
-    } else if (targetKey.includes('default_') || targetKey.startsWith('m109-')) {
-      fallbacks = ['m109-dest_tables', 'dest_tables', 'source_popper_media', 'scan_root', 'source_vpx'];
+      fallbacks = ['path-downloads_dir', 'path-dest_tables', 'scan_root', 'source_vpx'];
+    } else if (targetKey.includes('default_')) {
+      fallbacks = ['path-dest_tables', 'source_popper_media', 'scan_root', 'source_vpx'];
+    } else if (targetKey === 'path-downloads_dir') {
+      const defDl = String((appState && appState.default_downloads_dir) || '').trim();
+      if (defDl) return defDl;
+      fallbacks = ['path-dest_tables', 'scan_root'];
     }
     for (const k of fallbacks) {
       const v = readVal(k);
@@ -365,7 +566,7 @@
     if (chosen && inputEl) {
       inputEl.value = chosen;
       inputEl.dispatchEvent(new Event('change', { bubbles: true }));
-      if (inputEl.id.startsWith('path-') && fsCtx.targetKey !== 'dest_tables') {
+      if (inputEl.closest && inputEl.closest('#tab-settings') && fsCtx.targetKey !== 'cfg-path' && fsCtx.targetKey !== 'config_path' && fsCtx.targetKey !== 'scan-root-input' && fsCtx.targetKey !== 'scan_root') {
         refreshPathStatuses();
       }
     }
@@ -375,51 +576,32 @@
   let scanLocked = false;
 
   function syncDependentScanOptions() {
-    const copyMedia = document.getElementById('opt-copy_media').checked;
+    const copyMediaEl = document.getElementById('opt-copy_media');
+    const copyMedia = copyMediaEl ? copyMediaEl.checked : true;
     const skipMenu = document.getElementById('opt-skip_menu_media');
     const lblSkip = document.getElementById('lbl-skip_menu_media');
-    skipMenu.disabled = scanLocked || !copyMedia;
+    if (skipMenu) skipMenu.disabled = scanLocked || !copyMedia;
     if (lblSkip) lblSkip.classList.toggle('disabled', scanLocked || !copyMedia);
     const updMedia = document.getElementById('opt-update_media');
     const lblUpd = document.getElementById('lbl-update_media');
     if (updMedia) updMedia.disabled = scanLocked;
     if (lblUpd) lblUpd.classList.toggle('disabled', scanLocked);
 
-    const profRadio = document.querySelector('input[name="cabinet_profile"]:checked');
-    const prof = normalizeProfileJS(profRadio ? profRadio.value : '3-screen');
+    const prof = getCabinetProfile();
     const isDesktop = prof === 'desktop';
-    document.querySelectorAll('input[name="cabinet_profile"]').forEach(r => {
-      r.disabled = scanLocked;
-      const card = r.closest('.mode-card');
-      if (card) card.classList.toggle('active', r.checked);
-    });
-    const mProfSel = document.getElementById('m109-cabinet-profile');
-    if (mProfSel && mProfSel.value !== prof) mProfSel.value = prof;
     const dtNote = document.getElementById('desktop-display-note');
     const fdControls = document.getElementById('fulldmd-3screen-controls');
     if (dtNote) dtNote.style.display = isDesktop ? 'block' : 'none';
     if (fdControls) fdControls.style.display = isDesktop ? 'none' : '';
 
-    const fulldmdRadio = document.querySelector('input[name="fulldmd_mode"]:checked');
-    const fulldmdMode = fulldmdRadio ? fulldmdRadio.value : 'pup-video';
     document.querySelectorAll('input[name="fulldmd_mode"]').forEach(r => {
       r.disabled = scanLocked || isDesktop;
       const card = r.closest('.mode-card');
       if (card) card.classList.toggle('active', r.checked);
     });
 
-    const migDmd = document.getElementById('opt-migrate_dmd_positions').checked;
-    const anyDmd = migDmd || fulldmdMode !== 'none';
-    const rowOrigin = document.getElementById('row-dmd_origin');
-    const inpOrigin = document.getElementById('opt-dmd_origin');
     const chkForce = document.getElementById('opt-force_dmd_ini');
     const lblForce = document.getElementById('lbl-force_dmd_ini');
-    const chkPupOff = document.getElementById('opt-pup_off_fallback');
-    const cascadeStrip = document.getElementById('mig-pup-off-cascade');
-    if (chkPupOff) chkPupOff.disabled = scanLocked || isDesktop;
-    if (cascadeStrip) cascadeStrip.style.opacity = (chkPupOff && chkPupOff.checked && !isDesktop) ? '1' : '.45';
-    if (rowOrigin) rowOrigin.style.display = anyDmd ? 'flex' : 'none';
-    if (inpOrigin) inpOrigin.disabled = scanLocked || !anyDmd;
     if (chkForce) chkForce.disabled = scanLocked;
     if (lblForce) lblForce.classList.toggle('disabled', scanLocked);
 
@@ -431,20 +613,17 @@
 
   function setScanLocked(locked) {
     scanLocked = Boolean(locked);
-    const pathsPanel = document.getElementById('paths-panel');
     const scanPanel = document.getElementById('scan-panel');
-    pathsPanel.classList.toggle('is-locked', scanLocked);
-    scanPanel.classList.toggle('is-locked', scanLocked);
-    document.getElementById('paths-locked-badge').style.display = scanLocked ? 'inline-block' : 'none';
-    document.getElementById('scan-locked-badge').style.display = scanLocked ? 'inline-block' : 'none';
-    document.getElementById('btn-unlock-paths').style.display = scanLocked ? 'inline-block' : 'none';
-    document.getElementById('btn-unlock-scan').style.display = scanLocked ? 'inline-block' : 'none';
-
-    for (const panel of [pathsPanel, scanPanel]) {
-      panel.querySelectorAll('.lockable input, .lockable select, .lockable button').forEach(el => {
-        el.disabled = scanLocked;
+    if (scanPanel) {
+      scanPanel.classList.toggle('is-locked', scanLocked);
+      scanPanel.querySelectorAll('.lockable input, .lockable select, .lockable button').forEach(el => {
+        if (!el.hasAttribute('data-goto-settings')) el.disabled = scanLocked;
       });
     }
+    const scanBadge = document.getElementById('scan-locked-badge');
+    const unlockBtn = document.getElementById('btn-unlock-scan');
+    if (scanBadge) scanBadge.style.display = scanLocked ? 'inline-block' : 'none';
+    if (unlockBtn) unlockBtn.style.display = scanLocked ? 'inline-block' : 'none';
     const loadBtn = document.getElementById('btn-load-cfg');
     if (loadBtn) loadBtn.disabled = scanLocked;
     syncDependentScanOptions();
@@ -452,16 +631,16 @@
 
   function setBusy(busy) {
     if (busy) {
-      document.querySelectorAll('#paths-panel input, #paths-panel select, #paths-panel button, #scan-panel input, #scan-panel select, #scan-panel button').forEach(el => {
-        if (el.id !== 'btn-cancel') el.disabled = true;
+      document.querySelectorAll('#scan-panel input, #scan-panel select, #scan-panel button').forEach(el => {
+        if (el.id !== 'btn-cancel' && !el.hasAttribute('data-goto-settings')) el.disabled = true;
       });
       for (const id of ['btn-load-cfg', 'btn-execute', 'btn-export']) {
         const el = document.getElementById(id);
         if (el) el.disabled = true;
       }
-      document.querySelectorAll('input[name="mode"], input[name="fulldmd_mode"], input[name="cabinet_profile"]').forEach(r => r.disabled = true);
+      document.querySelectorAll('input[name="mode"], input[name="fulldmd_mode"]').forEach(r => r.disabled = true);
     } else {
-      document.querySelectorAll('#paths-panel button, #scan-panel button').forEach(el => el.disabled = false);
+      document.querySelectorAll('#scan-panel button').forEach(el => el.disabled = false);
       setScanLocked(tables.length > 0);
       const modeRaw = (appState && appState.scan_summary && appState.scan_summary.mode_label || 'copy').toLowerCase();
       const hlBlocked = modeRaw === 'hardlink' && Boolean(appState && appState.scan_summary && appState.scan_summary.hardlink_issue);
@@ -471,7 +650,8 @@
       }
       document.querySelectorAll('input[name="mode"]').forEach(r => r.disabled = false);
     }
-    document.getElementById('btn-cancel').style.display = busy ? 'inline-block' : 'none';
+    const cancelBtn = document.getElementById('btn-cancel');
+    if (cancelBtn) cancelBtn.style.display = busy ? 'inline-block' : 'none';
   }
 
   function syncFooterDock() {
@@ -1339,8 +1519,7 @@
   async function triggerScan(mediaOnly) {
     hideBanner();
     try {
-      const pacKeyEl = document.getElementById('opt-pac_key');
-      const pacKeyVal = pacKeyEl ? pacKeyEl.value.trim() : '';
+      const pacKeyVal = getPacKey();
       const reqBody = {
         paths: collectPaths(),
         options: collectOptions(),
@@ -1354,6 +1533,7 @@
         body: JSON.stringify(reqBody),
       });
       if (pacKeyVal) {
+        const pacKeyEl = document.getElementById('opt-pac_key');
         if (pacKeyEl) pacKeyEl.value = '';
         renderPacKeyBadge(true, 'session');
       }
@@ -1448,55 +1628,60 @@
       }
     }
     if (row) {
-      row.style.display = hasKey ? 'none' : 'flex';
+      row.style.display = hasKey ? 'none' : '';
     }
     if (hint) {
       hint.innerHTML = hasKey
         ? 'Encrypted Pin2DMD <code>.pac</code> colorizations will automatically be converted to native <code>.pal</code> + <code>.vni</code>.'
-        : 'When supplied, converts encrypted Pin2DMD <code>.pac</code> files to VPX 10.9-compatible <code>.pal</code> + <code>.vni</code>. Click <strong>i</strong> for supported key file locations and formats.';
-    }
-    const m109PacBadge = document.getElementById('m109-pac-badge');
-    const m109PacInp = document.getElementById('m109-pac-key');
-    if (m109PacBadge) {
-      if (hasKey) {
-        m109PacBadge.textContent = `PAC key ready (${src || 'session'})`;
-        m109PacBadge.style.display = 'inline-block';
-      } else {
-        m109PacBadge.style.display = 'none';
-      }
-    }
-    if (m109PacInp) {
-      m109PacInp.style.display = hasKey ? 'none' : '';
+        : 'When supplied, converts encrypted Pin2DMD <code>.pac</code> files to VPX 10.9-compatible <code>.pal</code> + <code>.vni</code>. Stays in session memory only unless <strong>Save <code>vni.key</code> to VPX 10.9 root</strong> is checked.';
     }
     if (appState) {
       appState.has_pac_key = Boolean(hasKey);
       appState.pac_key_source = src || '';
     }
+    refreshTabSummaries();
   }
 
-  async function init() {
-    appState = await api('/api/state');
-    document.getElementById('config-path').value = appState.config_path || 'migrate_vpx109.ini';
-    document.getElementById('scan-root').value = appState.scan_root || '';
-    document.getElementById('path-dest_tables').value = (appState.paths && appState.paths.dest_tables) || '';
-    renderPathFields(appState.path_meta, appState.paths, appState.has_browse);
-    applyOptionsToUI(appState.options);
-    renderPacKeyBadge(appState.has_pac_key, appState.pac_key_source);
-    updateProgressUI(appState.job);
-    if (appState.tables && appState.tables.length) {
-      renderResults(appState.scan_summary, appState.tables, appState.checklist);
+  async function loadState() {
+    const st = await api('/api/state');
+    appState = st;
+    const cfgEl = document.getElementById('cfg-path');
+    if (cfgEl) cfgEl.value = st.config_path || 'migrate_vpx109.ini';
+    const srEl = document.getElementById('scan-root-input');
+    if (srEl) srEl.value = st.scan_root || '';
+    applyPathsToSettingsUI(st.paths || {}, st.path_meta || {});
+    applyOptionsToUI(st.options || {});
+    renderPacKeyBadge(st.has_pac_key, st.pac_key_source);
+    if (typeof renderSettingsDefaultsStatus === 'function') {
+      renderSettingsDefaultsStatus(st);
     }
-    renderResumeBanner(appState.resume_hint || null);
-    if (appState.job && appState.job.status === 'running') {
+    const det108 = document.getElementById('settings-108-details');
+    if (det108) {
+      det108.open = Boolean(!st.has_109_tables || !st.config_exists);
+    }
+    updateProgressUI(st.job);
+    if (st.tables && st.tables.length) {
+      renderResults(st.scan_summary, st.tables, st.checklist);
+    }
+    renderResumeBanner(st.resume_hint || null);
+    if (st.job && st.job.status === 'running') {
       pollJob();
     }
     if (typeof updateInstallTabGate === 'function') updateInstallTabGate();
-    if (appState.paths && appState.paths.dest_tables && typeof syncManageInputsFromState === 'function') {
-      syncManageInputsFromState();
-      if (typeof tryLoadM109Cached === 'function') {
-        tryLoadM109Cached({ silent: true });
-      }
+    markSettingsDirty(false);
+
+    const startTab = st.default_tab || 'settings';
+    switchTab(startTab);
+    if (startTab === 'settings' && !st.config_exists) {
+      showBanner('Welcome! Review your auto-detected cabinet paths and defaults below, then click Save Settings (migrate_vpx109.ini).', 'info');
     }
+    if (st.paths && st.paths.dest_tables && startTab !== 'manage' && typeof tryLoadM109Cached === 'function') {
+      tryLoadM109Cached({ silent: true });
+    }
+  }
+
+  async function init() {
+    await loadState();
   }
 
   async function unlockForRescan() {
@@ -1513,27 +1698,29 @@
       document.getElementById('btn-open-html').style.display = 'none';
       document.getElementById('btn-dl-csv').style.display = 'none';
       setScanLocked(false);
-      showBanner('Scan options unlocked. Adjust paths or scan options, then click Scan Cabinet.', 'info');
+      showBanner('Scan options unlocked. Adjust scan options, then click Scan Cabinet.', 'info');
     } catch (err) {
       showBanner(err.message, 'err');
     }
   }
 
   // Wire UI events
-  document.getElementById('opt-copy_media').addEventListener('change', syncDependentScanOptions);
-  document.getElementById('opt-migrate_dmd_positions').addEventListener('change', syncDependentScanOptions);
+  document.getElementById('opt-copy_media')?.addEventListener('change', syncDependentScanOptions);
+  document.getElementById('opt-migrate_dmd_positions')?.addEventListener('change', syncDependentScanOptions);
   document.querySelectorAll('input[name="fulldmd_mode"]').forEach(r => r.addEventListener('change', syncDependentScanOptions));
-  document.querySelectorAll('input[name="cabinet_profile"]').forEach(r => r.addEventListener('change', syncDependentScanOptions));
-  document.getElementById('btn-unlock-paths').addEventListener('click', unlockForRescan);
-  document.getElementById('btn-unlock-scan').addEventListener('click', unlockForRescan);
-  document.getElementById('btn-recheck-vpx109-ini').addEventListener('click', async () => {
+  document.getElementById('set-cabinet_profile')?.addEventListener('change', () => {
+    syncDependentScanOptions();
+    markSettingsDirty(true);
+  });
+  document.getElementById('opt-pup_off_fallback')?.addEventListener('change', () => {
+    markSettingsDirty(true);
+  });
+  document.getElementById('btn-unlock-scan')?.addEventListener('click', unlockForRescan);
+  document.getElementById('btn-recheck-vpx109-ini')?.addEventListener('click', async () => {
     hideBanner();
     try {
       const iniPath = document.getElementById('vpx109-ini-path').value.trim();
-      const profRadio = document.querySelector('input[name="cabinet_profile"]:checked');
-      const mProf = document.getElementById('m109-cabinet-profile');
-      const isManageActive = document.getElementById('tab-manage')?.style.display !== 'none';
-      const activeProfile = isManageActive && mProf ? mProf.value : (profRadio ? profRadio.value : '3-screen');
+      const activeProfile = getCabinetProfile();
       const res = await api('/api/check-vpx109-ini', {
         method: 'POST',
         body: JSON.stringify({ ini_path: iniPath, cabinet_profile: activeProfile }),
@@ -1544,7 +1731,7 @@
       showBanner(err.message, 'err');
     }
   });
-  document.getElementById('btn-apply-vpx109-ini').addEventListener('click', async () => {
+  document.getElementById('btn-apply-vpx109-ini')?.addEventListener('click', async () => {
     hideBanner();
     const checkedIds = Array.from(
       document.querySelectorAll('#vpx109-ini-fixes .vpx109-fix-chk:checked:not(:disabled)')
@@ -1583,22 +1770,48 @@
       showBanner(err.message, 'err');
     }
   }));
-  document.getElementById('opt-parked_b2s').addEventListener('change', (ev) => {
+  document.getElementById('opt-parked_b2s')?.addEventListener('change', (ev) => {
     const custom = document.getElementById('opt-parked_b2s_custom');
-    custom.style.display = (ev.target.value === 'auto' || ev.target.value === 'none') ? 'none' : 'inline-block';
+    if (custom) custom.style.display = (ev.target.value === 'auto' || ev.target.value === 'none') ? 'none' : 'inline-block';
   });
-  document.getElementById('btn-discover').addEventListener('click', async () => {
+
+  // Settings tab dirty tracking & path status refresh
+  const settingsTabEl = document.getElementById('tab-settings');
+  if (settingsTabEl) {
+    settingsTabEl.addEventListener('input', (ev) => {
+      const t = ev.target;
+      if (!t || t.id === 'cfg-path' || t.id === 'scan-root-input') return;
+      if (t.id === 'opt-pac_key') {
+        refreshTabSummaries();
+        return;
+      }
+      markSettingsDirty(true);
+    });
+    settingsTabEl.addEventListener('change', (ev) => {
+      const t = ev.target;
+      if (!t || t.id === 'cfg-path' || t.id === 'scan-root-input') return;
+      if (t.id === 'opt-pac_key') {
+        refreshTabSummaries();
+        return;
+      }
+      markSettingsDirty(true);
+      if (t.closest('#settings-shared-paths-panel') || t.closest('#settings-108-details')) {
+        refreshPathStatuses();
+      }
+    });
+  }
+
+  async function runSettingsDiscover(scanRootVal, successMsg) {
     hideBanner();
     try {
-      const scanRoot = document.getElementById('scan-root').value.trim();
       const res = await api('/api/discover', {
         method: 'POST',
-        body: JSON.stringify({ scan_root: scanRoot, current_dest: document.getElementById('path-dest_tables').value.trim() }),
+        body: JSON.stringify({
+          scan_root: scanRootVal || '',
+          current_dest: getSettingPath('dest_tables'),
+        }),
       });
-      appState.paths = Object.assign(appState.paths, res.paths);
-      if (res.paths && res.paths.dest_tables) {
-        document.getElementById('path-dest_tables').value = res.paths.dest_tables;
-      }
+      appState.paths = Object.assign(appState.paths || {}, res.paths || {});
       if (res.restored_options && res.options) {
         appState.options = Object.assign(appState.options || {}, res.options);
         applyOptionsToUI(appState.options);
@@ -1606,42 +1819,80 @@
       if ('resume_hint' in res) {
         renderResumeBanner(res.resume_hint || null);
       }
-      renderPathFields(res.path_meta, appState.paths, appState.has_browse);
+      if ('nixie_defaults' in res) {
+        appState.nixie_defaults = res.nixie_defaults;
+        if (typeof renderSettingsDefaultsStatus === 'function') renderSettingsDefaultsStatus(res);
+      }
+      applyPathsToSettingsUI(appState.paths, res.path_meta || {});
       if ('has_pac_key' in res) {
         renderPacKeyBadge(res.has_pac_key, res.pac_key_source);
       }
-      showBanner('Auto-discovery complete. Review detected paths below and click Scan Cabinet.', 'ok');
+      markSettingsDirty(true);
+      showBanner(successMsg || 'Auto-detection complete. Review paths below and click Save Settings.', 'ok');
     } catch (err) {
       showBanner(err.message, 'err');
     }
+  }
+
+  document.getElementById('btn-redetect')?.addEventListener('click', () => {
+    runSettingsDiscover('', 'Auto-detection complete. Review detected paths below and click Save Settings.');
   });
-  document.getElementById('btn-load-cfg').addEventListener('click', async () => {
+  document.getElementById('btn-scan-root')?.addEventListener('click', () => {
+    const sr = (document.getElementById('scan-root-input')?.value || '').trim();
+    runSettingsDiscover(sr, 'Folder auto-detection complete. Review detected paths below and click Save Settings.');
+  });
+  document.getElementById('btn-load-cfg')?.addEventListener('click', async () => {
     hideBanner();
     try {
-      const cfgPath = document.getElementById('config-path').value.trim();
-      const res = await api('/api/load-config', {
+      const cfgPath = (document.getElementById('cfg-path')?.value || '').trim() || 'migrate_vpx109.ini';
+      const res = await api('/api/config/load', {
         method: 'POST',
         body: JSON.stringify({ config_path: cfgPath }),
       });
-      appState = Object.assign(appState, res);
-      document.getElementById('path-dest_tables').value = res.paths.dest_tables || '';
-      renderPathFields(res.path_meta, res.paths, res.has_browse);
-      applyOptionsToUI(res.options);
+      appState = Object.assign(appState || {}, res);
+      if (document.getElementById('cfg-path') && res.config_path) {
+        document.getElementById('cfg-path').value = res.config_path;
+      }
+      applyPathsToSettingsUI(res.paths || {}, res.path_meta || {});
+      applyOptionsToUI(res.options || {});
       renderPacKeyBadge(res.has_pac_key, res.pac_key_source);
-      showBanner('Loaded configuration from ' + res.config_path, 'ok');
+      if (typeof renderSettingsDefaultsStatus === 'function') renderSettingsDefaultsStatus(res);
+      const det108 = document.getElementById('settings-108-details');
+      if (det108 && 'has_109_tables' in res) {
+        det108.open = Boolean(!res.has_109_tables || !res.config_exists);
+      }
+      markSettingsDirty(false);
+      showBanner('Loaded settings from ' + (res.config_path || cfgPath), 'ok');
     } catch (err) {
       showBanner(err.message, 'err');
     }
   });
-  document.getElementById('btn-save-cfg').addEventListener('click', async () => {
+  document.getElementById('btn-save-cfg')?.addEventListener('click', async () => {
     hideBanner();
     try {
-      const cfgPath = document.getElementById('config-path').value.trim() || 'migrate_vpx109.ini';
-      const res = await api('/api/save-config', {
+      const cfgPath = (document.getElementById('cfg-path')?.value || '').trim() || 'migrate_vpx109.ini';
+      const pathsPayload = collectPaths();
+      const optsPayload = collectOptions();
+      const res = await api('/api/config/save', {
         method: 'POST',
-        body: JSON.stringify({ config_path: cfgPath, paths: collectPaths(), options: collectOptions() }),
+        body: JSON.stringify({ config_path: cfgPath, paths: pathsPayload, options: optsPayload }),
       });
-      showBanner('Saved configuration to ' + res.saved, 'ok');
+      if (res && res.state) {
+        appState = Object.assign(appState || {}, res.state);
+      } else {
+        appState = Object.assign(appState || {}, {
+          config_path: res.saved || cfgPath,
+          config_exists: true,
+          config_loaded: true,
+          paths: pathsPayload,
+          options: optsPayload,
+        });
+      }
+      if (getPacKey()) {
+        await syncSettingsToServer({ force: true });
+      }
+      markSettingsDirty(false);
+      showBanner('Saved settings to ' + (res.saved || cfgPath), 'ok');
     } catch (err) {
       showBanner(err.message, 'err');
     }
@@ -2126,14 +2377,14 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
   let m109PendingAction = null;
   let m109DmdPresets = null;
   let m109DmdPosCtx = null; // { tbl, target, isGlobalDefault?: bool }
-  let m109SetupOpen = true;
 
   function renderThumbInto(elId, kind, rawPath) {
     const box = document.getElementById(elId);
     if (!box) return;
     const p = (rawPath || '').trim();
-    const staged = m109LastData && m109LastData.nixie_defaults
-      ? (kind === 'dmd' ? m109LastData.nixie_defaults.dmd_image_path : m109LastData.nixie_defaults.nodmd_image_path)
+    const nd = (m109LastData && m109LastData.nixie_defaults) || (appState && appState.nixie_defaults) || null;
+    const staged = nd
+      ? (kind === 'dmd' ? nd.dmd_image_path : nd.nodmd_image_path)
       : '';
     if (!p && !staged) {
       box.innerHTML = '<span class="muted">No image</span>';
@@ -2158,8 +2409,8 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
   }
 
   function refreshDefaultDmdRectHints() {
-    const dmdVal = ((document.getElementById('m109-default_dmd_bg') || {}).value || (document.getElementById('opt-default_dmd_bg') || {}).value || '').trim();
-    const nd = (m109LastData && m109LastData.nixie_defaults) || {};
+    const dmdVal = ((document.getElementById('opt-default_dmd_bg') || {}).value || '').trim();
+    const nd = (m109LastData && m109LastData.nixie_defaults) || (appState && appState.nixie_defaults) || {};
     const hasImg = Boolean(dmdVal || nd.has_dmd_default);
     const optRect = parseDefaultDmdRectOption();
     const rect = optRect || ((nd.dmd_rect && nd.dmd_rect.length === 4) ? nd.dmd_rect : null);
@@ -2169,54 +2420,32 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
         ? `DMD cutout: X=${rect[0]}, Y=${rect[1]}, ${rect[2]}×${rect[3]} — click Position Default DMD… to adjust`
         : 'DMD cutout: Auto default — click Position Default DMD… to drag, resize, or Auto-Detect';
     }
-    ['mig-default-dmd-rect-hint', 'm109-default-dmd-rect-hint'].forEach((id) => {
-      const el = document.getElementById(id);
-      if (el) el.textContent = txt;
-    });
+    const el = document.getElementById('default-dmd-rect-hint');
+    if (el) el.textContent = txt;
   }
 
   function refreshDefaultBgPreviews() {
-    const dmdVal = ((document.getElementById('m109-default_dmd_bg') || {}).value || (document.getElementById('opt-default_dmd_bg') || {}).value || '').trim();
-    const nodmdVal = ((document.getElementById('m109-default_nodmd_bg') || {}).value || (document.getElementById('opt-default_nodmd_bg') || {}).value || '').trim();
-    renderThumbInto('prev-mig-dmd', 'dmd', dmdVal);
-    renderThumbInto('prev-mig-nodmd', 'nodmd', nodmdVal);
-    renderThumbInto('prev-m109-dmd', 'dmd', dmdVal);
-    renderThumbInto('prev-m109-nodmd', 'nodmd', nodmdVal);
-    const hasStagedDmd = Boolean(m109LastData && m109LastData.nixie_defaults && m109LastData.nixie_defaults.has_dmd_default);
+    const dmdVal = ((document.getElementById('opt-default_dmd_bg') || {}).value || '').trim();
+    const nodmdVal = ((document.getElementById('opt-default_nodmd_bg') || {}).value || '').trim();
+    renderThumbInto('prev-settings-dmd', 'dmd', dmdVal);
+    renderThumbInto('prev-settings-nodmd', 'nodmd', nodmdVal);
+    const nd = (m109LastData && m109LastData.nixie_defaults) || (appState && appState.nixie_defaults) || {};
+    const hasStagedDmd = Boolean(nd.has_dmd_default);
     const canPos = Boolean(dmdVal || hasStagedDmd);
-    ['btn-m109-pos-default-dmd', 'btn-mig-pos-default-dmd'].forEach((id) => {
-      const btn = document.getElementById(id);
-      if (btn) btn.disabled = !canPos;
-    });
+    const btn = document.getElementById('btn-settings-pos-default-dmd');
+    if (btn) btn.disabled = !canPos;
     refreshDefaultDmdRectHints();
   }
 
-  function syncDefaultBgPair(srcId, dstId) {
-    const src = document.getElementById(srcId);
-    const dst = document.getElementById(dstId);
-    if (src && dst && dst.value !== src.value) dst.value = src.value;
-    refreshDefaultBgPreviews();
-  }
-
-  ['opt-default_dmd_bg', 'm109-default_dmd_bg'].forEach((id) => {
-    const other = id === 'opt-default_dmd_bg' ? 'm109-default_dmd_bg' : 'opt-default_dmd_bg';
-    document.getElementById(id)?.addEventListener('change', () => syncDefaultBgPair(id, other));
-    document.getElementById(id)?.addEventListener('input', () => syncDefaultBgPair(id, other));
-  });
-  ['opt-default_nodmd_bg', 'm109-default_nodmd_bg'].forEach((id) => {
-    const other = id === 'opt-default_nodmd_bg' ? 'm109-default_nodmd_bg' : 'opt-default_nodmd_bg';
-    document.getElementById(id)?.addEventListener('change', () => syncDefaultBgPair(id, other));
-    document.getElementById(id)?.addEventListener('input', () => syncDefaultBgPair(id, other));
-  });
-  document.getElementById('opt-pup_off_fallback')?.addEventListener('change', (ev) => {
-    const m = document.getElementById('m109-pup_off_fallback');
-    if (m) m.checked = ev.target.checked;
-    syncDependentScanOptions();
-  });
-  document.getElementById('m109-pup_off_fallback')?.addEventListener('change', (ev) => {
-    const o = document.getElementById('opt-pup_off_fallback');
-    if (o) o.checked = ev.target.checked;
-    syncDependentScanOptions();
+  ['opt-default_dmd_bg', 'opt-default_nodmd_bg'].forEach((id) => {
+    document.getElementById(id)?.addEventListener('change', () => {
+      refreshDefaultBgPreviews();
+      refreshTabSummaries();
+    });
+    document.getElementById(id)?.addEventListener('input', () => {
+      refreshDefaultBgPreviews();
+      refreshTabSummaries();
+    });
   });
 
   document.querySelectorAll('[data-clear-input]').forEach((btn) => {
@@ -2228,88 +2457,42 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
     });
   });
 
-  function setM109SetupDrawer(open) {
-    m109SetupOpen = Boolean(open);
-    const body = document.getElementById('m109-setup-body');
-    const panel = document.getElementById('m109-paths-panel');
-    const btn = document.getElementById('btn-m109-toggle-setup');
-    if (body) body.style.display = m109SetupOpen ? '' : 'none';
-    if (panel) panel.style.display = (m109SetupOpen || !m109Tables.length) ? '' : 'none';
-    if (btn) btn.innerHTML = m109SetupOpen ? 'Defaults &amp; Paths &#9652;' : 'Defaults &amp; Paths &#9662;';
-  }
-
   function getTitleSortStyle() {
-    const vals = ['inst-title_sort_style', 'm109-title_sort_style', 'opt-title_sort_style']
-      .map((id) => (document.getElementById(id) || {}).value)
-      .filter(Boolean);
-    return vals[0] || (appState && appState.options && appState.options.title_sort_style) || 'preserve';
+    const el = document.getElementById('opt-title_sort_style');
+    return (el && el.value) || (appState && appState.options && appState.options.title_sort_style) || 'preserve';
   }
 
-  function syncTitleSortStyle(val, sourceId) {
+  function syncTitleSortStyle(val) {
     const v = String(val || 'preserve');
-    ['opt-title_sort_style', 'm109-title_sort_style', 'inst-title_sort_style'].forEach((id) => {
-      if (id === sourceId) return;
-      const el = document.getElementById(id);
-      if (el && el.value !== v) el.value = v;
-    });
+    const el = document.getElementById('opt-title_sort_style');
+    if (el && el.value !== v) el.value = v;
     if (appState && appState.options) appState.options.title_sort_style = v;
   }
 
-  ['opt-title_sort_style', 'm109-title_sort_style', 'inst-title_sort_style'].forEach((id) => {
-    document.getElementById(id)?.addEventListener('change', (ev) => {
-      syncTitleSortStyle(ev.target.value, id);
-    });
+  document.getElementById('opt-title_sort_style')?.addEventListener('change', (ev) => {
+    syncTitleSortStyle(ev.target.value);
+    refreshTabSummaries();
   });
 
-  function syncManageInputsFromState() {
-    const pState = (appState && appState.paths) || {};
-    const destVal = ((document.getElementById('path-dest_tables') || {}).value || pState.dest_tables || '').trim();
-    const mediaVal = ((document.getElementById('path-source_popper_media') || {}).value || pState.source_popper_media || pState.popper_media || '').trim();
-    const dbVal = ((document.getElementById('path-source_popper_db') || {}).value || pState.source_popper_db || pState.popper_db || '').trim();
-    const origVal = ((document.getElementById('opt-dmd_origin') || {}).value || (appState && appState.options && appState.options.dmd_origin) || '').trim();
-    const mDest = document.getElementById('m109-dest_tables');
-    const mMedia = document.getElementById('m109-popper_media');
-    const mDb = document.getElementById('m109-popper_db');
-    const mOrig = document.getElementById('m109-dmd_origin');
-    if (mDest && !mDest.value && destVal) mDest.value = destVal;
-    if (mMedia && !mMedia.value && mediaVal) mMedia.value = mediaVal;
-    if (mDb && !mDb.value && dbVal) mDb.value = dbVal;
-    if (mOrig && !mOrig.value && origVal) mOrig.value = origVal;
-    const profRadio = document.querySelector('input[name="cabinet_profile"]:checked');
-    const mProf = document.getElementById('m109-cabinet-profile');
-    if (mProf && profRadio) mProf.value = normalizeProfileJS(profRadio.value);
-    const mDefDmd = document.getElementById('m109-default_dmd_bg');
-    const mDefNo = document.getElementById('m109-default_nodmd_bg');
-    const oDefDmd = document.getElementById('opt-default_dmd_bg');
-    const oDefNo = document.getElementById('opt-default_nodmd_bg');
-    if (mDefDmd && oDefDmd && !mDefDmd.value && oDefDmd.value) mDefDmd.value = oDefDmd.value;
-    if (mDefNo && oDefNo && !mDefNo.value && oDefNo.value) mDefNo.value = oDefNo.value;
-    const mPupOff = document.getElementById('m109-pup_off_fallback');
-    const oPupOff = document.getElementById('opt-pup_off_fallback');
-    if (mPupOff && oPupOff) mPupOff.checked = oPupOff.checked;
-    if (appState && 'has_pac_key' in appState) {
-      renderPacKeyBadge(appState.has_pac_key, appState.pac_key_source);
-    }
-    if (appState && appState.options && appState.options.title_sort_style) {
-      syncTitleSortStyle(appState.options.title_sort_style);
-    } else {
-      syncTitleSortStyle(getTitleSortStyle());
-    }
-    refreshDefaultBgPreviews();
-  }
-
   function switchTab(tabName) {
-    let mode = (tabName === 'manage' || tabName === 'install') ? tabName : 'migrate';
+    const validTabs = ['migrate', 'manage', 'install', 'settings'];
+    let mode = validTabs.includes(tabName) ? tabName : 'settings';
+    if (currentTab === 'settings' && mode !== 'settings' && settingsDirty) {
+      syncSettingsToServer();
+    }
     if (mode === 'install' && !m109HasScanned) {
       showBanner('Scan your VPX 10.9 Tables folder on the Manage 10.9 tab first before using Install / VPS.', 'info');
       mode = 'manage';
     }
+    currentTab = mode;
     const migEl = document.getElementById('tab-migrate');
     const manEl = document.getElementById('tab-manage');
     const instEl = document.getElementById('tab-install');
+    const setEl = document.getElementById('tab-settings');
     if (migEl) migEl.style.display = mode === 'migrate' ? '' : 'none';
     if (manEl) manEl.style.display = mode === 'manage' ? '' : 'none';
     if (instEl) instEl.style.display = mode === 'install' ? '' : 'none';
+    if (setEl) setEl.style.display = mode === 'settings' ? '' : 'none';
 
     if (mode === 'migrate' || mode === 'manage') {
       const iniBox = document.getElementById('vpx109-ini-box');
@@ -2323,12 +2506,12 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
       b.classList.toggle('active', active);
       b.setAttribute('aria-selected', active ? 'true' : 'false');
     });
+    refreshTabSummaries();
     if (mode === 'manage') {
-      syncManageInputsFromState();
       if (typeof refreshVpsStatusDisplay === 'function') refreshVpsStatusDisplay();
       if (typeof tryLoadM109Cached === 'function') tryLoadM109Cached();
     } else if (mode === 'install') {
-      if (typeof syncInstallInputsFromState === 'function') syncInstallInputsFromState();
+      if (typeof syncInstallPopperToggle === 'function') syncInstallPopperToggle();
       if (typeof loadInstallSessionStatus === 'function') loadInstallSessionStatus();
       if (typeof refreshVpsStatusDisplay === 'function') {
         refreshVpsStatusDisplay().then(() => {
@@ -2342,6 +2525,16 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
 
   document.querySelectorAll('.tab-btn').forEach((btn) => {
     btn.addEventListener('click', () => switchTab(btn.dataset.tab));
+  });
+
+  document.addEventListener('click', (ev) => {
+    const gotoBtn = ev.target && ev.target.closest ? ev.target.closest('[data-goto-settings]') : null;
+    if (gotoBtn) {
+      ev.preventDefault();
+      switchTab('settings');
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+      return;
+    }
   });
 
   // Single unified handler for all Browse buttons (Migrate Steps 1 & 2, Manage 10.9, and dynamic path rows)
@@ -2584,17 +2777,17 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
     const payload = {
       fulldmd_mode: defaultMode,
       stems,
-      pup_off_fallback: Boolean((document.getElementById('m109-pup_off_fallback') || {}).checked),
+      pup_off_fallback: Boolean((document.getElementById('opt-pup_off_fallback') || {}).checked),
     };
     if (Object.keys(overrides).length > 0) payload.overrides = overrides;
     if (Object.keys(dmdOverrides).length > 0) payload.dmd_overrides = dmdOverrides;
     return payload;
   }
 
-  function renderM109DefaultsStatus(data) {
+  function renderSettingsDefaultsStatus(data) {
     const nd = data && data.nixie_defaults;
-    const stEl = document.getElementById('m109-nlf-status');
-    const pathEl = document.getElementById('m109-nlf-path');
+    const stEl = document.getElementById('settings-nlf-status');
+    const pathEl = document.getElementById('settings-nlf-path');
     if (pathEl && nd && nd.layout_folder) pathEl.textContent = nd.layout_folder;
     if (stEl) {
       if (nd && (nd.has_dmd_default || nd.has_nodmd_default)) {
@@ -2628,9 +2821,10 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
     if (!m109ActiveStem || !valid.has(m109ActiveStem)) {
       m109ActiveStem = m109Tables.length ? m109Tables[0].stem : '';
     }
+    const pathsPanel = document.getElementById('m109-paths-panel');
+    if (pathsPanel) pathsPanel.style.display = m109Tables.length ? 'none' : '';
     document.getElementById('m109-results').style.display = '';
-    setM109SetupDrawer(false);
-    renderM109DefaultsStatus(data);
+    renderSettingsDefaultsStatus(data);
     renderPacKeyBadge(data.has_pac_key, data.pac_key_source);
     renderM109FilterPills();
     renderM109Rows();
@@ -2724,8 +2918,8 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
            <option value="b2s-native" ${curEdit === 'b2s-native' ? 'selected' : ''}>3-Screen B2S Native (No DMD Overlay)</option>`
         : '';
       const globalOptLabel = tbl.has_dmd
-        ? (hasGlobalDmd ? 'Use Global Default (LayoutFolder — With-DMD)' : 'Use Global Default (configure in Defaults & Paths)')
-        : (hasGlobalNoDmd ? 'Use Global Default (LayoutFolder — No-DMD)' : 'Use Global Default (configure in Defaults & Paths)');
+        ? (hasGlobalDmd ? 'Use Global Default (LayoutFolder — With-DMD)' : 'Use Global Default (configure in Settings)')
+        : (hasGlobalNoDmd ? 'Use Global Default (LayoutFolder — No-DMD)' : 'Use Global Default (configure in Settings)');
       const optOutOption = tbl.has_dmd
         ? `<option value="plain-dmd" ${curEdit === 'plain-dmd' ? 'selected' : ''}>Plain DMD (Skip Global Default)</option>`
         : `<option value="blank-nodmd" ${curEdit === 'blank-nodmd' ? 'selected' : ''}>Blank ScoreView (Opt Out of Default)</option>`;
@@ -3149,19 +3343,19 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
       openM109Preview(`Fix "${tbl.stem}"`, tbl.attention_reason || 'Recommended repair', '/api/manage109/display', payload, false);
     });
     const runPac = () => {
-      const pk = ((document.getElementById('m109-pac-key') || {}).value || (document.getElementById('opt-pac_key') || {}).value || '').trim();
-      const rmPac = Boolean((document.getElementById('m109-remove-pac') || {}).checked);
-      const saveKey = Boolean((document.getElementById('m109-save-vni-key') || {}).checked);
+      const pk = getPacKey();
+      const rmPac = Boolean((document.getElementById('opt-remove_pac') || {}).checked ?? true);
+      const saveKey = Boolean((document.getElementById('opt-save_vni_key') || {}).checked);
       openM109Preview(`Convert .pac ("${tbl.stem}")`, 'Decrypts .pac to native .pal + .vni in 10.9 vni/.', '/api/manage109/convert-pac', { pac_key: pk, stems: [tbl.stem], remove_pac: rmPac, save_vni_key: saveKey }, false);
     };
     panel.querySelector('#insp-btn-pac')?.addEventListener('click', runPac);
     panel.querySelector('#insp-btn-pac-foot')?.addEventListener('click', runPac);
     const openGlobalDefaultEditor = () => {
-      setM109SetupDrawer(true);
       if (tbl.scoreview_mode === 'global-default-dmd') {
-        openGlobalDefaultDmdModal();
+        openGlobalDefaultDmdModal(!getSettingPath('dest_tables'));
       } else {
-        document.getElementById('m109-defaults-box')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        switchTab('settings');
+        document.getElementById('settings-defaults-box')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
       }
     };
     panel.querySelector('#insp-btn-edit-global')?.addEventListener('click', openGlobalDefaultEditor);
@@ -3524,20 +3718,12 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
     }
   });
 
-  document.getElementById('m109-cabinet-profile')?.addEventListener('change', (ev) => {
-    const val = normalizeProfileJS(ev.target.value);
-    document.querySelectorAll('input[name="cabinet_profile"]').forEach(r => {
-      r.checked = r.value === val;
-    });
-    syncDependentScanOptions();
-  });
-
   let m109AutoCacheDest = '';
 
   async function tryLoadM109Cached(opts) {
     const silent = Boolean(opts && opts.silent);
     if (m109Tables.length > 0) return;
-    const dest = (document.getElementById('m109-dest_tables')?.value || '').trim();
+    const dest = getSettingPath('dest_tables');
     if (!dest || m109AutoCacheDest === dest) return;
     m109AutoCacheDest = dest;
     try {
@@ -3545,10 +3731,10 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
         method: 'POST',
         body: JSON.stringify({
           dest_tables: dest,
-          popper_media: (document.getElementById('m109-popper_media')?.value || '').trim(),
-          popper_db: (document.getElementById('m109-popper_db')?.value || '').trim(),
-          dmd_origin: (document.getElementById('m109-dmd_origin')?.value || '').trim(),
-          cabinet_profile: (document.getElementById('m109-cabinet-profile')?.value || '3-screen'),
+          popper_media: getSettingPath('source_popper_media'),
+          popper_db: getSettingPath('source_popper_db'),
+          dmd_origin: ((document.getElementById('opt-dmd_origin') || {}).value || '').trim(),
+          cabinet_profile: getCabinetProfile(),
           cached_only: true,
         }),
       });
@@ -3573,14 +3759,15 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
     if (rescanBtn) { rescanBtn.disabled = true; if (!forceFull) rescanBtn.textContent = 'Scanning...'; }
     if (fullBtn) { fullBtn.disabled = true; if (forceFull) fullBtn.textContent = 'Full Rescanning...'; }
     try {
+      if (settingsDirty) await syncSettingsToServer();
       const res = await api('/api/manage109/scan', {
         method: 'POST',
         body: JSON.stringify({
-          dest_tables: document.getElementById('m109-dest_tables').value.trim(),
-          popper_media: document.getElementById('m109-popper_media').value.trim(),
-          popper_db: document.getElementById('m109-popper_db').value.trim(),
-          dmd_origin: document.getElementById('m109-dmd_origin').value.trim(),
-          cabinet_profile: (document.getElementById('m109-cabinet-profile')?.value || '3-screen'),
+          dest_tables: getSettingPath('dest_tables'),
+          popper_media: getSettingPath('source_popper_media'),
+          popper_db: getSettingPath('source_popper_db'),
+          dmd_origin: ((document.getElementById('opt-dmd_origin') || {}).value || '').trim(),
+          cabinet_profile: getCabinetProfile(),
           force_full: forceFull,
           async: true,
         }),
@@ -3661,7 +3848,6 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
   document.getElementById('btn-m109-scan')?.addEventListener('click', () => runM109Scan());
   document.getElementById('btn-m109-rescan')?.addEventListener('click', () => runM109Scan());
   document.getElementById('btn-m109-full-rescan')?.addEventListener('click', () => runM109Scan({ forceFull: true }));
-  document.getElementById('btn-m109-toggle-setup')?.addEventListener('click', () => setM109SetupDrawer(!m109SetupOpen));
   document.getElementById('btn-m109-cancel')?.addEventListener('click', async () => {
     try { await api('/api/cancel', { method: 'POST', body: '{}' }); } catch (_e) {}
   });
@@ -3681,14 +3867,15 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
   });
 
   // Save Global Defaults ([Plugin.Nixie] LayoutFolder)
-  document.getElementById('btn-m109-save-defaults')?.addEventListener('click', async () => {
+  document.getElementById('btn-settings-save-defaults')?.addEventListener('click', async () => {
     hideBanner();
-    const btn = document.getElementById('btn-m109-save-defaults');
+    const btn = document.getElementById('btn-settings-save-defaults');
     btn.disabled = true;
     try {
-      const defDmd = (document.getElementById('m109-default_dmd_bg').value || '').trim();
-      const defNo = (document.getElementById('m109-default_nodmd_bg').value || '').trim();
-      const pupOff = Boolean((document.getElementById('m109-pup_off_fallback') || {}).checked);
+      if (settingsDirty) await syncSettingsToServer();
+      const defDmd = (document.getElementById('opt-default_dmd_bg').value || '').trim();
+      const defNo = (document.getElementById('opt-default_nodmd_bg').value || '').trim();
+      const pupOff = Boolean((document.getElementById('opt-pup_off_fallback') || {}).checked);
       const savedRect = parseDefaultDmdRectOption();
       const payload = {
         default_dmd_bg: defDmd,
@@ -3707,9 +3894,11 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
         renderM109Table(res.scan);
       } else {
         m109LastData = Object.assign(m109LastData || {}, { nixie_defaults: res.nixie_defaults });
-        renderM109DefaultsStatus(m109LastData);
+        if (appState) appState.nixie_defaults = res.nixie_defaults;
+        renderSettingsDefaultsStatus(m109LastData);
       }
       refreshDefaultDmdRectHints();
+      refreshTabSummaries();
       const iniNote = res.ini_updated ? ` Updated [Plugin.Nixie] LayoutFolder in VPinballX.ini (backup: ${res.ini_backup}).` : '';
       const warnNote = (res.warnings && res.warnings.length) ? ` Note: ${res.warnings[0]}` : '';
       showBanner(`Saved Global Default ScoreView backgrounds in ${res.layout_folder}.${iniNote}${warnNote}`, (res.warnings && res.warnings.length) ? 'info' : 'ok');
@@ -3721,7 +3910,7 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
   });
 
   function openGlobalDefaultDmdModal(deferSave) {
-    const nd = (m109LastData && m109LastData.nixie_defaults) || {};
+    const nd = (m109LastData && m109LastData.nixie_defaults) || (appState && appState.nixie_defaults) || {};
     const defCut = (m109LastData && m109LastData.default_cutout) || [1920, 1080, 72, 588, 1776, 444];
     const cw = (nd.canvas_size && nd.canvas_size[0]) || defCut[0] || 1920;
     const ch = (nd.canvas_size && nd.canvas_size[1]) || defCut[1] || 1080;
@@ -3750,16 +3939,17 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
     };
     document.getElementById('dmd-pos-title').textContent = 'Position Global Default DMD (default-dmd.nix)';
     document.getElementById('dmd-pos-sub').textContent = deferSave
-      ? 'Drag, resize, or Auto-Detect the DMD cutout for your Default With-DMD background. Saved into your migration options and written to default-dmd.nix when you migrate.'
-      : 'Drag, resize, or Auto-Detect the DMD cutout for your centralized Default With-DMD background. Applies to all Global Default tables immediately.';
+      ? 'Drag, resize, or Auto-Detect the DMD cutout for your Default With-DMD background. Saved into your settings and written to default-dmd.nix when you migrate or save defaults.'
+      : 'Drag, resize, or Auto-Detect the DMD cutout for your centralized Default With-DMD background. Writes default-dmd.nix into NixieLayouts immediately.';
     const applyBtn = document.getElementById('btn-dmd-pos-apply');
     applyBtn.textContent = deferSave ? 'Use This Position' : 'Apply Position';
     applyBtn.disabled = false;
     document.getElementById('m109-dmd-pos-modal').classList.add('open');
     renderDmdPosTarget('nix');
   }
-  document.getElementById('btn-m109-pos-default-dmd')?.addEventListener('click', () => openGlobalDefaultDmdModal(false));
-  document.getElementById('btn-mig-pos-default-dmd')?.addEventListener('click', () => openGlobalDefaultDmdModal(true));
+  document.getElementById('btn-settings-pos-default-dmd')?.addEventListener('click', () => {
+    openGlobalDefaultDmdModal(!getSettingPath('dest_tables'));
+  });
 
   // Bulk Actions dropdown menu & Bulk Switch modal
   const bulkMenu = document.getElementById('m109-bulk-menu');
@@ -3786,7 +3976,7 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
         const sub = document.getElementById('m109-bulk-switch-sub');
         const cb = document.getElementById('m109-bulk-pup-off');
         if (sub) sub.textContent = `Applies to ${targets.length} targeted table(s). 3-Screen B2S and real PuP-Pack primaries stay intact while gaining optional PuP-Off fallback.`;
-        if (cb) cb.checked = Boolean((document.getElementById('m109-pup_off_fallback') || {}).checked);
+        if (cb) cb.checked = Boolean((document.getElementById('opt-pup_off_fallback') || {}).checked);
         document.getElementById('m109-bulk-switch-modal').classList.add('open');
       } else if (act === 'reset-global-default') {
         const stems = targets.filter((t) => m109CurrentEditableMode(t) !== null).map((t) => t.stem);
@@ -3815,9 +4005,9 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
       } else if (act === 'convert-pac') {
         const stems = targets.filter((t) => t.has_pac_only).map((t) => t.stem);
         if (!stems.length) { showBanner('No encrypted .pac files found on selected tables.', 'info'); return; }
-        const pk = ((document.getElementById('m109-pac-key') || {}).value || (document.getElementById('opt-pac_key') || {}).value || '').trim();
-        const rmPac = Boolean((document.getElementById('m109-remove-pac') || {}).checked);
-        const saveKey = Boolean((document.getElementById('m109-save-vni-key') || {}).checked);
+        const pk = getPacKey();
+        const rmPac = Boolean((document.getElementById('opt-remove_pac') || {}).checked ?? true);
+        const saveKey = Boolean((document.getElementById('opt-save_vni_key') || {}).checked);
         openM109Preview(`Convert Encrypted .pac (${stems.length})`, 'Decrypts .pac files in vni/ into native .pal + .vni via tools/pac_convert.py.', '/api/manage109/convert-pac', { pac_key: pk, stems, remove_pac: rmPac, save_vni_key: saveKey }, false);
       }
     });
@@ -4527,7 +4717,7 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
     const pKind = info.preview_kind || '';
     if (!pKind) return;
     const isGlobalDef = Boolean(m109DmdPosCtx && m109DmdPosCtx.isGlobalDefault);
-    const defPath = ((document.getElementById('m109-default_dmd_bg') || {}).value || (document.getElementById('opt-default_dmd_bg') || {}).value || '').trim();
+    const defPath = ((document.getElementById('opt-default_dmd_bg') || {}).value || '').trim();
     const baseUrl = isGlobalDef
       ? `/api/manage109/preview-default?kind=dmd&path=${encodeURIComponent(defPath)}&_t=${Date.now()}`
       : `/api/manage109/dmd-preview?stem=${encodeURIComponent(tbl.stem)}&target=${encodeURIComponent(targetKey)}&_t=${Date.now()}`;
@@ -5102,12 +5292,14 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
         clearDmdPosMedia();
         document.getElementById('m109-dmd-pos-modal').classList.remove('open');
         refreshDefaultDmdRectHints();
-        showBanner(`Default With-DMD cutout set to X=${rx}, Y=${ry}, ${rw}×${rh}. Will be written to default-dmd.nix when you migrate (or click Save Global Defaults in Manage 10.9).`, 'ok');
+        markSettingsDirty(true);
+        showBanner(`Default With-DMD cutout set to X=${rx}, Y=${ry}, ${rw}×${rh}. Click Save Global Defaults or Save Settings to store it.`, 'ok');
         return;
       }
       if (m109DmdPosCtx.isGlobalDefault) {
-        const defDmd = ((document.getElementById('m109-default_dmd_bg') || {}).value || (document.getElementById('opt-default_dmd_bg') || {}).value || '').trim();
-        const defNo = ((document.getElementById('m109-default_nodmd_bg') || {}).value || (document.getElementById('opt-default_nodmd_bg') || {}).value || '').trim();
+        if (settingsDirty) await syncSettingsToServer();
+        const defDmd = ((document.getElementById('opt-default_dmd_bg') || {}).value || '').trim();
+        const defNo = ((document.getElementById('opt-default_nodmd_bg') || {}).value || '').trim();
         const res = await api('/api/manage109/global-defaults', {
           method: 'POST',
           body: JSON.stringify({
@@ -5115,7 +5307,7 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
             default_nodmd_bg: defNo,
             dmd_rect: [rx, ry, rw, rh],
             keep_existing_dmd_image: !defDmd,
-            keep_existing_nodmd_image: !defNo && Boolean(m109LastData && m109LastData.nixie_defaults && m109LastData.nixie_defaults.has_nodmd_default),
+            keep_existing_nodmd_image: !defNo && Boolean(((m109LastData && m109LastData.nixie_defaults) || (appState && appState.nixie_defaults) || {}).has_nodmd_default),
             update_vpx109_ini: true,
             dry_run: false,
           }),
@@ -5126,9 +5318,11 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
         if (res.scan) renderM109Table(res.scan);
         else {
           m109LastData = Object.assign(m109LastData || {}, { nixie_defaults: res.nixie_defaults });
-          renderM109DefaultsStatus(m109LastData);
+          if (appState) appState.nixie_defaults = res.nixie_defaults;
+          renderSettingsDefaultsStatus(m109LastData);
         }
         refreshDefaultDmdRectHints();
+        refreshTabSummaries();
         showBanner(`Updated Global Default DMD cutout in default-dmd.nix (${rx},${ry} ${rw}×${rh}).`, 'ok');
         return;
       }
@@ -5244,16 +5438,7 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
     if (m109LastData && typeof m109LastData.has_popper_db === 'boolean') {
       if (m109LastData.has_popper_db) return true;
     }
-    const pState = (appState && appState.paths) || {};
-    const dbVal = (
-      (document.getElementById('m109-popper_db') || {}).value ||
-      (document.getElementById('inst-popper_db') || {}).value ||
-      (document.getElementById('path-source_popper_db') || {}).value ||
-      pState.popper_db ||
-      pState.source_popper_db ||
-      ''
-    ).trim();
-    return Boolean(dbVal);
+    return Boolean(getSettingPath('source_popper_db'));
   }
 
   function vpsGameUrl(vpsId) {
@@ -5624,7 +5809,7 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
         lbl.style.cursor = hasPop ? '' : 'not-allowed';
         lbl.title = hasPop
           ? 'Also update WEBGameID / GAMEVER in PUPDatabase.db'
-          : 'Configure PUPDatabase.db in Defaults & Paths to enable PinUP Popper updates';
+          : 'Configure PinUP Popper Database in Settings to enable PinUP Popper updates';
       }
     }
 
@@ -5851,28 +6036,10 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
     last_plan: null,
   };
 
-  function syncInstallInputsFromState() {
-    const pState = (appState && appState.paths) || {};
-    const destVal = ((document.getElementById('m109-dest_tables') || {}).value || (document.getElementById('path-dest_tables') || {}).value || pState.dest_tables || '').trim();
-    const dbVal = ((document.getElementById('m109-popper_db') || {}).value || (document.getElementById('path-source_popper_db') || {}).value || pState.source_popper_db || pState.popper_db || '').trim();
-    const mediaVal = ((document.getElementById('m109-popper_media') || {}).value || (document.getElementById('path-source_popper_media') || {}).value || pState.source_popper_media || pState.popper_media || '').trim();
-    const romVal = ((document.getElementById('path-source_roms') || {}).value || pState.source_roms || '').trim();
-    const setIfEmpty = (id, val) => {
-      const el = document.getElementById(id);
-      if (el && !el.value && val) el.value = val;
-    };
-    setIfEmpty('inst-dest_tables', destVal);
-    setIfEmpty('inst-popper_db', dbVal);
-    setIfEmpty('inst-popper_media', mediaVal);
-    setIfEmpty('inst-central_rom_dir', romVal);
-    syncTitleSortStyle(getTitleSortStyle());
-    syncInstallPopperToggle();
-  }
-
   function syncInstallPopperToggle() {
     const popChk = document.getElementById('inst-update-popper');
     if (!popChk) return;
-    const hasPop = Boolean((document.getElementById('inst-popper_db')?.value || '').trim()) || isPopperConfigured();
+    const hasPop = Boolean(getSettingPath('source_popper_db')) || isPopperConfigured();
     const wasDisabled = popChk.disabled;
     popChk.disabled = !hasPop;
     if (!hasPop) {
@@ -5886,11 +6053,9 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
       lbl.style.cursor = hasPop ? '' : 'not-allowed';
       lbl.title = hasPop
         ? 'Update PUPDatabase.db (PinUP Popper 10.9)'
-        : 'Set PUPDatabase.db above to enable PinUP Popper updates';
+        : 'Configure PinUP Popper Database in Settings to enable PinUP Popper updates';
     }
   }
-  document.getElementById('inst-popper_db')?.addEventListener('input', syncInstallPopperToggle);
-  document.getElementById('inst-popper_db')?.addEventListener('change', syncInstallPopperToggle);
 
   function renderInstall7ZipBadge(szInfo) {
     const b = document.getElementById('inst-7zip-badge');
@@ -6056,14 +6221,11 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
   function applyInstallSessionData(data) {
     if (!data || typeof data !== 'object') return;
     const s = data.session || data;
-    if (s.downloads_dir) {
-      const dl = document.getElementById('inst-downloads_dir');
-      if (dl && !dl.value) dl.value = s.downloads_dir;
+    if (s.downloads_dir && appState && !appState.default_downloads_dir) {
+      appState.default_downloads_dir = s.downloads_dir;
     }
-    if (s.central_rom_dir && !document.getElementById('inst-central_rom_dir').value) {
-      document.getElementById('inst-central_rom_dir').value = s.central_rom_dir;
-    } else if (Array.isArray(s.central_rom_dirs) && s.central_rom_dirs.length && !document.getElementById('inst-central_rom_dir').value) {
-      document.getElementById('inst-central_rom_dir').value = s.central_rom_dirs[0];
+    if (s.downloads_dir) {
+      refreshTabSummaries();
     }
     if ('has_7zip' in s || 'sevenzip' in s || 'extractor' in s) {
       renderInstall7ZipBadge('has_7zip' in s ? s.has_7zip : (s.sevenzip ?? s.extractor));
@@ -6410,10 +6572,10 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
           existing_folder: instState.existing_folder || '',
           vps_meta: vpsMeta,
           selected_release: rel,
-          dest_tables: (document.getElementById('inst-dest_tables')?.value || '').trim(),
-          popper_db: (document.getElementById('inst-popper_db')?.value || '').trim(),
-          popper_media: (document.getElementById('inst-popper_media')?.value || '').trim(),
-          central_rom_dir: (document.getElementById('inst-central_rom_dir')?.value || '').trim(),
+          dest_tables: getSettingPath('dest_tables'),
+          popper_db: getSettingPath('source_popper_db'),
+          popper_media: getSettingPath('source_popper_media'),
+          central_rom_dir: getEffectiveCentralRomDir(),
         }),
       });
       applyInstallSessionData(res);
@@ -6460,7 +6622,7 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
     if (aliasInp) aliasInp.value = '';
     const fnEl = document.getElementById('inst-folder-name');
     if (fnEl) fnEl.value = folder;
-    syncInstallInputsFromState();
+    syncInstallPopperToggle();
     switchTab('install');
     const scrollTarget = document.getElementById('inst-workspace-pane') || document.getElementById('inst-select-pane');
     if (scrollTarget) {
@@ -6475,10 +6637,10 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
           folder_name: folder,
           vps_id: vpsId || '',
           vps_file_id: fileId || '',
-          dest_tables: (document.getElementById('inst-dest_tables')?.value || '').trim(),
-          popper_db: (document.getElementById('inst-popper_db')?.value || '').trim(),
-          popper_media: (document.getElementById('inst-popper_media')?.value || '').trim(),
-          central_rom_dir: (document.getElementById('inst-central_rom_dir')?.value || '').trim(),
+          dest_tables: getSettingPath('dest_tables'),
+          popper_db: getSettingPath('source_popper_db'),
+          popper_media: getSettingPath('source_popper_media'),
+          central_rom_dir: getEffectiveCentralRomDir(),
         }),
       });
       applyInstallSessionData(res);
@@ -6739,13 +6901,13 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
       release_date: relMs,
       updated_at: relMs,
     } : {};
-    const cRom = (document.getElementById('inst-central_rom_dir')?.value || '').trim();
+    const cRom = getEffectiveCentralRomDir();
     return {
-      dest_tables: (document.getElementById('inst-dest_tables')?.value || '').trim(),
-      downloads_dir: (document.getElementById('inst-downloads_dir')?.value || '').trim(),
+      dest_tables: getSettingPath('dest_tables'),
+      downloads_dir: getEffectiveDownloadsDir(),
       central_rom_dirs: cRom ? [cRom] : [],
-      popper_db: (document.getElementById('inst-popper_db')?.value || '').trim(),
-      popper_media: (document.getElementById('inst-popper_media')?.value || '').trim(),
+      popper_db: getSettingPath('source_popper_db'),
+      popper_media: getSettingPath('source_popper_media'),
       folder_name: (document.getElementById('inst-folder-name')?.value || '').trim(),
       existing_folder: instState.existing_folder || '',
       keep_original_vpx_name: Boolean(document.getElementById('inst-keep-vpx-name')?.checked),
@@ -6917,7 +7079,7 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
   document.getElementById('btn-inst-clear')?.addEventListener('click', () => resetInstallWorkspace(true));
   document.getElementById('btn-inst-watch-toggle')?.addEventListener('click', async () => {
     const nextWatch = !instState.watching;
-    const dlDir = (document.getElementById('inst-downloads_dir')?.value || '').trim();
+    const dlDir = getEffectiveDownloadsDir();
     try {
       const res = await api('/api/install/session/watch', {
         method: 'POST',

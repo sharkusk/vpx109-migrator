@@ -265,6 +265,7 @@ def _default_options() -> dict[str, Any]:
         "generate_nix": False,
         "dmd_origin": "",
         "save_vni_key": False,
+        "remove_pac": True,
         "html_report": True,
         "title_sort_style": "preserve",
     }
@@ -285,6 +286,10 @@ def _merge_options(base: dict[str, Any], incoming: dict[str, Any]) -> dict[str, 
     elif bool(incoming.get("generate_nix", False)):
         opts["fulldmd_mode"] = "nix"
     opts["generate_nix"] = opts.get("fulldmd_mode") == "nix"
+    opts["save_vni_key"] = bool(opts.get("save_vni_key", False))
+    opts["remove_pac"] = bool(opts.get("remove_pac", True))
+    ts = str(opts.get("title_sort_style") or "preserve").strip().casefold()
+    opts["title_sort_style"] = ts if ts in {"preserve", "library", "strict"} else "preserve"
     return opts
 
 

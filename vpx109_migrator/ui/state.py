@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import concurrent.futures
 import inspect
+import os
 import secrets
 import shutil
 import sqlite3
@@ -57,6 +58,9 @@ class MigratorAppState:
         self.paths: dict[str, str] = {k: "" for k, _lbl, _kind in core.PATH_CONFIG_KEYS}
         self.paths["dest_tables"] = ""
         self.paths["report"] = ""
+        self.paths["downloads_dir"] = ""
+        self.paths["central_rom_dir"] = ""
+        self.config_loaded: bool = False
         self._last_suggested_dest: str = ""
         self.provenance: dict[str, str] = {}
         self.options: dict[str, Any] = _default_options()
@@ -119,6 +123,14 @@ class MigratorAppState:
         cfg = Path(self.config_path)
         if not no_config and cfg.is_file():
             self.load_config(cfg)
+            self.config_loaded = True
+            if not (self.paths.get("downloads_dir") or "").strip():
+                try:
+                    dl_def = _installer.default_downloads_dir()
+                    if dl_def.is_dir():
+                        self.paths["downloads_dir"] = str(dl_def)
+                except OSError:
+                    pass
         else:
             self.discover(scan_root=scan_root)
 
@@ -217,6 +229,15 @@ class MigratorAppState:
                 if saved_opts:
                     self.options = _merge_options(self.options, saved_opts)
                     restored_options = True
+            if not (self.paths.get("downloads_dir") or "").strip():
+                try:
+                    dl_def = _installer.default_downloads_dir()
+                    if dl_def.is_dir():
+                        self.paths["downloads_dir"] = str(dl_def)
+                except OSError:
+                    pass
+            if "central_rom_dir" not in self.paths:
+                self.paths["central_rom_dir"] = ""
             vpm_raw = (self.paths.get("source_vpinmame") or "").strip()
             dmd_ini_p = (Path(vpm_raw) / "DmdDevice.ini") if vpm_raw else None
             extra_dirs = tuple(
@@ -249,6 +270,8 @@ class MigratorAppState:
             if loaded.paths.get("dest_tables"):
                 self.paths["dest_tables"] = loaded.paths["dest_tables"]
             self.paths["report"] = loaded.paths.get("report", "")
+            self.paths["downloads_dir"] = loaded.paths.get("downloads_dir", "")
+            self.paths["central_rom_dir"] = loaded.paths.get("central_rom_dir", "")
             self.options = _merge_options(_default_options(), loaded.options)
             cfg_pk = str(loaded.options.get("pac_key") or "").strip()
             if cfg_pk:
@@ -260,6 +283,7 @@ class MigratorAppState:
             self.exclude_entries = list(loaded.exclude_entries)
             self.rom_overrides = dict(loaded.rom_overrides)
             self.pup_overrides = dict(loaded.pup_overrides)
+            self.config_loaded = True
         return self.get_state_payload(include_tables=False)
 
     def save_config(
@@ -277,6 +301,10 @@ class MigratorAppState:
                     self.provenance[key] = self.provenance.get(key, "manual")
             self.paths["dest_tables"] = (paths.get("dest_tables") or "").strip() or core.DEFAULT_DEST_TABLES
             self.paths["report"] = (paths.get("report") or "").strip()
+            if "downloads_dir" in paths:
+                self.paths["downloads_dir"] = (paths.get("downloads_dir") or "").strip()
+            if "central_rom_dir" in paths:
+                self.paths["central_rom_dir"] = (paths.get("central_rom_dir") or "").strip()
             self.options = _merge_options(self.options, options)
 
             discovered: dict[str, core.DiscoveredPath] = {}
@@ -318,6 +346,11 @@ class MigratorAppState:
                 default_dmd_rect=str(self.options.get("default_dmd_rect", "") or ""),
                 nixie_layout_folder=str(self.options.get("nixie_layout_folder", "") or ""),
                 report=self.paths["report"],
+                downloads_dir=self.paths.get("downloads_dir", ""),
+                central_rom_dir=self.paths.get("central_rom_dir", ""),
+                title_sort_style=str(self.options.get("title_sort_style", "preserve") or "preserve"),
+                save_vni_key=bool(self.options.get("save_vni_key", False)),
+                remove_pac=bool(self.options.get("remove_pac", True)),
                 exclude=self.exclude_entries or sorted(self.exclude),
                 rom_overrides=self.rom_overrides,
                 pup_overrides=self.pup_overrides,
@@ -325,7 +358,11 @@ class MigratorAppState:
 
             cfg_path.parent.mkdir(parents=True, exist_ok=True)
             core._atomic_write_bytes(cfg_path, content.encode("utf-8"))
-            return {"saved": str(cfg_path.resolve())}
+            self.config_loaded = True
+            return {
+                "saved": str(cfg_path.resolve()),
+                "state": self.get_state_payload(include_tables=False),
+            }
 
     def _hardlink_issue(self) -> str | None:
         src_key = "source_popper_media" if self.last_media_only else "source_tables"
@@ -370,10 +407,16 @@ class MigratorAppState:
         with self.lock:
             if self.install_session is not None and self.install_session.get("downloads_dir"):
                 return Path(self.install_session["downloads_dir"])
+            raw = (self.paths.get("downloads_dir") or "").strip()
+            if raw:
+                return Path(raw)
         return _installer.default_downloads_dir()
 
     def _resolve_central_rom_dir(self) -> Path | None:
         with self.lock:
+            central_raw = (self.paths.get("central_rom_dir") or "").strip()
+            if central_raw:
+                return Path(central_raw)
             raw = (self.paths.get("source_roms") or "").strip()
             if raw:
                 return Path(raw)
@@ -613,6 +656,61 @@ class MigratorAppState:
             extra_search_dirs=tuple(extra_dirs),
         )
 
+    @staticmethod
+    def _dest_has_109_tables(dest_str: str) -> bool:
+        raw = (dest_str or "").strip()
+        if not raw:
+            return False
+        dest_p = Path(raw)
+        try:
+            if not dest_p.is_dir():
+                return False
+            with os.scandir(dest_p) as entries:
+                for entry in entries:
+                    try:
+                        if entry.is_file(follow_symlinks=True) and entry.name.casefold().endswith(".vpx"):
+                            return True
+                        if entry.is_dir(follow_symlinks=True) and not entry.name.startswith("_"):
+                            with os.scandir(entry.path) as sub_entries:
+                                for sub in sub_entries:
+                                    try:
+                                        if sub.is_file(follow_symlinks=True) and sub.name.casefold().endswith(".vpx"):
+                                            return True
+                                    except OSError:
+                                        continue
+                    except OSError:
+                        continue
+        except OSError:
+            return False
+        return False
+
+    def update_settings(
+        self,
+        paths: dict[str, str],
+        options: dict[str, Any],
+        *,
+        pac_key: str | None = None,
+    ) -> dict[str, Any]:
+        """Update in-memory paths, options, and optional PAC key without writing the INI file."""
+        with self.lock:
+            for key, _lbl, _kind in core.PATH_CONFIG_KEYS:
+                if key in paths:
+                    val = (paths.get(key) or "").strip()
+                    self.paths[key] = val
+                    self.provenance[key] = self.provenance.get(key, "manual") if val else "not set"
+            for extra_key in ("dest_tables", "report", "downloads_dir", "central_rom_dir"):
+                if extra_key in paths:
+                    val = (paths.get(extra_key) or "").strip()
+                    if extra_key == "dest_tables" and not val:
+                        val = core.DEFAULT_DEST_TABLES
+                    self.paths[extra_key] = val
+            if options:
+                self.options = _merge_options(self.options, options)
+            if pac_key is not None:
+                raw_pk = str(pac_key).strip()
+                self.pac_key = core.validate_pac_key(raw_pk) if raw_pk else ""
+            return self.get_state_payload(include_tables=False)
+
     def get_state_payload(self, include_tables: bool = True) -> dict[str, Any]:
         with self.lock:
             if include_tables and self.last_plans and self.job["status"] != "running":
@@ -620,8 +718,50 @@ class MigratorAppState:
             est = self.last_size_estimate
             mode_label = est.mode_label if est is not None else str(self.options.get("mode", "copy"))
             resolved_pk, resolved_pk_src = self._resolve_pac_key_locked()
+            config_exists = False
+            try:
+                config_exists = Path(self.config_path).is_file() if (self.config_path or "").strip() else False
+            except OSError:
+                config_exists = False
+            dest_raw = (self.paths.get("dest_tables") or "").strip()
+            has_109_tables = self._dest_has_109_tables(dest_raw)
+            if not config_exists and not self.config_loaded:
+                default_tab = "settings"
+            elif has_109_tables:
+                default_tab = "manage"
+            else:
+                default_tab = "migrate"
+
+            nixie_defaults: dict[str, Any] | None = None
+            if dest_raw:
+                try:
+                    dest_p = Path(dest_raw)
+                    if dest_p.parent.is_dir():
+                        detected_ini = core.find_vpx109_ini(None, dest_p)
+                        explicit_nlf = str(self.options.get("nixie_layout_folder") or "").strip() or None
+                        resolved_nlf = core.resolve_nixie_layout_folder(
+                            dest_p,
+                            explicit_folder=explicit_nlf,
+                            vpx109_ini_path=detected_ini,
+                        )
+                        builtin_nix_dir = core.find_vpx109_builtin_nixie_layouts(dest_p)
+                        nix_status = core.inspect_nixie_layout_folder(
+                            resolved_nlf,
+                            vpx109_ini_path=detected_ini,
+                            builtin_source_dir=builtin_nix_dir,
+                        )
+                        nixie_defaults = nix_status.to_dict()
+                except Exception:
+                    nixie_defaults = None
+
             payload: dict[str, Any] = {
                 "config_path": self.config_path,
+                "config_exists": config_exists,
+                "config_loaded": self.config_loaded,
+                "has_109_tables": has_109_tables,
+                "default_tab": default_tab,
+                "default_downloads_dir": str(_installer.default_downloads_dir()),
+                "nixie_defaults": nixie_defaults,
                 "scan_root": self.scan_root,
                 "paths": dict(self.paths),
                 "path_meta": _describe_paths(self.paths, self.provenance),

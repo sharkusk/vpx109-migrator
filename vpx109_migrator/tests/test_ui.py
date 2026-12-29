@@ -967,10 +967,121 @@ def run_ui_self_test() -> int:
             assert exec_alias["result"]["ok"] is True, exec_alias
             assert "mb_10,mb_106" in (mb_dest_dir / "pinmame" / "alias.txt").read_text(encoding="utf-8")
             post_json("/api/install/session/stop", {})
+
+            # 9b. Unified Settings update + save-config round-trip + state metadata
+            custom_dl_dir = root / "custom_downloads"
+            custom_dl_dir.mkdir(parents=True, exist_ok=True)
+            custom_rom_dir = root / "custom_central_roms"
+            custom_rom_dir.mkdir(parents=True, exist_ok=True)
+            settings_ini = root / "settings_roundtrip.ini"
+            upd_res = post_json(
+                "/api/settings/update",
+                {
+                    "paths": {
+                        "downloads_dir": str(custom_dl_dir),
+                        "central_rom_dir": str(custom_rom_dir),
+                    },
+                    "options": {
+                        "title_sort_style": "library",
+                        "save_vni_key": True,
+                        "remove_pac": False,
+                    },
+                    "pac_key": dummy_pac_key,
+                },
+            )
+            assert not settings_ini.exists()
+            assert upd_res["paths"]["downloads_dir"] == str(custom_dl_dir), upd_res["paths"]
+            assert upd_res["paths"]["central_rom_dir"] == str(custom_rom_dir), upd_res["paths"]
+            assert upd_res["options"]["title_sort_style"] == "library", upd_res["options"]
+            assert upd_res["options"]["save_vni_key"] is True, upd_res["options"]
+            assert upd_res["options"]["remove_pac"] is False, upd_res["options"]
+            assert upd_res["has_pac_key"] is True, upd_res
+
+            # install_session_start without explicit dirs uses updated settings paths
+            inst_pref = post_json("/api/install/session/start", {"dest_tables": str(dest_dir)})
+            assert Path(inst_pref["downloads_dir"]) == custom_dl_dir, inst_pref
+            assert Path(inst_pref["central_rom_dir"]) == custom_rom_dir, inst_pref
+            post_json("/api/install/session/stop", {})
+
+            saved_settings = post_json(
+                "/api/save-config",
+                {
+                    "config_path": str(settings_ini),
+                    "paths": dict(upd_res["paths"]),
+                    "options": dict(upd_res["options"]),
+                },
+            )
+            assert Path(saved_settings["saved"]).is_file(), saved_settings
+            assert "state" in saved_settings and saved_settings["state"]["config_exists"] is True, saved_settings
+            ini_raw_txt = settings_ini.read_text(encoding="utf-8")
+            assert dummy_pac_key not in ini_raw_txt, "pac_key must never be written to migrate_vpx109.ini"
+            reloaded_settings = core.load_config_ini(settings_ini)
+            assert reloaded_settings.paths.get("downloads_dir") == str(custom_dl_dir), reloaded_settings.paths
+            assert reloaded_settings.paths.get("central_rom_dir") == str(custom_rom_dir), reloaded_settings.paths
+            assert reloaded_settings.options.get("title_sort_style") == "library", reloaded_settings.options
+            assert reloaded_settings.options.get("save_vni_key") is True, reloaded_settings.options
+            assert reloaded_settings.options.get("remove_pac") is False, reloaded_settings.options
+
+            with urllib.request.urlopen(base + "/api/state") as r:
+                st_after = json.loads(r.read().decode("utf-8"))
+            assert st_after["config_exists"] is True, st_after
+            assert st_after["has_109_tables"] is True, st_after
+            assert st_after["default_tab"] == "manage", st_after
+            assert st_after["default_downloads_dir"], st_after
+            assert isinstance(st_after.get("nixie_defaults"), dict), st_after
+            assert st_after["nixie_defaults"]["has_dmd_default"] is True, st_after["nixie_defaults"]
         finally:
             httpd.shutdown()
             httpd.server_close()
             t.join(timeout=2)
+
+        # 9c. First-launch vs returning-launch default_tab via /api/state
+        first_cfg = root / "first_launch.ini"
+        first_state = MigratorAppState(config_path=first_cfg, scan_root=root, no_config=True)
+        first_holder: list[ThreadingHTTPServer] = []
+        first_httpd = ThreadingHTTPServer(
+            ("127.0.0.1", 0),
+            make_handler(first_state, lambda: first_holder[0].shutdown()),
+        )
+        first_holder.append(first_httpd)
+        first_base = f"http://127.0.0.1:{first_httpd.server_address[1]}"
+        ft = threading.Thread(target=first_httpd.serve_forever, daemon=True)
+        ft.start()
+        try:
+            with urllib.request.urlopen(first_base + "/api/state") as r:
+                fl_st = json.loads(r.read().decode("utf-8"))
+            assert fl_st["config_exists"] is False, fl_st
+            assert fl_st["config_loaded"] is False, fl_st
+            assert fl_st["default_tab"] == "settings", fl_st
+
+            save_req = urllib.request.Request(
+                first_base + "/api/save-config",
+                data=json.dumps(
+                    {
+                        "config_path": str(first_cfg),
+                        "paths": {**fl_st["paths"], "dest_tables": str(dest_dir)},
+                        "options": fl_st["options"],
+                    }
+                ).encode("utf-8"),
+                method="POST",
+                headers={
+                    "Content-Type": "application/json",
+                    "X-CSRF-Token": first_state.csrf_token,
+                },
+            )
+            with urllib.request.urlopen(save_req) as r:
+                fl_saved = json.loads(r.read().decode("utf-8"))
+            assert fl_saved["state"]["default_tab"] == "manage", fl_saved["state"]
+
+            with urllib.request.urlopen(first_base + "/api/state") as r:
+                fl_after = json.loads(r.read().decode("utf-8"))
+            assert fl_after["config_exists"] is True, fl_after
+            assert fl_after["has_109_tables"] is True, fl_after
+            assert fl_after["default_tab"] == "manage", fl_after
+        finally:
+            first_httpd.shutdown()
+            first_httpd.server_close()
+            ft.join(timeout=2)
 
         # 10. Verify LAN PIN gate & cookie unlock
         lan_state = MigratorAppState(
