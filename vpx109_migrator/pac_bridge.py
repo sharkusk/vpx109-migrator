@@ -16,7 +16,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from .models import read_text
+from .models import _atomic_write_bytes, read_text
 
 _HEX32_RE = re.compile(r"^[0-9a-fA-F]{32}$")
 _VNI_KEY_LINE_RE = re.compile(
@@ -176,6 +176,25 @@ def resolve_pac_key(
     if dmd_val:
         return dmd_val, "DmdDevice.ini"
     return "", ""
+
+
+def save_pac_key_to_vpx109_root(dest_tables: Path, key_hex: str) -> Path:
+    """Opt-in helper to save normalized ``vni.key`` at ``<dest_tables.parent>/vni.key``.
+
+    Writes only the 32-char hex key with owner-only permissions on POSIX, never logging
+    or echoing the key value.
+    """
+
+    norm_key = validate_pac_key(key_hex)
+    out_path = Path(dest_tables).parent / "vni.key"
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    _atomic_write_bytes(out_path, (norm_key + "\n").encode("ascii"))
+    if sys.platform != "win32":
+        try:
+            os.chmod(out_path, 0o600)
+        except OSError:
+            pass
+    return out_path
 
 
 def find_pac_converter() -> Path | None:

@@ -419,6 +419,7 @@ from .pac_bridge import (
     load_pac_key_from_file,
     load_vni_key_from_dmddevice,
     resolve_pac_key,
+    save_pac_key_to_vpx109_root,
     validate_pac_key,
 )
 from .scoreview import (

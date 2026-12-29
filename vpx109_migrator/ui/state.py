@@ -170,6 +170,7 @@ class MigratorAppState:
         args.force_dmd_ini = bool(options.get("force_dmd_ini", False))
         args.dmd_origin = str(options.get("dmd_origin", "") or "").strip() or None
         args.pac_key = self.pac_key or None
+        args.save_vni_key = bool(options.get("save_vni_key", False))
         args.no_html = not bool(options.get("html_report", True))
         args.execute = bool(execute)
         args.dry_run = not execute
@@ -582,7 +583,15 @@ class MigratorAppState:
             else None
         )
         cfg_raw = (self.config_path or "").strip()
-        dmd_ini_p = (Path(vpm_raw) / "DmdDevice.ini") if vpm_raw else None
+        dmd_ini_p: Path | None = None
+        for dmd_cand in (
+            (Path(vpm_raw) / "DmdDevice.ini") if vpm_raw else None,
+            (dest_p.parent / "VPinMAME" / "DmdDevice.ini") if dest_p is not None else None,
+            Path(core.DEFAULT_SOURCE_VPINMAME) / "DmdDevice.ini",
+        ):
+            if dmd_cand is not None and dmd_cand.is_file():
+                dmd_ini_p = dmd_cand
+                break
         extra_dirs: list[Path] = []
         for cand in (
             Path(vpm_raw) if vpm_raw else None,
@@ -1538,6 +1547,18 @@ class MigratorAppState:
                         self.partial_new_counts.pop(plan.stem, None)
                         plan.selected = False
 
+            # Optional opt-in: save vni.key to VPX 10.9 root for future Manage 10.9 .pac conversions
+            if getattr(args, "save_vni_key", False) and self.last_dest is not None:
+                eff_save_key = (
+                    (self.last_cabinet.pac_key if self.last_cabinet else "")
+                    or self.pac_key
+                )
+                if eff_save_key and not (self.last_dest.parent / "vni.key").is_file():
+                    try:
+                        core.save_pac_key_to_vpx109_root(self.last_dest, eff_save_key)
+                    except (OSError, ValueError):
+                        pass
+
             # Sync centralized [Plugin.Nixie] LayoutFolder defaults when configured in Migrate Step 2
             cab = self.last_cabinet
             if (
@@ -2409,6 +2430,7 @@ class MigratorAppState:
         pac_key: str | None = None,
         stems: list[str] | None = None,
         remove_pac: bool = False,
+        save_vni_key: bool = False,
         dry_run: bool = True,
     ) -> dict[str, Any]:
         """Preview or apply in-place ``.pac`` -> ``.pal`` + ``.vni`` conversion in 10.9 tables."""
@@ -2436,6 +2458,12 @@ class MigratorAppState:
         )
         payload: dict[str, Any] = {"dry_run": dry_run, "result": res}
         if not dry_run:
+            if save_vni_key and resolved_key and not (ctx.dest_tables.parent / "vni.key").is_file():
+                try:
+                    core.save_pac_key_to_vpx109_root(ctx.dest_tables, resolved_key)
+                    payload["vni_key_saved"] = True
+                except (OSError, ValueError):
+                    pass
             fresh = self._refresh_manage109_tables(ctx, stems=stems)
             payload["scan"] = self._manage109_summary(ctx.dest_tables, fresh, ctx, self.last_vpx109_ini_check)
         return payload

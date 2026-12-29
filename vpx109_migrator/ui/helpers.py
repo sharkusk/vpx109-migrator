@@ -264,6 +264,7 @@ def _default_options() -> dict[str, Any]:
         "force_dmd_ini": False,
         "generate_nix": False,
         "dmd_origin": "",
+        "save_vni_key": False,
         "html_report": True,
     }
 

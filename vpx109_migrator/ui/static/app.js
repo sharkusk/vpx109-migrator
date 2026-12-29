@@ -147,6 +147,7 @@
       migrate_dmd_positions: document.getElementById('opt-migrate_dmd_positions').checked,
       force_dmd_ini: document.getElementById('opt-force_dmd_ini').checked,
       pup_off_fallback: Boolean((document.getElementById('opt-pup_off_fallback') || {}).checked),
+      save_vni_key: Boolean((document.getElementById('opt-save_vni_key') || {}).checked),
       default_dmd_bg: ((document.getElementById('opt-default_dmd_bg') || {}).value || '').trim(),
       default_nodmd_bg: ((document.getElementById('opt-default_nodmd_bg') || {}).value || '').trim(),
       default_dmd_rect: (appState && appState.options && appState.options.default_dmd_rect) || '',
@@ -178,7 +179,7 @@
       const card = r.closest('.mode-card');
       if (card) card.classList.toggle('active', r.checked);
     });
-    for (const k of ['copy_media', 'update_media', 'skip_menu_media', 'recursive', 'include_tests', 'split_parents', 'empty_vpreg', 'migrate_dmd_positions', 'force_dmd_ini', 'pup_off_fallback']) {
+    for (const k of ['copy_media', 'update_media', 'skip_menu_media', 'recursive', 'include_tests', 'split_parents', 'empty_vpreg', 'migrate_dmd_positions', 'force_dmd_ini', 'pup_off_fallback', 'save_vni_key']) {
       const el = document.getElementById('opt-' + k);
       if (el) el.checked = (k in opts) ? Boolean(opts[k]) : el.defaultChecked;
     }
@@ -3041,7 +3042,8 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
     const runPac = () => {
       const pk = ((document.getElementById('m109-pac-key') || {}).value || (document.getElementById('opt-pac_key') || {}).value || '').trim();
       const rmPac = Boolean((document.getElementById('m109-remove-pac') || {}).checked);
-      openM109Preview(`Convert .pac ("${tbl.stem}")`, 'Decrypts .pac to native .pal + .vni in 10.9 vni/.', '/api/manage109/convert-pac', { pac_key: pk, stems: [tbl.stem], remove_pac: rmPac }, false);
+      const saveKey = Boolean((document.getElementById('m109-save-vni-key') || {}).checked);
+      openM109Preview(`Convert .pac ("${tbl.stem}")`, 'Decrypts .pac to native .pal + .vni in 10.9 vni/.', '/api/manage109/convert-pac', { pac_key: pk, stems: [tbl.stem], remove_pac: rmPac, save_vni_key: saveKey }, false);
     };
     panel.querySelector('#insp-btn-pac')?.addEventListener('click', runPac);
     panel.querySelector('#insp-btn-pac-foot')?.addEventListener('click', runPac);
@@ -3613,7 +3615,8 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
         if (!stems.length) { showBanner('No encrypted .pac files found on selected tables.', 'info'); return; }
         const pk = ((document.getElementById('m109-pac-key') || {}).value || (document.getElementById('opt-pac_key') || {}).value || '').trim();
         const rmPac = Boolean((document.getElementById('m109-remove-pac') || {}).checked);
-        openM109Preview(`Convert Encrypted .pac (${stems.length})`, 'Decrypts .pac files in vni/ into native .pal + .vni via tools/pac_convert.py.', '/api/manage109/convert-pac', { pac_key: pk, stems, remove_pac: rmPac }, false);
+        const saveKey = Boolean((document.getElementById('m109-save-vni-key') || {}).checked);
+        openM109Preview(`Convert Encrypted .pac (${stems.length})`, 'Decrypts .pac files in vni/ into native .pal + .vni via tools/pac_convert.py.', '/api/manage109/convert-pac', { pac_key: pk, stems, remove_pac: rmPac, save_vni_key: saveKey }, false);
       }
     });
   });

@@ -5028,5 +5028,13 @@ def run_self_test() -> int:
             "4 PlayMusic call(s) build filenames dynamically in VBScript, so no music file was copied; "
             "if this table uses external MP3/OGG music (not ROM/AltSound/PuP audio), copy its files from 10.8 Music\\ into Foo\\music\\"
         ) == "action"
+
+        # 23. Opt-in save_pac_key_to_vpx109_root() round-trip with synthetic dummy key
+        from ..pac_bridge import resolve_pac_key as _rpk, save_pac_key_to_vpx109_root as _spk
+        dummy_key = "0123456789abcdef0123456789abcdef"
+        saved_key_path = _spk(nested_dest, dummy_key)
+        assert saved_key_path == nested_dest.parent / "vni.key" and saved_key_path.is_file()
+        got_key, got_src = _rpk(extra_search_dirs=(nested_dest.parent,))
+        assert got_key == dummy_key and got_src == "vni.key", (got_key, got_src)
     print("self-test passed")
     return 0

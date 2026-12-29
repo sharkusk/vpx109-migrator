@@ -35,7 +35,7 @@ from .manage109 import (
     plan_109_display_actions,
     scan_109_tables,
 )
-from .pac_bridge import resolve_pac_key
+from .pac_bridge import resolve_pac_key, save_pac_key_to_vpx109_root
 from .executor import (
     check_dest_disk_space,
     compute_size_estimates,
@@ -227,6 +227,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--remove-converted-pac",
         action="store_true",
         help="With --convert-pac, remove the redundant .pac copy inside 10.9 after .pal/.vni are written (never touches 10.8)",
+    )
+    parser.add_argument(
+        "--save-vni-key",
+        action="store_true",
+        help="Opt-in: with --execute, save the resolved PAC key to <dest_tables parent>\\vni.key so Manage 10.9 can still convert future .pac files after 10.8 is removed (never logged or echoed)",
     )
     parser.add_argument("--self-test", action="store_true", help="Run parser checks and exit")
     return parser
@@ -678,6 +683,11 @@ def run(args: argparse.Namespace) -> int:
             f"\nSummary: tables={len(res['tables'])} created={cnt['created']} "
             f"removed={cnt['removed']} skipped={cnt['skipped']} failed={cnt['failed']}"
         )
+        if not dry_run and getattr(args, "save_vni_key", False):
+            vni_key_dest = layout.dest.parent / "vni.key"
+            if not vni_key_dest.is_file():
+                saved_p = save_pac_key_to_vpx109_root(layout.dest, pac_key)
+                print(f"Saved vni.key to {saved_p} for future Manage 10.9 .pac conversions (key value hidden).")
         if dry_run:
             print("Dry-run only. Pass --execute to apply.")
         return 1 if cnt["failed"] else 0
@@ -960,6 +970,15 @@ def run(args: argparse.Namespace) -> int:
                 if table_failed == 0:
                     already_migrated.add(plan.stem)
                     partial_new_counts.pop(plan.stem, None)
+
+    if not dry_run and getattr(args, "save_vni_key", False) and cabinet.pac_key:
+        vni_key_dest = cabinet.dest.parent / "vni.key"
+        if not vni_key_dest.is_file():
+            try:
+                saved_p = save_pac_key_to_vpx109_root(cabinet.dest, cabinet.pac_key)
+                print(f"\nSaved vni.key to {saved_p} for future Manage 10.9 .pac conversions (key value hidden).")
+            except OSError as exc:
+                eprint(f"Warning: could not save vni.key to {vni_key_dest}: {exc}")
 
     if getattr(args, "popper_add_109", False):
         if database is None or not database.is_file():

@@ -255,6 +255,10 @@
         <input id="opt-pac_key" type="password" autocomplete="off" spellcheck="false" placeholder="32-char hex key (or auto-reads vni.key / pac2vni.ini / DmdDevice.ini / VNI_KEY)" style="flex:1; min-width:260px; max-width:460px;">
       </div>
       <div class="muted" id="pac-key-hint" style="font-size:12px; margin-top:4px;">When supplied, converts encrypted Pin2DMD <code>.pac</code> files to VPX 10.9-compatible <code>.pal</code> + <code>.vni</code>. Click <strong>i</strong> for supported key file locations and formats.</div>
+      <label class="toggle" style="font-size:12px; margin-top:6px;" title="Optional: writes a standalone vni.key file to your VPX 10.9 root folder during Execute so Manage 10.9 can still convert future .pac packs after 10.8 is removed">
+        <input id="opt-save_vni_key" type="checkbox">
+        <span>Save <code>vni.key</code> to VPX 10.9 root folder during migration (so Manage 10.9 still finds it if 10.8 is removed)</span>
+      </label>
     </div>
 
     <details class="adv" id="adv-scan-opts" style="margin-top:4px; margin-bottom:10px;">
@@ -541,6 +545,7 @@
           <span id="m109-pac-badge" class="badge b-ok" style="display:none;"></span>
           <input id="m109-pac-key" type="password" autocomplete="off" spellcheck="false" placeholder="Optional 32-char hex vni.key for .pac" style="width:230px; font-size:12px;">
           <label class="toggle" style="font-size:11.5px;" title="Delete redundant 10.9 .pac copy after converting to .pal/.vni"><input id="m109-remove-pac" type="checkbox" checked><span>Clean up .pac</span></label>
+          <label class="toggle" style="font-size:11.5px;" title="Optional: save vni.key to VPX 10.9 root folder when converting .pac"><input id="m109-save-vni-key" type="checkbox"><span>Save vni.key</span></label>
         </div>
       </div>
     </div>

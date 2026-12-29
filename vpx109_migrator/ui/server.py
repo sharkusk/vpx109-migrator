@@ -651,6 +651,7 @@ def make_handler(state: MigratorAppState, shutdown_fn: Any) -> type[BaseHTTPRequ
                         pac_key=str(body.get("pac_key") or ""),
                         stems=[str(s) for s in stems],
                         remove_pac=bool(body.get("remove_pac", False)),
+                        save_vni_key=bool(body.get("save_vni_key", False)),
                         dry_run=bool(body.get("dry_run", True)),
                     )
                     self._send_json(res)
