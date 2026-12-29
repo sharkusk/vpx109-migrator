@@ -13,7 +13,13 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Sequence
 
-from .displays import DisplayMonitor, merge_ini_section
+from .displays import (
+    B2SPRO_SETTINGS_KEYS,
+    DisplayMonitor,
+    detect_b2spro_plugin_installed,
+    merge_ini_section,
+    read_ini_values,
+)
 from .models import (
     _atomic_write_bytes,
     _find_child_ci,
@@ -504,6 +510,8 @@ class Vpx109IniCheckResult:
     error: str = ""
     off_cabinet: bool = False
     cabinet_profile: str = "3-screen"
+    b2spro_installed: bool = False
+    b2spro_active: bool = False
 
     @property
     def pending_tier1_count(self) -> int:
@@ -557,25 +565,6 @@ def find_vpx109_ini(
     return None
 
 
-def read_ini_values(path: Path) -> dict[str, dict[str, str]]:
-    """Read an INI file into ``{section_lower: {key_lower: raw_value}}`` without configparser quirks."""
-
-    sections: dict[str, dict[str, str]] = {}
-    cur = ""
-    for raw in read_text(path).splitlines():
-        line = raw.strip()
-        if not line or line.startswith((";", "#")):
-            continue
-        if line.startswith("[") and line.endswith("]"):
-            cur = line[1:-1].strip().casefold()
-            sections.setdefault(cur, {})
-            continue
-        if "=" in line:
-            k, v = line.split("=", 1)
-            sections.setdefault(cur, {})[k.strip().casefold()] = v.strip()
-    return sections
-
-
 def inspect_vpx109_ini(
     ini_path: Path | None,
     *,
@@ -586,18 +575,31 @@ def inspect_vpx109_ini(
     off_cabinet: bool = False,
     cabinet_profile: str = "3-screen",
     nixie_layout_folder: Path | None = None,
+    vpx109_exe: Path | None = None,
+    has_b2spro_tables: bool = False,
 ) -> Vpx109IniCheckResult:
     """Inspect VPX 10.9's global ``VPinballX.ini`` for common cabinet or desktop misconfigurations."""
 
     profile = normalize_cabinet_profile(cabinet_profile)
     is_desktop = profile == "desktop"
+    b2spro_plugin_or_tables = detect_b2spro_plugin_installed(
+        dest_tables, vpx109_exe=vpx109_exe
+    ) or bool(has_b2spro_tables)
     if ini_path is None:
         return Vpx109IniCheckResult(
-            ini_path=None, exists=False, off_cabinet=off_cabinet, cabinet_profile=profile
+            ini_path=None,
+            exists=False,
+            off_cabinet=off_cabinet,
+            cabinet_profile=profile,
+            b2spro_installed=b2spro_plugin_or_tables,
         )
     if not ini_path.is_file():
         return Vpx109IniCheckResult(
-            ini_path=ini_path, exists=False, off_cabinet=off_cabinet, cabinet_profile=profile
+            ini_path=ini_path,
+            exists=False,
+            off_cabinet=off_cabinet,
+            cabinet_profile=profile,
+            b2spro_installed=b2spro_plugin_or_tables,
         )
     try:
         ini = read_ini_values(ini_path)
@@ -608,10 +610,14 @@ def inspect_vpx109_ini(
             error=str(exc),
             off_cabinet=off_cabinet,
             cabinet_profile=profile,
+            b2spro_installed=b2spro_plugin_or_tables,
         )
 
     def _get(sec: str, key: str) -> str:
         return ini.get(sec.casefold(), {}).get(key.casefold(), "")
+
+    b2spro_installed = b2spro_plugin_or_tables or ("plugin.b2spro" in ini)
+    b2spro_active = _get("Plugin.B2SPro", "Enable") == "1"
 
     def _make_fix(
         fix_id: str,
@@ -641,6 +647,39 @@ def inspect_vpx109_ini(
 
     fixes: list[Vpx109IniFix] = []
 
+    def _append_b2spro_fixes() -> None:
+        if not b2spro_installed:
+            return
+        b2spro_updates: dict[str, str] = {"Enable": "1"}
+        for key in B2SPRO_SETTINGS_KEYS:
+            if not _get("Plugin.B2SPro", key):
+                legacy_val = _get("Plugin.B2S", key)
+                if legacy_val:
+                    b2spro_updates[key] = legacy_val
+        fixes.append(
+            _make_fix(
+                "b2spro_enable",
+                "Enable B2S Pro Plugin ([Plugin.B2SPro] Enable = 1)",
+                1,
+                "Plugin.B2SPro",
+                b2spro_updates,
+                "Enables VPX 10.9's B2S Pro plugin (required for .B2SPro backglasses) and migrates any "
+                "existing [Plugin.B2S] settings.",
+            )
+        )
+        if _get("Plugin.B2S", "Enable") != "0":
+            fixes.append(
+                _make_fix(
+                    "b2s_disable_for_b2spro",
+                    "Disable legacy B2S Plugin ([Plugin.B2S] Enable = 0) when B2S Pro is active",
+                    1,
+                    "Plugin.B2S",
+                    {"Enable": "0"},
+                    "Prevents the legacy built-in B2S plugin from competing with B2S Pro on the same "
+                    "backglass/DMD.",
+                )
+            )
+
     if is_desktop:
         # 1-screen Desktop profile: only check Mini Frontend TableFolders (Tier 1) and
         # optional Embedded ScoreView (Tier 2). Do not force 3-screen priorities, floating
@@ -665,6 +704,7 @@ def inspect_vpx109_ini(
                     needs_fix_override=not already_listed,
                 )
             )
+        _append_b2spro_fixes()
         cur_sv_out = _get("ScoreView", "ScoreViewOutput")
         if cur_sv_out in {"", "0"}:
             fixes.append(
@@ -684,6 +724,8 @@ def inspect_vpx109_ini(
             fixes=fixes,
             off_cabinet=off_cabinet,
             cabinet_profile=profile,
+            b2spro_installed=b2spro_installed,
+            b2spro_active=b2spro_active,
         )
 
     # Tier 1: [ScoreView] Renderer priorities
@@ -769,6 +811,9 @@ def inspect_vpx109_ini(
             "self-contained 3-screen B2S tables remain on Priority.B2S=40.",
         )
     )
+
+    # Tier 1: [Plugin.B2SPro] Enable = 1 (when B2S Pro plugin or .B2SPro backglasses detected)
+    _append_b2spro_fixes()
 
     # Tier 1: [Plugin.DOF] DOFPath (when DirectOutput was detected)
     if dof_check is not None and dof_check.display_root:
@@ -874,6 +919,8 @@ def inspect_vpx109_ini(
         fixes=fixes,
         off_cabinet=off_cabinet,
         cabinet_profile=profile,
+        b2spro_installed=b2spro_installed,
+        b2spro_active=b2spro_active,
     )
 
 
@@ -921,6 +968,8 @@ def vpx109_ini_check_to_dict(check: Vpx109IniCheckResult | None) -> dict[str, An
         "error": check.error,
         "off_cabinet": bool(check.off_cabinet),
         "cabinet_profile": check.cabinet_profile,
+        "b2spro_installed": bool(check.b2spro_installed),
+        "b2spro_active": bool(check.b2spro_active),
         "pending_tier1": check.pending_tier1_count,
         "pending_total": check.pending_total_count,
         "fixes": [

@@ -20,6 +20,8 @@ from .displays import (
     INI_DELETE_KEY,
     ScoreViewMigrationPlan,
     _directb2s_tail_has_overlay,
+    b2spro_displays_xml_path,
+    is_b2spro_path,
     nix_relative_image_path,
     render_b2s_dmd_overlay_xml,
     render_b2s_overlay_sidecar_json,
@@ -492,6 +494,12 @@ def build_b2s_overlay_transfers(
     already_patched = _directb2s_tail_has_overlay(
         dest_b2s, expected_snippet=overlay_xml if force_update else None
     )
+    is_pro = is_b2spro_path(dest_b2s)
+    ov_note = (
+        f"write ScoreView DMD overlay ({bx},{by} {bw}x{bh} {dots}) to {b2spro_displays_xml_path(dest_b2s).name}"
+        if is_pro
+        else f"embed ScoreView DMD overlay ({bx},{by} {bw}x{bh} {dots}) in migrated .directb2s"
+    )
     transfers: list[Transfer] = []
     if not (skip_unchanged and already_patched):
         transfers.append(
@@ -500,7 +508,7 @@ def build_b2s_overlay_transfers(
                 None,
                 dest_b2s,
                 "directb2s_overlay",
-                f"embed ScoreView DMD overlay ({bx},{by} {bw}x{bh} {dots}) in migrated .directb2s",
+                ov_note,
                 payload=overlay_xml,
                 already_exists=already_patched,
             )
@@ -1223,17 +1231,31 @@ def plan_scoreview_setup(
 
     def _emit_b2s_overlay_strip_transfers(reason: str) -> list[Transfer]:
         out: list[Transfer] = []
-        if dest_b2s is not None and _directb2s_tail_has_overlay(dest_b2s):
-            out.append(
-                Transfer(
-                    "UPDATE",
-                    None,
-                    dest_b2s,
-                    "directb2s_strip_overlay",
-                    reason,
-                    already_exists=True,
+        if dest_b2s is not None:
+            if is_b2spro_path(dest_b2s):
+                displays_sidecar = b2spro_displays_xml_path(dest_b2s)
+                if displays_sidecar.is_file():
+                    out.append(
+                        Transfer(
+                            "UPDATE",
+                            None,
+                            dest_b2s,
+                            "directb2s_strip_overlay",
+                            f"{reason} (remove {displays_sidecar.name})",
+                            already_exists=True,
+                        )
+                    )
+            elif _directb2s_tail_has_overlay(dest_b2s):
+                out.append(
+                    Transfer(
+                        "UPDATE",
+                        None,
+                        dest_b2s,
+                        "directb2s_strip_overlay",
+                        reason,
+                        already_exists=True,
+                    )
                 )
-            )
         sidecar_p = dest_dir / f"{stem}{B2S_OVERLAY_SIDECAR_SUFFIX}"
         if sidecar_p.is_file():
             out.append(
@@ -1295,8 +1317,13 @@ def plan_scoreview_setup(
                 )
                 res.transfers.extend(ov_trs)
                 res.used_b2s_overlay = True
+                target_label = (
+                    b2spro_displays_xml_path(dest_b2s).name
+                    if is_b2spro_path(dest_b2s)
+                    else dest_b2s.name
+                )
                 res.warnings.append(
-                    f"PuP-Off fallback: embedded ScoreView <DMD> ({bx},{by} {bw}x{bh} {dots}) in {dest_b2s.name} with Priority.B2S=35 ({reason_ctx})"
+                    f"PuP-Off fallback: embedded ScoreView <DMD> ({bx},{by} {bw}x{bh} {dots}) in {target_label} with Priority.B2S=35 ({reason_ctx})"
                 )
             res.transfers.extend(
                 build_fulldmd_cleanup_transfers(

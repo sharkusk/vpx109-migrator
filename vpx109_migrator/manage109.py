@@ -30,6 +30,7 @@ from .diagnostics import apply_vpx109_ini_fixes, find_vpx109_ini, inspect_vpx109
 from .discovery import BUILTIN_VPM_ALIASES, select_prefix_rom_zip
 from .displays import (
     B2S_OVERLAY_SIDECAR_SUFFIX,
+    B2SPRO_SETTINGS_KEYS,
     DEFAULT_NODMD_IMG_STEM,
     INI_DELETE_KEY,
     B2sInspectResult,
@@ -38,6 +39,7 @@ from .displays import (
     NixieDefaultsStatus,
     _atomic_write_bytes,
     _directb2s_tail_has_overlay,
+    b2spro_displays_xml_path,
     build_scoreview_override,
     detect_table_colorization,
     detect_windows_monitors,
@@ -48,6 +50,8 @@ from .displays import (
     find_vpx109_builtin_nixie_layouts,
     ini_section_matches,
     inspect_nixie_layout_folder,
+    is_b2spro_enabled_in_ini,
+    is_b2spro_path,
     load_dmddevice_overrides,
     load_pinup_monitors,
     load_pinup_topper_on_scoreview,
@@ -239,25 +243,59 @@ def _read_nix_dmd_info(nix_path: Path) -> tuple[int, int, int, int, int, int, st
     return None
 
 
-def _read_b2s_dmd_rect(b2s_path: Path) -> tuple[int, int, int, int] | None:
-    """Read ``(X, Y, W, H)`` from ``<DMD Target="ScoreView" .../>`` near the tail of ``.directb2s``."""
-    if not b2s_path.is_file():
-        return None
-    try:
-        size = b2s_path.stat().st_size
-        with b2s_path.open("rb") as fh:
-            if size > 16384:
-                fh.seek(size - 16384)
-            tail = fh.read().decode("utf-8", errors="ignore")
-    except OSError:
-        return None
-    m = _B2S_DMD_TAG_RE.search(tail)
+def _parse_b2s_dmd_rect_from_text(text: str) -> tuple[int, int, int, int] | None:
+    """Extract ``(X, Y, W, H)`` from ``<DMD Target="ScoreView" .../>`` in XML text."""
+    m = _B2S_DMD_TAG_RE.search(text)
     if not m:
         return None
     attrs = {k.upper(): int(v) for k, v in _XML_ATTR_INT_RE.findall(m.group(0))}
     if all(k in attrs for k in ("X", "Y", "W", "H")) and attrs["W"] > 0 and attrs["H"] > 0:
         return (attrs["X"], attrs["Y"], attrs["W"], attrs["H"])
     return None
+
+
+def _read_tail_b2s_dmd_rect(path: Path) -> tuple[int, int, int, int] | None:
+    """Read ``(X, Y, W, H)`` from the tail of a ``.directb2s`` or ``.B2SPro`` XML file."""
+    if not path.is_file():
+        return None
+    try:
+        size = path.stat().st_size
+        with path.open("rb") as fh:
+            if size > 16384:
+                fh.seek(size - 16384)
+            tail = fh.read().decode("utf-8", errors="ignore")
+    except OSError:
+        return None
+    return _parse_b2s_dmd_rect_from_text(tail)
+
+
+def _read_b2s_dmd_rect(b2s_path: Path) -> tuple[int, int, int, int] | None:
+    """Read ``(X, Y, W, H)`` from ``<DMD Target="ScoreView" .../>``.
+
+    For ``.B2SPro`` files, follows ``B2S-Pro-Plugin``'s exact 3-step lookup order:
+      1) ``<name>.B2SPro.displays.xml`` sidecar
+      2) tail of ``<name>.B2SPro`` itself
+      3) tail of same-stem ``<name>.directb2s`` in the same folder
+    """
+    if not b2s_path.is_file():
+        return None
+    if is_b2spro_path(b2s_path):
+        displays_sidecar = b2spro_displays_xml_path(b2s_path)
+        if displays_sidecar.is_file():
+            try:
+                rect = _parse_b2s_dmd_rect_from_text(read_text(displays_sidecar))
+                if rect is not None:
+                    return rect
+            except OSError:
+                pass
+        rect = _read_tail_b2s_dmd_rect(b2s_path)
+        if rect is not None:
+            return rect
+        same_stem_b2s = _find_child_ci(b2s_path.parent, f"{b2s_path.stem}.directb2s", want_dir=False)
+        if same_stem_b2s is not None and same_stem_b2s.is_file():
+            return _read_tail_b2s_dmd_rect(same_stem_b2s)
+        return None
+    return _read_tail_b2s_dmd_rect(b2s_path)
 
 
 def _read_pup_dmd_rect(pup_dir: Path, cw: int, ch: int) -> tuple[int, int, int, int] | None:
@@ -388,6 +426,7 @@ def _manage109_context_sig(ctx: Manage109Context) -> dict[str, Any]:
         "global_dmd_rect": list(nd.dmd_rect) if (nd is not None and nd.dmd_rect is not None) else None,
         "popper_media_path": str(ctx.popper_media_path).casefold() if ctx.popper_media_path is not None else "",
         "dmd_overrides_count": len(ctx.dmd_overrides),
+        "b2spro_active": is_b2spro_enabled_in_ini(ctx.vpx109_ini_path),
     }
 
 
@@ -594,6 +633,8 @@ def _table_status_to_cache_dict(tbl: Table109Status) -> dict[str, Any]:
         "ini_priorities": tbl.ini_priorities,
         "b2s_overlay_state": tbl.b2s_overlay_state,
         "b2s_path": _encode_cached_path(tbl.b2s_path, tdir),
+        "b2s_is_pro": bool(tbl.b2s_is_pro),
+        "b2s_needs_pro_ini_sync": bool(tbl.b2s_needs_pro_ini_sync),
         "b2s_dmd_img_size": list(tbl.b2s_dmd_img_size) if tbl.b2s_dmd_img_size is not None else None,
         "pup_dir": _encode_cached_path(tbl.pup_dir, tdir),
         "pup_is_generated": bool(tbl.pup_is_generated),
@@ -696,6 +737,8 @@ def _table_status_from_cache_dict(
         ini_priorities=ini_priorities,
         b2s_overlay_state=str(data.get("b2s_overlay_state") or "none"),
         b2s_path=_decode_cached_path(data.get("b2s_path"), tdir),
+        b2s_is_pro=bool(data.get("b2s_is_pro")),
+        b2s_needs_pro_ini_sync=bool(data.get("b2s_needs_pro_ini_sync")),
         b2s_dmd_img_size=b2s_sz,
         pup_dir=_decode_cached_path(data.get("pup_dir"), tdir),
         pup_is_generated=bool(data.get("pup_is_generated")),
@@ -921,17 +964,17 @@ def _preferred_companion_stem(
     if folder_name.casefold() == vpx_stem.casefold():
         return vpx_stem
     if dir_files is not None:
-        for suf in (".directb2s", ".ini", ".nix", ".info"):
+        for suf in (".b2spro", ".directb2s", ".ini", ".nix", ".info"):
             if f"{folder_name}{suf}".casefold() in dir_files:
                 return folder_name
-        for suf in (".directb2s", ".ini", ".nix", ".info"):
+        for suf in (".b2spro", ".directb2s", ".ini", ".nix", ".info"):
             if f"{vpx_stem}{suf}".casefold() in dir_files:
                 return vpx_stem
         return folder_name
-    for suf in (".directb2s", ".ini", ".nix", ".info"):
+    for suf in (".b2spro", ".directb2s", ".ini", ".nix", ".info"):
         if _find_child_ci(table_dir, f"{folder_name}{suf}", want_dir=False) is not None:
             return folder_name
-    for suf in (".directb2s", ".ini", ".nix", ".info"):
+    for suf in (".b2spro", ".directb2s", ".ini", ".nix", ".info"):
         if _find_child_ci(table_dir, f"{vpx_stem}{suf}", want_dir=False) is not None:
             return vpx_stem
     return folder_name
@@ -971,6 +1014,8 @@ class Table109Status:
     ini_priorities: dict[str, dict[str, str]] = field(default_factory=dict)
     b2s_overlay_state: str = "none"  # none | active | needs_reapply | native | eligible
     b2s_path: Path | None = None
+    b2s_is_pro: bool = False
+    b2s_needs_pro_ini_sync: bool = False
     b2s_dmd_img_size: tuple[int, int] | None = None
     pup_dir: Path | None = None
     pup_is_generated: bool = False
@@ -1357,6 +1402,7 @@ def scan_109_tables(
     cached_count = 0
     scanned_count = 0
     cancelled = False
+    b2spro_active = is_b2spro_enabled_in_ini(ctx.vpx109_ini_path)
 
     for idx, (table_dir, vpx) in enumerate(discovered, start=1):
         if cancel_check is not None and cancel_check():
@@ -1560,10 +1606,16 @@ def scan_109_tables(
             except OSError:
                 media_count = 0
 
-        # Inspect .directb2s for 3-screen ScoreView capability & overlay status (cached by size/mtime_ns)
-        b2s_cand = _resolve_companion_file(table_dir, stem, ".directb2s", dir_files=dir_files)
-        b2s_exists = b2s_cand.name.casefold() in dir_files
+        # Inspect .B2SPro / .directb2s for 3-screen ScoreView capability & overlay status (cached by size/mtime_ns)
+        b2spro_cand = _resolve_companion_file(table_dir, stem, ".b2spro", dir_files=dir_files)
+        if b2spro_cand.name.casefold() in dir_files:
+            b2s_cand = b2spro_cand
+            b2s_exists = True
+        else:
+            b2s_cand = _resolve_companion_file(table_dir, stem, ".directb2s", dir_files=dir_files)
+            b2s_exists = b2s_cand.name.casefold() in dir_files
         b2s_path: Path | None = None
+        b2s_is_pro = False
         b2s_insp: B2sInspectResult | None = None
         b2s_cached_hit = False
         b2s_dmd_img_size: tuple[int, int] | None = None
@@ -1594,26 +1646,36 @@ def scan_109_tables(
                 b2s_cached_hit = True
                 if cached_b2s.get("is_directb2s"):
                     b2s_path = b2s_cand
+                    b2s_is_pro = is_b2spro_path(b2s_path)
                     raw_dt = cached_b2s.get("dmd_type")
+                    if b2s_is_pro:
+                        has_tail_ov = _directb2s_tail_has_overlay(b2s_path)
+                        sv_ov_flag = bool(has_tail_ov)
+                    else:
+                        has_tail_ov = bool(cached_b2s.get("has_tail_ov"))
+                        sv_ov_flag = bool(cached_b2s.get("has_sv_overlay"))
                     b2s_insp = B2sInspectResult(
                         has_dmd_image=bool(cached_b2s.get("has_dmd_image")),
                         has_dmd_elements=bool(cached_b2s.get("has_dmd_elements")),
                         has_dmd_scores=bool(cached_b2s.get("has_dmd_scores")),
-                        has_sv_overlay=bool(cached_b2s.get("has_sv_overlay")),
+                        has_sv_overlay=sv_ov_flag,
                         has_bg_scores=bool(cached_b2s.get("has_bg_scores")),
                         duplicate_bg_dmd_image=bool(cached_b2s.get("duplicate_bg_dmd_image")),
                         dmd_type=int(raw_dt) if isinstance(raw_dt, int) and not isinstance(raw_dt, bool) else None,
                     )
-                    has_tail_ov = bool(cached_b2s.get("has_tail_ov"))
                     raw_sz = cached_b2s.get("dmd_img_size")
                     if isinstance(raw_sz, list) and len(raw_sz) == 2:
                         b2s_dmd_img_size = (int(raw_sz[0]), int(raw_sz[1]))
-                    raw_rect = cached_b2s.get("b2s_dmd_rect")
-                    if isinstance(raw_rect, list) and len(raw_rect) == 4:
-                        b2s_dmd_rect = (int(raw_rect[0]), int(raw_rect[1]), int(raw_rect[2]), int(raw_rect[3]))
+                    if b2s_is_pro:
+                        b2s_dmd_rect = _read_b2s_dmd_rect(b2s_path) if has_tail_ov else None
+                    else:
+                        raw_rect = cached_b2s.get("b2s_dmd_rect")
+                        if isinstance(raw_rect, list) and len(raw_rect) == 4:
+                            b2s_dmd_rect = (int(raw_rect[0]), int(raw_rect[1]), int(raw_rect[2]), int(raw_rect[3]))
             else:
                 if is_directb2s_file(b2s_cand):
                     b2s_path = b2s_cand
+                    b2s_is_pro = is_b2spro_path(b2s_path)
                 elif b2s_size > 0:
                     b2s_cache[b2s_cache_key] = {
                         "size": b2s_size,
@@ -1629,6 +1691,18 @@ def scan_109_tables(
                 ini_all = read_ini_values(ini_path)
             except OSError:
                 ini_all = {}
+        b2s_needs_pro_ini_sync = False
+        if (b2spro_active or b2s_is_pro) and ini_all:
+            b2s_sec = ini_all.get("plugin.b2s", {})
+            b2spro_sec = ini_all.get("plugin.b2spro", {})
+            for skey in B2SPRO_SETTINGS_KEYS:
+                k_cf = skey.casefold()
+                src_val = b2s_sec.get(k_cf, "")
+                if src_val:
+                    dst_val = b2spro_sec.get(k_cf, "")
+                    if not dst_val or dst_val != src_val:
+                        b2s_needs_pro_ini_sync = True
+                        break
         sv_ini = ini_all.get("scoreview", {})
         bg_ini = ini_all.get("backglass", {})
         sv_disabled = sv_ini.get("scoreviewoutput") == "0"
@@ -2208,6 +2282,8 @@ def scan_109_tables(
             ini_priorities=ini_priorities,
             b2s_overlay_state=b2s_overlay_state,
             b2s_path=b2s_path,
+            b2s_is_pro=b2s_is_pro,
+            b2s_needs_pro_ini_sync=b2s_needs_pro_ini_sync,
             b2s_dmd_img_size=b2s_dmd_img_size,
             pup_dir=pup_dir,
             pup_is_generated=pup_is_generated,
@@ -3016,16 +3092,17 @@ def manage_109_b2s_overlays_action(
         for tdir, vpx in discover_dest_tables(dest_tables):
             if only_cf and vpx.stem.casefold() not in only_cf and tdir.name.casefold() not in only_cf:
                 continue
-            ini_p = tdir / f"{vpx.stem}.ini"
-            if ini_p.is_file() and not (tdir / f"{vpx.stem}{B2S_OVERLAY_SIDECAR_SUFFIX}").is_file():
+            ini_p = _resolve_companion_file(tdir, vpx.stem, ".ini")
+            sidecar_p = _resolve_companion_file(tdir, vpx.stem, B2S_OVERLAY_SIDECAR_SUFFIX)
+            if ini_p.is_file() and not sidecar_p.is_file():
                 try:
                     existing_txt = read_text(ini_p)
                     if read_ini_values(ini_p).get("scoreview", {}).get("priority.b2s") == "40":
                         merged = merge_ini_section(existing_txt, "ScoreView", {"Priority.B2S": INI_DELETE_KEY})
-                        ini_p.write_text(merged, encoding="utf-8")
+                        _atomic_write_bytes(ini_p, merged.encode("utf-8"))
                 except OSError:
                     pass
-    # On 'reapply', also catch brand-new eligible 3-screen .directb2s tables that don't have a sidecar yet
+    # On 'reapply', also catch brand-new eligible 3-screen .b2spro/.directb2s tables that don't have a sidecar yet
     if action == "reapply" and ctx is not None:
         scanned = scan_109_tables(dest_tables, ctx, only=stems)
         new_eligible = [t for t in scanned if t.b2s_overlay_state == "eligible"]
@@ -3040,6 +3117,79 @@ def manage_109_b2s_overlays_action(
             counts = res.setdefault("counts", {})
             counts["applied"] = int(counts.get("applied", 0)) + len(new_eligible)
     return res
+
+
+def sync_b2spro_table_inis(
+    dest_tables: Path,
+    *,
+    stems: Sequence[str] = (),
+    dry_run: bool = True,
+) -> dict[str, Any]:
+    """Mirror non-empty ``[Plugin.B2S]`` keys missing from ``[Plugin.B2SPro]`` in table ``.ini`` files."""
+    wanted = {s.casefold() for s in stems if s}
+    applied = 0
+    skipped = 0
+    errors = 0
+    details: list[str] = []
+
+    for table_dir, vpx in discover_dest_tables(dest_tables):
+        stem = vpx.stem
+        if wanted and stem.casefold() not in wanted and table_dir.name.casefold() not in wanted:
+            continue
+        ini_path = _resolve_companion_file(table_dir, stem, ".ini")
+        if not ini_path.is_file():
+            skipped += 1
+            if wanted:
+                details.append(f"[SKIP] {stem}: no .ini file found")
+            continue
+        try:
+            text = read_text(ini_path)
+            sections = read_ini_values(ini_path)
+        except OSError as exc:
+            errors += 1
+            details.append(f"[ERR] {stem}: failed to read {ini_path.name} ({exc})")
+            continue
+
+        b2s_sec = sections.get("plugin.b2s", {})
+        b2spro_sec = sections.get("plugin.b2spro", {})
+        updates: dict[str, str] = {}
+        for key in B2SPRO_SETTINGS_KEYS:
+            k_cf = key.casefold()
+            legacy_val = b2s_sec.get(k_cf, "")
+            pro_val = b2spro_sec.get(k_cf, "")
+            if legacy_val and not pro_val:
+                updates[key] = legacy_val
+
+        if not updates:
+            skipped += 1
+            if wanted or any(b2s_sec.get(k.casefold(), "") for k in B2SPRO_SETTINGS_KEYS):
+                details.append(f"[OK] {stem}: {ini_path.name} [Plugin.B2SPro] already up to date")
+            continue
+
+        kv_summary = ", ".join(f"{k}={v}" for k, v in updates.items())
+        if not dry_run:
+            try:
+                merged = merge_ini_section(
+                    text,
+                    "Plugin.B2SPro",
+                    updates,
+                    header_comment="Mirrored from [Plugin.B2S] for B2S Pro plugin",
+                )
+                _atomic_write_bytes(ini_path, merged.encode("utf-8"))
+            except OSError as exc:
+                errors += 1
+                details.append(f"[ERR] {stem}: failed to write {ini_path.name} ({exc})")
+                continue
+
+        applied += 1
+        prefix = "would mirror" if dry_run else "mirrored"
+        details.append(f"[APPLY] {stem}: {prefix} {kv_summary} into {ini_path.name} [Plugin.B2SPro]")
+
+    return {
+        "dry_run": bool(dry_run),
+        "counts": {"applied": applied, "skipped": skipped, "errors": errors},
+        "details": details,
+    }
 
 
 def plan_109_pac_conversion(

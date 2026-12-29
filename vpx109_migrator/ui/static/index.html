@@ -375,10 +375,12 @@
           <div class="m109-bulk-sep"></div>
           <button type="button" class="m109-bulk-item" data-bulk="b2s-reapply" role="menuitem">Apply / Re-apply 3-Screen B2S Overlays&hellip; <span class="muted" id="m109-bulk-cnt-b2s"></span></button>
           <button type="button" class="m109-bulk-item" data-bulk="b2s-remove" role="menuitem">Remove 3-Screen B2S Overlays&hellip;</button>
+          <button type="button" class="m109-bulk-item" data-bulk="sync-b2spro-inis" role="menuitem">Mirror [Plugin.B2S] &rarr; [Plugin.B2SPro] INIs&hellip; <span class="muted" id="m109-bulk-cnt-b2spro"></span></button>
           <div class="m109-bulk-sep"></div>
           <button type="button" class="m109-bulk-item" data-bulk="media-sync-2way" id="btn-m109-media-sync-2way" role="menuitem">Two-Way Media Sync&hellip;</button>
           <button type="button" class="m109-bulk-item" data-bulk="sync-media" role="menuitem">Sync Popper Media &amp; .info&hellip;</button>
           <button type="button" class="m109-bulk-item" data-bulk="popper-add" role="menuitem">Add to Popper 10.9&hellip; <span class="muted" id="m109-bulk-cnt-pop"></span></button>
+          <button type="button" class="m109-bulk-item" data-bulk="popper-launch-script" role="menuitem">Popper 10.9 Launch Script (PuP Off)&hellip;</button>
           <button type="button" class="m109-bulk-item" data-bulk="convert-pac" role="menuitem">Convert Encrypted .pac&hellip; <span class="muted" id="m109-bulk-cnt-pac"></span></button>
         </div>
       </div>
@@ -641,6 +643,9 @@
         <div class="input-row">
           <input id="set-source_popper_db" type="text" placeholder="C:\PinUPSystem\PUPDatabase.db">
           <button type="button" class="btn-sm browse-btn" data-browse-input="set-source_popper_db" data-kind="file">Browse&hellip;</button>
+        </div>
+        <div>
+          <button id="btn-popper-launch-script" type="button" class="btn-sm" style="margin-top:4px;">View / Update Popper 10.9 Launch Script (PuP Off)&hellip;</button>
         </div>
       </div>
       <div class="field">
@@ -1010,6 +1015,19 @@
       <button id="btn-popper-refresh" type="button">Refresh Preview</button>
       <button id="btn-popper-cancel" type="button">Cancel</button>
       <button id="btn-popper-go" type="button" class="btn-ok">Update PUPDatabase.db</button>
+    </div>
+  </div>
+</div>
+
+<div id="popper-script-modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="popper-script-title">
+  <div class="modal modal-wide" style="max-width:760px;">
+    <h3 id="popper-script-title">PinUP Popper Launch Script (VPX 10.9 + PuP Off / AltMode)</h3>
+    <div id="popper-script-status" class="muted" style="font-size:12.5px; margin-bottom:8px;">Loading&hellip;</div>
+    <textarea id="popper-script-text" readonly rows="14" style="width:100%; font-family:ui-monospace,Consolas,monospace; font-size:11.5px; white-space:pre; overflow:auto;"></textarea>
+    <div class="modal-actions">
+      <button id="btn-popper-script-copy" type="button">Copy Script</button>
+      <button id="btn-popper-script-apply" type="button" class="btn-ok" style="display:none;" disabled>Update in PUPDatabase.db</button>
+      <button id="btn-popper-script-close" type="button">Close</button>
     </div>
   </div>
 </div>

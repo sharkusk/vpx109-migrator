@@ -24,6 +24,7 @@ from .manage109 import build_manage109_context, execute_109_plans, plan_109_disp
 from .media_sync import SYNC_SLOTS
 from .models import (
     AUDIO_EXT,
+    B2SPRO_DISPLAYS_SUFFIX,
     NIX_IMAGE_EXT,
     NIX_VIDEO_EXT,
     SERUM_EXT,
@@ -65,7 +66,7 @@ VNI_ALL_EXT: frozenset[str] = (VNI_EXT - {".pac"}) | {".fsq"}
 
 _ROM_STEM_RE = re.compile(r"^[a-z0-9_]{2,16}$", re.IGNORECASE)
 _NON_ROM_ARCHIVE_EXT: frozenset[str] = (
-    {".vpx", ".directb2s", ".dif", ".vbs", ".ini", ".pov", ".nix"}
+    {".vpx", ".directb2s", ".b2spro", ".dif", ".vbs", ".ini", ".pov", ".nix"}
     | SERUM_EXT
     | VNI_EXT
     | {".fsq"}
@@ -342,7 +343,7 @@ def _is_rom_only_zip(zip_path: Path) -> bool:
                 name = info.filename.replace("\\", "/").rsplit("/", 1)[-1].casefold()
                 if not name:
                     continue
-                if name in _NON_ROM_ARCHIVE_NAMES:
+                if name in _NON_ROM_ARCHIVE_NAMES or name.endswith(B2SPRO_DISPLAYS_SUFFIX):
                     return False
                 ext = Path(name).suffix.casefold()
                 if ext in _NON_ROM_ARCHIVE_EXT:
@@ -402,6 +403,12 @@ def _classify_single_file(
         kind = "vpu_patch"
     elif ext == ".directb2s":
         kind = "directb2s"
+    elif ext == ".b2spro":
+        kind = "b2spro"
+        note = "Backglass (B2SPro)"
+    elif file_path.name.casefold().endswith(B2SPRO_DISPLAYS_SUFFIX):
+        kind = "b2spro_displays"
+        note = "B2SPro DMD Position"
     elif ext == ".zip" and _is_rom_only_zip(file_path):
         kind = "rom"
     elif ext in SERUM_EXT:
@@ -2101,6 +2108,26 @@ def plan_table_install(
                     "source": str(src),
                     "dest": str(dest_dir / f"{resolved_folder}.directb2s"),
                     "note": "Companion backglass named after table folder",
+                }
+            )
+        elif it.kind == "b2spro":
+            actions.append(
+                {
+                    "action": "COPY",
+                    "kind": "b2spro",
+                    "source": str(src),
+                    "dest": str(dest_dir / f"{resolved_folder}.B2SPro"),
+                    "note": "Companion B2SPro backglass named after table folder",
+                }
+            )
+        elif it.kind == "b2spro_displays":
+            actions.append(
+                {
+                    "action": "COPY",
+                    "kind": "b2spro_displays",
+                    "source": str(src),
+                    "dest": str(dest_dir / f"{resolved_folder}.B2SPro.displays.xml"),
+                    "note": "B2SPro DMD display position sidecar",
                 }
             )
         elif it.kind == "rom":

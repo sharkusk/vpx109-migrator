@@ -527,6 +527,12 @@ def make_handler(state: MigratorAppState, shutdown_fn: Any) -> type[BaseHTTPRequ
                     )
                     self._send_json(res)
                     return
+                if path == "/api/popper/launch-script":
+                    res = state.popper_launch_script_action(
+                        dry_run=bool(body.get("dry_run", True)),
+                    )
+                    self._send_json(res)
+                    return
                 if path == "/api/retire-plan":
                     stems_arg = body.get("stems")
                     res = state.plan_retire(
@@ -637,6 +643,16 @@ def make_handler(state: MigratorAppState, shutdown_fn: Any) -> type[BaseHTTPRequ
                     res = state.manage109_b2s_overlays(
                         action=str(body.get("action") or "reapply"),
                         stems=[str(s) for s in stems],
+                        dry_run=bool(body.get("dry_run", True)),
+                    )
+                    self._send_json(res)
+                    return
+                if path == "/api/manage109/sync-b2spro-inis":
+                    stems_arg = body.get("stems")
+                    if stems_arg is not None and not isinstance(stems_arg, list):
+                        raise ValueError("stems must be a list.")
+                    res = state.manage109_sync_b2spro_inis(
+                        stems=[str(s) for s in stems_arg] if stems_arg is not None else None,
                         dry_run=bool(body.get("dry_run", True)),
                     )
                     self._send_json(res)

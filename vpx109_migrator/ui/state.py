@@ -1155,6 +1155,8 @@ class MigratorAppState:
                 cabinet_profile if cabinet_profile is not None else str(self.options.get("cabinet_profile", "3-screen"))
             )
             nlf = self._active_nixie_layout_folder(dest_tables, ini_path, prof)
+            exe_path, _ = self._resolved_vpx109_exe(dest_tables)
+            has_b2spro = any(getattr(t, "b2s_is_pro", False) for t in self.manage109_tables)
             check = core.inspect_vpx109_ini(
                 ini_path,
                 dest_tables=dest_tables,
@@ -1164,6 +1166,8 @@ class MigratorAppState:
                 off_cabinet=is_backup,
                 cabinet_profile=prof,
                 nixie_layout_folder=nlf,
+                vpx109_exe=exe_path,
+                has_b2spro_tables=has_b2spro,
             )
             self.last_vpx109_ini_check = check
             return {"vpx109_ini_check": core.vpx109_ini_check_to_dict(check)}
@@ -1194,6 +1198,8 @@ class MigratorAppState:
                 else str(self.options.get("cabinet_profile", "3-screen"))
             )
             nlf = self._active_nixie_layout_folder(dest_tables, ini_path, prof)
+            exe_path, _ = self._resolved_vpx109_exe(dest_tables)
+            has_b2spro = any(getattr(t, "b2s_is_pro", False) for t in self.manage109_tables)
             current_check = core.inspect_vpx109_ini(
                 ini_path,
                 dest_tables=dest_tables,
@@ -1202,6 +1208,8 @@ class MigratorAppState:
                 display_ids_by_origin=self.last_vpx109_display_ids,
                 cabinet_profile=prof,
                 nixie_layout_folder=nlf,
+                vpx109_exe=exe_path,
+                has_b2spro_tables=has_b2spro,
             )
             selected = [fx for fx in current_check.fixes if fx.id in wanted]
             if not selected:
@@ -1215,6 +1223,8 @@ class MigratorAppState:
                 display_ids_by_origin=self.last_vpx109_display_ids,
                 cabinet_profile=prof,
                 nixie_layout_folder=nlf,
+                vpx109_exe=exe_path,
+                has_b2spro_tables=has_b2spro,
             )
             self.last_vpx109_ini_check = refreshed
             return {
@@ -1396,6 +1406,50 @@ class MigratorAppState:
                 out["scan_summary"] = self._summary_payload()
                 out["tables"] = self._serialize_all_tables(mode_label)
             return out
+
+    def popper_launch_script_action(self, *, dry_run: bool = True) -> dict[str, Any]:
+        """Inspect or update the VPX 10.9 Popper emulator LaunchScript for ``[ALTMODE]`` PuP-Off."""
+
+        with self.lock:
+            db = self._resolved_popper_db()
+            dest = self._resolve_active_dest_tables()
+        if db is None or not db.is_file():
+            return {
+                "has_db": False,
+                "updated": False,
+                "already_up_to_date": False,
+                "emu_id": None,
+                "emu_name": "",
+                "script": core.VPX109_POPPER_LAUNCH_SCRIPT,
+                "backup_path": "",
+                "note": (
+                    "No PUPDatabase.db configured -- copy the script below and paste it into "
+                    "PinUP Popper Setup -> Emulators -> Visual Pinball X 10.9 -> Launch Script."
+                ),
+            }
+        try:
+            res = core.update_popper_109_launch_script(
+                db,
+                dest_tables=dest,
+                dry_run=bool(dry_run),
+            )
+            return {**res, "has_db": True}
+        except ValueError as exc:
+            if dry_run:
+                return {
+                    "has_db": True,
+                    "emu_missing": True,
+                    "updated": False,
+                    "already_up_to_date": False,
+                    "emu_id": None,
+                    "emu_name": "",
+                    "script": core.VPX109_POPPER_LAUNCH_SCRIPT,
+                    "backup_path": "",
+                    "note": str(exc),
+                }
+            raise
+        except RuntimeError as exc:
+            raise ValueError(str(exc)) from exc
 
     def plan_retire(
         self,
@@ -1896,6 +1950,8 @@ class MigratorAppState:
             "b2s_fallback_capable": bool(t.b2s_fallback_capable),
             "ini_priorities": dict(t.ini_priorities),
             "b2s_overlay_state": t.b2s_overlay_state,
+            "b2s_is_pro": bool(t.b2s_is_pro),
+            "b2s_needs_pro_ini_sync": bool(t.b2s_needs_pro_ini_sync),
             "has_nix": bool(t.has_nix),
             "has_info": bool(t.has_info),
             "has_pac_only": bool(t.has_pac_only),
@@ -2136,6 +2192,7 @@ class MigratorAppState:
                 )
                 else None
             )
+            exe_path, _ = self._resolved_vpx109_exe(dest)
             ini_check = core.inspect_vpx109_ini(
                 ini_path,
                 dest_tables=dest,
@@ -2145,6 +2202,8 @@ class MigratorAppState:
                 off_cabinet=(sys.platform != "win32") or bool(scan_root_p),
                 cabinet_profile=prof,
                 nixie_layout_folder=nlf_for_check,
+                vpx109_exe=exe_path,
+                has_b2spro_tables=any(getattr(t, "b2s_is_pro", False) for t in tables),
             )
         except Exception:
             ini_check = None
@@ -2456,12 +2515,17 @@ class MigratorAppState:
             new_dmd_active = bool(ctx.nixie_defaults.has_dmd_default and ctx.nixie_defaults.ini_matches)
             if res.get("ini_updated") and ctx.vpx109_ini_path is not None and ctx.vpx109_ini_path.is_file():
                 try:
+                    exe_path, _ = self._resolved_vpx109_exe(dest)
+                    with self.lock:
+                        has_b2spro = any(getattr(t, "b2s_is_pro", False) for t in self.manage109_tables)
                     self.last_vpx109_ini_check = core.inspect_vpx109_ini(
                         ctx.vpx109_ini_path,
                         dest_tables=dest,
                         dof_check=self.last_dof_check,
                         cabinet_profile=ctx.cabinet_profile,
                         nixie_layout_folder=ctx.nixie_layout_folder if ctx.nixie_defaults.has_dmd_default else None,
+                        vpx109_exe=exe_path,
+                        has_b2spro_tables=has_b2spro,
                     )
                 except Exception:
                     pass
@@ -2566,6 +2630,31 @@ class MigratorAppState:
         payload: dict[str, Any] = {"action": action, "dry_run": dry_run, "result": res}
         if not dry_run:
             fresh = self._refresh_manage109_tables(ctx, stems=stems)
+            payload["scan"] = self._manage109_summary(ctx.dest_tables, fresh, ctx, self.last_vpx109_ini_check)
+        return payload
+
+    def manage109_sync_b2spro_inis(
+        self,
+        *,
+        stems: list[str] | None = None,
+        dry_run: bool = True,
+    ) -> dict[str, Any]:
+        """Preview or mirror per-table ``[Plugin.B2S]`` keys into ``[Plugin.B2SPro]``."""
+
+        with self.lock:
+            ctx = self.manage109_ctx
+        dest = ctx.dest_tables if ctx is not None else self._resolve_active_dest_tables()
+        if not dest.is_dir():
+            raise ValueError("Scan your 10.9 Tables folder first.")
+        clean_stems = [str(s) for s in (stems or ()) if str(s).strip()]
+        res = core.sync_b2spro_table_inis(
+            dest,
+            stems=clean_stems,
+            dry_run=bool(dry_run),
+        )
+        payload: dict[str, Any] = {"dry_run": bool(dry_run), "result": res}
+        if not dry_run and ctx is not None:
+            fresh = self._refresh_manage109_tables(ctx, stems=clean_stems or None)
             payload["scan"] = self._manage109_summary(ctx.dest_tables, fresh, ctx, self.last_vpx109_ini_check)
         return payload
 

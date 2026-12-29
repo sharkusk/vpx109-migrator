@@ -36,6 +36,7 @@ from .displays import (
     DmdDeviceOverride,
     INI_DELETE_KEY,
     ScoreViewMigrationPlan,
+    b2spro_displays_xml_path,
     build_scoreview_override,
     detect_table_colorization,
     detect_windows_monitors,
@@ -45,6 +46,8 @@ from .displays import (
     find_ffmpeg,
     find_vpx109_builtin_nixie_layouts,
     ini_section_matches,
+    is_b2spro_enabled_in_ini,
+    is_b2spro_path,
     keep_displays_media_folders,
     load_b2s_hide_dmd_roms,
     load_b2s_settings,
@@ -78,6 +81,7 @@ from .scoreview import (
 )
 from .models import (
     AUDIO_EXT,
+    B2SPRO_DISPLAYS_SUFFIX,
     ConfigOverrides,
     DEFAULT_POPPER_MEDIA,
     DEFAULT_PUPVIDEOS,
@@ -700,7 +704,9 @@ def _table_file_transfers(
     upgraded_in_109 = already_migrated_dest and not vpx_in_dest
     dest_has_info = already_migrated_dest and _dir_has_suffix(dest, ".info")
     dest_has_ini = already_migrated_dest and _dir_has_suffix(dest, ".ini")
-    dest_has_b2s = already_migrated_dest and _dir_has_suffix(dest, ".directb2s")
+    dest_has_b2s = already_migrated_dest and (
+        _dir_has_suffix(dest, ".b2spro") or _dir_has_suffix(dest, ".directb2s")
+    )
     protect_109_display = already_migrated_dest and (upgraded_in_109 or not cabinet.force_dmd_ini)
     protect_109_ini = dest_has_ini and (upgraded_in_109 or not cabinet.force_dmd_ini)
 
@@ -711,8 +717,20 @@ def _table_file_transfers(
     else:
         _add(plan, "COPY", plan.vpx, dest / plan.vpx.name, "vpx")
 
+    b2spro_displays_name_cf = f"{plan.stem}{B2SPRO_DISPLAYS_SUFFIX}".casefold()
     for name, path in cabinet.cache.list(plan.vpx.parent).items():
         if not path.is_file():
+            continue
+        if name == b2spro_displays_name_cf:
+            if upgraded_in_109 and dest_has_b2s:
+                continue
+            dest_displays = dest / path.name
+            if already_migrated_dest and (
+                dest_displays.is_file()
+                or _find_child_ci(dest, path.name, want_dir=False) is not None
+            ):
+                continue
+            _add(plan, "COPY", path, dest_displays, "b2spro_displays")
             continue
         if Path(name).stem.casefold() != plan.stem.casefold():
             continue
@@ -723,7 +741,7 @@ def _table_file_transfers(
             continue
         if suf_cf == ".ini" and protect_109_ini:
             continue
-        if suf_cf == ".directb2s" and upgraded_in_109 and dest_has_b2s:
+        if suf_cf in {".directb2s", ".b2spro"} and upgraded_in_109 and dest_has_b2s:
             continue
         if suf_cf == ".vbs" and path.stem.casefold() == plan.stem.casefold():
             _add(plan, "COPY", path, dest / path.name, "sidecar-vbs")
@@ -735,11 +753,11 @@ def _table_file_transfers(
     # Parked backglasses (renamed so a PuP-Pack could run, e.g. .directb2s.bak, .BG, .directb2s.disabled).
     parked_hits = [] if (upgraded_in_109 and dest_has_b2s) else _find_parked_backglasses(plan, cabinet)
     for parked, suffix_label in parked_hits:
-        has_b2s = any(item.kind == "directb2s" for item in plan.transfers)
+        has_b2s = any(item.kind in {"directb2s", "b2spro"} for item in plan.transfers)
         if has_b2s:
             _add(plan, "COPY", parked, dest / parked.name, "directb2s-parked")
             plan.warnings.append(
-                f"found both .directb2s and parked backglass {parked.name}; kept both"
+                f"found both backglass and parked backglass {parked.name}; kept both"
             )
         else:
             _add(
@@ -754,7 +772,7 @@ def _table_file_transfers(
                 f"parked backglass {parked.name} was restored as {plan.stem}.directb2s"
             )
 
-    if not any(item.kind == "directb2s" for item in plan.transfers) and not (upgraded_in_109 and dest_has_b2s):
+    if not any(item.kind in {"directb2s", "b2spro"} for item in plan.transfers) and not (upgraded_in_109 and dest_has_b2s):
         plan.missing.append("directb2s")
 
     pov = cabinet.povs.get(plan.stem.casefold())
@@ -801,7 +819,13 @@ def _table_file_transfers(
     )
     has_fulldmd = effective_fulldmd in {"nix", "pup-video"}
 
-    b2s_tr = next((tr for tr in plan.transfers if tr.kind == "directb2s" and tr.source is not None), None)
+    b2s_tr = next(
+        (tr for tr in plan.transfers if tr.kind == "b2spro" and tr.source is not None),
+        None,
+    ) or next(
+        (tr for tr in plan.transfers if tr.kind == "directb2s" and tr.source is not None),
+        None,
+    )
     b2s_is_parked = bool(b2s_tr is not None and (b2s_tr.note or "").startswith("restored from"))
     b2s_dmd_hidden = bool(
         cabinet.b2s_hide_dmd_roms
@@ -1215,11 +1239,12 @@ def _table_file_transfers(
                     force_update=True,
                 )
 
-        # Never hardlink a .directb2s that we patch in the 10.9 destination (primary OR PuP-Off fallback)
+        # Never hardlink a .directb2s that we patch in the 10.9 destination (primary OR PuP-Off fallback);
+        # .B2SPro files are never mutated (overlays go into .B2SPro.displays.xml), so they stay link-safe.
         if (
             sv_res.used_b2s_overlay
             or any(tr.kind == "directb2s_strip_overlay" for tr in sv_res.transfers)
-        ) and b2s_tr is not None:
+        ) and b2s_tr is not None and not is_b2spro_path(b2s_tr.dest):
             b2s_tr.kind = "directb2s_mutable"
 
         # Add planned transfers & warnings (skip plain-mode removals unless force_dmd_ini or duplicate-BG B2S fix)
@@ -1267,10 +1292,15 @@ def _table_file_transfers(
                 "3-screen B2S",
                 force_update=bool(cabinet.force_dmd_ini) or ini_needs_b2s_scoreview_fix(ini_dest),
             )
+            b2s_target_desc = (
+                b2spro_displays_xml_path(b2s_tr.dest).name
+                if is_b2spro_path(b2s_tr.dest)
+                else f"migrated {b2s_tr.dest.name}"
+            )
             plan.warnings.append(
                 f"detected 3-screen B2S ({b2s_dmd_img_size[0]}x{b2s_dmd_img_size[1]}): "
-                f"embedded VPX 10.9 <DMD Target=\"ScoreView\"> overlay in migrated "
-                f"{b2s_tr.dest.name} and set Priority.B2S=40 in {plan.stem}.ini (ignored Popper Menu video)"
+                f"embedded VPX 10.9 <DMD Target=\"ScoreView\"> overlay in "
+                f"{b2s_target_desc} and set Priority.B2S=40 in {plan.stem}.ini (ignored Popper Menu video)"
             )
         elif sv_res.used_nix:
             nix_planned = True
@@ -1461,9 +1491,27 @@ def _table_file_transfers(
             "Migrated from B2STableSettings.xml",
             "B2STableSettings.xml",
         )
-        plan.warnings.append(
-            f"migrated B2STableSettings.xml overrides to {plan.stem}.ini [Plugin.B2S] ({b2s_desc})"
+        write_b2spro_ini = bool(
+            (b2s_tr is not None and is_b2spro_path(b2s_tr.dest))
+            or cabinet.b2spro_active
+            or (cabinet.vpx109_ini_check is not None and cabinet.vpx109_ini_check.b2spro_active)
+            or is_b2spro_enabled_in_ini(cabinet.vpx109_ini_path)
         )
+        if write_b2spro_ini:
+            _apply_table_ini_section(
+                "Plugin.B2SPro",
+                b2s_rom_override,
+                b2s_desc,
+                "Migrated from B2STableSettings.xml",
+                "B2STableSettings.xml",
+            )
+            plan.warnings.append(
+                f"migrated B2STableSettings.xml overrides to {plan.stem}.ini [Plugin.B2S] and [Plugin.B2SPro] ({b2s_desc})"
+            )
+        else:
+            plan.warnings.append(
+                f"migrated B2STableSettings.xml overrides to {plan.stem}.ini [Plugin.B2S] ({b2s_desc})"
+            )
 
     if cabinet.vpm_rom_registry:
         for candidate in (plan.rom, plan.base_rom):
@@ -1574,14 +1622,16 @@ def _find_parked_backglasses(
     # Auto mode: sniff candidate sidecars for DirectB2S XML header.
     skip_exts = SIDECAR_SUFFIXES | {".vpx", ".pov"}
     b2s_prefix = f"{stem_cf}.directb2s."
+    b2spro_prefix = f"{stem_cf}.b2spro."
+    b2spro_displays_name = f"{stem_cf}{B2SPRO_DISPLAYS_SUFFIX}"
     for name, path in sorted(cabinet.cache.list(plan.vpx.parent).items()):
         if not path.is_file():
             continue
         ext = path.suffix.casefold()
-        if ext == ".directb2s" or ext == ".vpx":
+        if ext in {".directb2s", ".b2spro", ".vpx"} or name == b2spro_displays_name:
             continue
         is_exact_stem = Path(name).stem.casefold() == stem_cf and ext not in skip_exts
-        is_b2s_suffixed = name.startswith(b2s_prefix)
+        is_b2s_suffixed = name.startswith(b2s_prefix) or name.startswith(b2spro_prefix)
         if not (is_exact_stem or is_b2s_suffixed):
             continue
         if is_directb2s_file(path):
@@ -2671,7 +2721,9 @@ class Cabinet:
     vpx109_display_ids: dict[tuple[int, int], str] = field(default_factory=dict)
     screenres_summary: str | None = None
     dof_check: DofCheckResult | None = None
+    vpx109_ini_path: Path | None = None
     vpx109_ini_check: Vpx109IniCheckResult | None = None
+    b2spro_active: bool = False
     vpm_rom_registry: dict[str, VpmRegistryOverride] = field(default_factory=dict)
     vpreg_storages: dict[str, tuple[str, dict[str, bytes]]] = field(default_factory=dict)
     pup_audio_cache: dict[str, set[str]] = field(default_factory=dict)
@@ -2811,6 +2863,12 @@ class Cabinet:
         )
         scan_root_path = Path(args.scan_root) if getattr(args, "scan_root", None) else None
         is_backup = _is_backup_source(layout.vpx_root, scan_root_path)
+        has_b2spro_src = False
+        if not media_only and layout.tables.is_dir():
+            has_b2spro_src = any(
+                name.endswith(".b2spro") and path.is_file()
+                for name, path in cache.list(layout.tables).items()
+            )
         vpx109_ini_res = (
             None
             if media_only
@@ -2823,7 +2881,12 @@ class Cabinet:
                 off_cabinet=is_backup,
                 cabinet_profile=cabinet_profile,
                 nixie_layout_folder=resolved_nixie_folder,
+                has_b2spro_tables=has_b2spro_src,
             )
+        )
+        b2spro_active = bool(
+            (vpx109_ini_res is not None and vpx109_ini_res.b2spro_active)
+            or is_b2spro_enabled_in_ini(detected_vpx109_ini)
         )
         raw_pac_key = getattr(args, "pac_key", None)
         dmd_ini_path = layout.vpinmame / "DmdDevice.ini"
@@ -2898,7 +2961,9 @@ class Cabinet:
             pac_key=resolved_pac_key,
             pac_key_source=resolved_pac_source,
             pac_converter=pac_conv_path,
+            vpx109_ini_path=detected_vpx109_ini,
             vpx109_ini_check=vpx109_ini_res,
+            b2spro_active=b2spro_active,
             vpm_rom_registry={} if media_only else load_vpinmame_rom_registry(),
             rom_overrides=(
                 dict(args._config_overrides.rom_overrides)

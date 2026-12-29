@@ -2176,6 +2176,135 @@
   document.getElementById('btn-popper-cancel').addEventListener('click', () => {
     document.getElementById('popper-modal').classList.remove('open');
   });
+
+  function renderPopperScriptStatus(res) {
+    const statusEl = document.getElementById('popper-script-status');
+    const applyBtn = document.getElementById('btn-popper-script-apply');
+    const copyBtn = document.getElementById('btn-popper-script-copy');
+    const textEl = document.getElementById('popper-script-text');
+    if (textEl) textEl.value = res.script || '';
+    if (copyBtn) copyBtn.disabled = !res.script;
+
+    const emuLabel = res.emu_name || 'Visual Pinball X 10.9';
+    const emuSuffix = res.emu_id != null ? ` (ID ${res.emu_id})` : '';
+    let msg = '';
+    let color = 'var(--muted)';
+    if (!res.has_db) {
+      msg = 'PUPDatabase.db is not configured — copy the launch script below into PinUP Popper Setup manually, or set PUPDatabase.db in Settings.';
+    } else if (res.emu_missing) {
+      msg = `VPX 10.9 emulator not found in PUPDatabase.db yet — run "Add to Popper 10.9" first, or copy the launch script below manually.`;
+      color = 'var(--warn)';
+    } else if (res.updated) {
+      msg = `Updated LaunchScript for "${emuLabel}"${emuSuffix} in PUPDatabase.db.${res.backup_path ? ` Backup: ${res.backup_path}` : ''}`;
+      color = 'var(--ok)';
+    } else if (res.already_up_to_date) {
+      msg = `LaunchScript for "${emuLabel}"${emuSuffix} in PUPDatabase.db is already up to date.`;
+      color = 'var(--ok)';
+    } else {
+      msg = `Ready to update LaunchScript for "${emuLabel}"${emuSuffix} in PUPDatabase.db (backs up DB first).`;
+    }
+    if (res.note) {
+      msg = msg ? `${msg} (${res.note})` : String(res.note);
+    }
+    if (statusEl) {
+      statusEl.textContent = msg;
+      statusEl.style.color = color;
+    }
+    if (applyBtn) {
+      const canApply = Boolean(res.has_db && !res.emu_missing && !res.already_up_to_date);
+      applyBtn.style.display = canApply ? '' : 'none';
+      applyBtn.disabled = !canApply;
+    }
+  }
+
+  async function openPopperLaunchScriptModal() {
+    hideBanner();
+    const modal = document.getElementById('popper-script-modal');
+    const statusEl = document.getElementById('popper-script-status');
+    const textEl = document.getElementById('popper-script-text');
+    const applyBtn = document.getElementById('btn-popper-script-apply');
+    const copyBtn = document.getElementById('btn-popper-script-copy');
+    if (!modal) return;
+    if (statusEl) {
+      statusEl.textContent = 'Loading Popper 10.9 launch script…';
+      statusEl.style.color = 'var(--muted)';
+    }
+    if (textEl) textEl.value = '';
+    if (copyBtn) copyBtn.disabled = true;
+    if (applyBtn) {
+      applyBtn.style.display = 'none';
+      applyBtn.disabled = true;
+    }
+    modal.classList.add('open');
+    try {
+      const res = await api('/api/popper/launch-script', {
+        method: 'POST',
+        body: JSON.stringify({ dry_run: true }),
+      });
+      renderPopperScriptStatus(res);
+    } catch (err) {
+      if (statusEl) {
+        statusEl.textContent = err.message;
+        statusEl.style.color = 'var(--err)';
+      }
+      showBanner(err.message, 'err');
+    }
+  }
+
+  document.getElementById('btn-popper-launch-script')?.addEventListener('click', openPopperLaunchScriptModal);
+  document.getElementById('btn-popper-script-close')?.addEventListener('click', () => {
+    document.getElementById('popper-script-modal')?.classList.remove('open');
+  });
+  document.getElementById('popper-script-modal')?.addEventListener('click', (ev) => {
+    if (ev.target && ev.target.id === 'popper-script-modal') {
+      ev.target.classList.remove('open');
+    }
+  });
+  document.getElementById('btn-popper-script-copy')?.addEventListener('click', async () => {
+    const textEl = document.getElementById('popper-script-text');
+    const txt = (textEl && textEl.value) || '';
+    if (!txt) return;
+    let copied = false;
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        await navigator.clipboard.writeText(txt);
+        copied = true;
+      }
+    } catch (_e) {}
+    if (!copied && textEl) {
+      try {
+        textEl.focus();
+        textEl.select();
+        copied = document.execCommand('copy');
+      } catch (_e) {}
+    }
+    if (copied) {
+      showBanner('Copied PinUP Popper 10.9 launch script to clipboard.', 'ok');
+    } else {
+      showBanner('Could not copy automatically — select the script text and press Ctrl+C / Cmd+C.', 'warn');
+    }
+  });
+  document.getElementById('btn-popper-script-apply')?.addEventListener('click', async () => {
+    hideBanner();
+    const applyBtn = document.getElementById('btn-popper-script-apply');
+    if (applyBtn) applyBtn.disabled = true;
+    try {
+      const res = await api('/api/popper/launch-script', {
+        method: 'POST',
+        body: JSON.stringify({ dry_run: false }),
+      });
+      renderPopperScriptStatus(res);
+      showBanner(
+        res.already_up_to_date
+          ? `Popper launch script for "${res.emu_name || 'Visual Pinball X 10.9'}" is already up to date.`
+          : `Updated Popper launch script for "${res.emu_name || 'Visual Pinball X 10.9'}"${res.backup_path ? ` (backup: ${res.backup_path})` : ''}.`,
+        'ok'
+      );
+    } catch (err) {
+      showBanner(err.message, 'err');
+      if (applyBtn) applyBtn.disabled = false;
+    }
+  });
   document.getElementById('btn-popper-go').addEventListener('click', async () => {
     hideBanner();
     const btnGo = document.getElementById('btn-popper-go');
@@ -2484,6 +2613,7 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
       document.getElementById('vps-match-modal')?.classList.remove('open');
       document.getElementById('install-preview-modal')?.classList.remove('open');
       document.getElementById('media-sync-modal')?.classList.remove('open');
+      document.getElementById('popper-script-modal')?.classList.remove('open');
       document.getElementById('fs-modal')?.classList.remove('open');
       const dmdModal = document.getElementById('m109-dmd-pos-modal');
       if (dmdModal && dmdModal.classList.contains('open')) {
@@ -2823,11 +2953,13 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
     // Update live Bulk Actions menu counts
     const fixable = targets.filter((t) => t.needs_attention && !m109IsPathOnlyWarn(t) && !m109IsPacOnlyWarn(t)).length;
     const b2sNeed = targets.filter((t) => t.b2s_overlay_state === 'eligible' || t.b2s_overlay_state === 'needs_reapply').length;
+    const b2sProSyncCnt = targets.filter((t) => t.b2s_needs_pro_ini_sync).length;
     const notPop = m109Tables.filter((t) => t.in_popper_109 === false).length;
     const pacCnt = targets.filter((t) => t.has_pac_only).length;
     const setTxt = (id, s) => { const x = document.getElementById(id); if (x) x.textContent = s; };
     setTxt('m109-bulk-cnt-attn', fixable > 0 ? `(${fixable})` : '(0)');
     setTxt('m109-bulk-cnt-b2s', b2sNeed > 0 ? `(${b2sNeed})` : '');
+    setTxt('m109-bulk-cnt-b2spro', b2sProSyncCnt > 0 ? `(${b2sProSyncCnt})` : '');
     setTxt('m109-bulk-cnt-pop', notPop > 0 ? `(${notPop} new)` : '');
     setTxt('m109-bulk-cnt-pac', pacCnt > 0 ? `(${pacCnt})` : '(0)');
   }
@@ -3062,6 +3194,9 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
         : (tbl.uses_vpinmame ? '<span class="badge b-split">PinMAME</span>' : '<span class="badge b-empty">Original DMD</span>'));
     const colorBadge = tbl.has_colorization
       ? `<span class="badge b-ok">Colorized (${esc((tbl.colorization_kind || 'altcolor').toUpperCase())})</span>`
+      : '';
+    const b2sProBadge = tbl.b2s_is_pro
+      ? '<span class="badge b-popper" title="B2S Pro backglass (.B2SPro — DMD positions saved in .B2SPro.displays.xml)">B2SPro</span>'
       : '';
     const popBadge = tbl.in_popper_109 === true
       ? '<span class="badge b-popper">In Popper 10.9</span>'
@@ -3299,6 +3434,9 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
     } else if (tbl.b2s_overlay_state === 'eligible' || tbl.b2s_overlay_state === 'needs_reapply') {
       quickBtns += ` <button type="button" class="btn-sm" id="insp-btn-b2s-add">Apply B2S Overlay&hellip;</button>`;
     }
+    if (tbl.b2s_needs_pro_ini_sync) {
+      quickBtns += ` <button type="button" class="btn-sm" id="insp-btn-sync-b2spro">Sync &rarr; [Plugin.B2SPro]&hellip;</button>`;
+    }
     if (tbl.has_pac_only) {
       quickBtns += ` <button type="button" class="btn-sm" id="insp-btn-pac-foot">Convert .pac&hellip;</button>`;
     }
@@ -3521,6 +3659,7 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
         <div class="insp-meta">
           <code>${esc(tbl.rom || 'no ROM')}</code>
           ${typeBadge}
+          ${b2sProBadge}
           ${colorBadge}
           ${infoBadge}
           ${popBadge}
@@ -3772,10 +3911,25 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
       });
     });
     panel.querySelector('#insp-btn-b2s-rm')?.addEventListener('click', () => {
-      openM109Preview(`Remove 3-Screen B2S Overlay ("${tbl.stem}")`, 'Strips migrator-embedded <DMD> block and restores original bytes.', '/api/manage109/b2s-overlays', { action: 'remove', stems: [tbl.stem] }, true);
+      const rmDesc = tbl.b2s_is_pro
+        ? 'Removes the migrator ScoreView DMD entry from .B2SPro.displays.xml (never modifies the .B2SPro file).'
+        : 'Strips migrator-embedded <DMD> block and restores original bytes.';
+      openM109Preview(`Remove 3-Screen B2S Overlay ("${tbl.stem}")`, rmDesc, '/api/manage109/b2s-overlays', { action: 'remove', stems: [tbl.stem] }, true);
     });
     panel.querySelector('#insp-btn-b2s-add')?.addEventListener('click', () => {
-      openM109Preview(`Apply 3-Screen B2S Overlay ("${tbl.stem}")`, 'Embeds <DMD Target="ScoreView"> in 10.9 .directb2s and activates 3-Screen B2S ScoreView.', '/api/manage109/display', buildM109FixPayload([tbl]), false);
+      const addDesc = tbl.b2s_is_pro
+        ? 'Writes ScoreView DMD position into .B2SPro.displays.xml (without modifying .directb2s) and activates 3-Screen B2S ScoreView.'
+        : 'Embeds <DMD Target="ScoreView"> in 10.9 .directb2s and activates 3-Screen B2S ScoreView.';
+      openM109Preview(`Apply 3-Screen B2S Overlay ("${tbl.stem}")`, addDesc, '/api/manage109/display', buildM109FixPayload([tbl]), false);
+    });
+    panel.querySelector('#insp-btn-sync-b2spro')?.addEventListener('click', () => {
+      openM109Preview(
+        `Sync [Plugin.B2S] -> [Plugin.B2SPro] ("${tbl.stem}")`,
+        'Mirrors per-table [Plugin.B2S] overrides into [Plugin.B2SPro] (keeps [Plugin.B2S] intact).',
+        '/api/manage109/sync-b2spro-inis',
+        { stems: [tbl.stem] },
+        true
+      );
     });
 
     const submitM109RomAlias = async (scriptRom, targetRom, triggerBtn) => {
@@ -3880,6 +4034,7 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
         subBits.push(`<span class="badge b-warn" title="${esc(offerTip)}">ROM Alias</span>`);
       }
       if (t.has_pac_only) subBits.push('<span class="badge b-warn">.pac</span>');
+      if (t.b2s_is_pro) subBits.push('<span class="badge b-popper" title="B2S Pro backglass (.B2SPro)">B2SPro</span>');
       if ((t.long_path_count || 0) > 0) subBits.push('<span class="badge b-warn">260+ path</span>');
       if (t.vps_status && t.vps_status.matched_update_available) {
         const uVer = (t.vps_status.matched_update && t.vps_status.matched_update.version)
@@ -4055,11 +4210,17 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
         const det = (res.result && res.result.details) || [];
         const cnt = (res.result && res.result.counts) || {};
         const actionable = (cnt.applied || 0) + (cnt.removed || 0);
+        const isIniSync = endpoint === '/api/manage109/sync-b2spro-inis';
+        const emptyMsg = isIniSync
+          ? 'No [Plugin.B2S] overrides need mirroring into [Plugin.B2SPro] on the selected tables.'
+          : 'No 3-screen B2S overlays to change on the selected tables.';
         const lines = det.length
           ? `<ul class="xfer-list">${det.map((d) => `<li>${esc(d)}</li>`).join('')}</ul>`
-          : '<div class="muted">No 3-screen B2S overlays to change on the selected tables.</div>';
-        document.getElementById('m109-modal-details').innerHTML =
-          `<div>Applied/Planned: <strong>${cnt.applied || 0}</strong> &middot; Removed: <strong>${cnt.removed || 0}</strong> &middot; Already present: ${cnt.already_present || 0} &middot; Skipped: ${cnt.skipped || 0}</div>` + lines;
+          : `<div class="muted">${emptyMsg}</div>`;
+        const summaryHtml = isIniSync
+          ? `<div>To sync: <strong>${cnt.applied || 0}</strong> &middot; Skipped: ${cnt.skipped || 0} &middot; Errors: ${cnt.errors || 0}</div>`
+          : `<div>Applied/Planned: <strong>${cnt.applied || 0}</strong> &middot; Removed: <strong>${cnt.removed || 0}</strong> &middot; Already present: ${cnt.already_present || 0} &middot; Skipped: ${cnt.skipped || 0}</div>`;
+        document.getElementById('m109-modal-details').innerHTML = summaryHtml + lines;
         goBtn.disabled = actionable === 0;
       } else {
         const tbls = (res.result && res.result.tables) || [];
@@ -4218,6 +4379,11 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
         const stems = targets.filter((t) => t.b2s_overlay_state === 'active').map((t) => t.stem);
         if (!stems.length) { showBanner('No removable migrator B2S overlays on selected tables.', 'info'); return; }
         openM109Preview(`Remove 3-Screen B2S Overlays (${stems.length})`, 'Strips migrator-embedded <DMD> blocks and restores exact original bytes.', '/api/manage109/b2s-overlays', { action: 'remove', stems }, true);
+      } else if (act === 'sync-b2spro-inis') {
+        const needStems = targets.filter((t) => t.b2s_needs_pro_ini_sync).map((t) => t.stem);
+        const stems = needStems.length ? needStems : targets.map((t) => t.stem);
+        if (!stems.length) { showBanner('No tables targeted for [Plugin.B2SPro] INI sync.', 'info'); return; }
+        openM109Preview(`Mirror [Plugin.B2S] -> [Plugin.B2SPro] INIs (${stems.length})`, 'Mirrors per-table [Plugin.B2S] overrides into [Plugin.B2SPro] in <Table>.ini (keeps [Plugin.B2S] intact).', '/api/manage109/sync-b2spro-inis', { stems }, true);
       } else if (act === 'media-sync-2way') {
         const stems = targets.map((t) => t.stem);
         if (!stems.length) { showBanner('No tables targeted for media sync.', 'info'); return; }
@@ -4229,6 +4395,8 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
       } else if (act === 'popper-add') {
         document.getElementById('popper-modal').classList.add('open');
         loadPopperPreview();
+      } else if (act === 'popper-launch-script') {
+        openPopperLaunchScriptModal();
       } else if (act === 'convert-pac') {
         const stems = targets.filter((t) => t.has_pac_only).map((t) => t.stem);
         if (!stems.length) { showBanner('No encrypted .pac files found on selected tables.', 'info'); return; }
@@ -5607,7 +5775,11 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
       if (res.scan) renderM109Table(res.scan);
       const cnt = (res.result && res.result.counts) || {};
       if (isB2s) {
-        showBanner(`B2S overlays complete (applied: ${cnt.applied || 0}, removed: ${cnt.removed || 0}, errors: ${cnt.errors || 0}).`, (cnt.errors || 0) ? 'warn' : 'ok');
+        if (endpoint === '/api/manage109/sync-b2spro-inis') {
+          showBanner(`Synced [Plugin.B2S] -> [Plugin.B2SPro] INIs (applied: ${cnt.applied || 0}, skipped: ${cnt.skipped || 0}, errors: ${cnt.errors || 0}).`, (cnt.errors || 0) ? 'warn' : 'ok');
+        } else {
+          showBanner(`B2S overlays complete (applied: ${cnt.applied || 0}, removed: ${cnt.removed || 0}, errors: ${cnt.errors || 0}).`, (cnt.errors || 0) ? 'warn' : 'ok');
+        }
       } else {
         showBanner(
           `Updated 10.9 tables (copied: ${cnt.copied || 0}, created: ${cnt.created || 0}, updated: ${cnt.updated || 0}, extracted: ${cnt.extracted || 0}, removed: ${cnt.removed || 0}, failed: ${cnt.failed || 0}).`,
@@ -6402,6 +6574,8 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
     ['vpx', 'VPX Table (.vpx)'],
     ['vpu_patch', 'VPU Patch (.dif)'],
     ['b2s', 'Backglass (.directb2s)'],
+    ['b2spro', 'Backglass (B2SPro)'],
+    ['b2spro_displays', 'B2SPro DMD Position'],
     ['rom', 'ROM (.zip)'],
     ['pup_pack', 'PuP-Pack'],
     ['altcolor', 'AltColor'],

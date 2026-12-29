@@ -90,6 +90,9 @@ jobs:
             New-Item -ItemType Directory -Force -Path "$destRoot\tools" | Out-Null
             Copy-Item -Path "tools\pac_convert.py" -Destination "$destRoot\tools\pac_convert.py" -Force
             Copy-Item -Path "tools\PAC_CONVERT_LICENSE.txt" -Destination "$destRoot\tools\PAC_CONVERT_LICENSE.txt" -Force
+            New-Item -ItemType Directory -Force -Path "$destRoot\scripts" | Out-Null
+            Copy-Item -Path "scripts\vpx109_altmode_launch.bat" -Destination "$destRoot\scripts\vpx109_altmode_launch.bat" -Force
+            Copy-Item -Path "scripts\README.md" -Destination "$destRoot\scripts\README.md" -Force
           }
 
           Expand-Archive -Path "build\python-embed.zip" -DestinationPath "$portableDir\python" -Force

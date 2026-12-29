@@ -1260,6 +1260,70 @@ def run_ui_self_test() -> int:
                 assert len(popen_calls) == 2, f"Path traversal must never launch: {popen_calls}"
 
             state.paths["vpx109_exe"] = orig_vpx109_exe_setting
+
+            # 9e. POST /api/popper/launch-script (dry_run=True + dry_run=False)
+            ls_conn = sqlite3.connect(str(popper_db))
+            try:
+                ls_conn.execute(
+                    "UPDATE Emulators SET LaunchScript = ? WHERE EmuName = ?",
+                    ('START /min "" VPinballX_BGFX64.exe -play "[GAMEFULLNAME]"', core.DEFAULT_POPPER_109_EMU_NAME),
+                )
+                ls_conn.commit()
+            finally:
+                ls_conn.close()
+            ls_dry = post_json("/api/popper/launch-script", {"dry_run": True})
+            assert ls_dry["has_db"] is True, ls_dry
+            assert ls_dry["updated"] is False and ls_dry["already_up_to_date"] is False, ls_dry
+            assert "-TableIni" in ls_dry["script"] and "Plugin.PUP=0" in ls_dry["script"]
+            ls_apply = post_json("/api/popper/launch-script", {"dry_run": False})
+            assert ls_apply["has_db"] is True and ls_apply["updated"] is True, ls_apply
+            assert ls_apply["backup_path"] and Path(ls_apply["backup_path"]).is_file(), ls_apply
+            ls_again = post_json("/api/popper/launch-script", {"dry_run": True})
+            assert ls_again["already_up_to_date"] is True, ls_again
+
+            # 9f. POST /api/manage109/sync-b2spro-inis (dry_run=True + dry_run=False) + .B2SPro scan flags
+            pro_tbl_dir = dest_dir / play_stem
+            pro_b2s = pro_tbl_dir / f"{play_stem}.B2SPro"
+            pro_ini = pro_tbl_dir / f"{play_stem}.ini"
+            orig_pro_ini = pro_ini.read_text(encoding="utf-8") if pro_ini.is_file() else None
+            pro_b2s.write_text("<DirectB2SData></DirectB2SData>", encoding="utf-8")
+            pro_ini.write_text(
+                "[Plugin.B2S]\nUpgradedSegmentRendering = 1\nShowGrill = 0\n",
+                encoding="utf-8",
+            )
+            try:
+                scan_pro = post_json("/api/manage109/scan", {"dest_tables": str(dest_dir), "force_full": True})
+                pro_row = next(t for t in scan_pro["tables"] if t["stem"] == play_stem)
+                assert pro_row["b2s_is_pro"] is True, pro_row
+                assert pro_row["b2s_needs_pro_ini_sync"] is True, pro_row
+
+                sync_dry = post_json(
+                    "/api/manage109/sync-b2spro-inis",
+                    {"stems": [play_stem], "dry_run": True},
+                )
+                assert sync_dry["dry_run"] is True, sync_dry
+                assert sync_dry["result"]["counts"]["applied"] == 1, sync_dry
+                assert "[Plugin.B2SPro]" not in pro_ini.read_text(encoding="utf-8")
+
+                sync_exec = post_json(
+                    "/api/manage109/sync-b2spro-inis",
+                    {"stems": [play_stem], "dry_run": False},
+                )
+                assert sync_exec["dry_run"] is False, sync_exec
+                assert sync_exec["result"]["counts"]["applied"] == 1, sync_exec
+                pro_ini_vals = core.read_ini_values(pro_ini)
+                assert pro_ini_vals["plugin.b2spro"]["upgradedsegmentrendering"] == "1"
+                assert pro_ini_vals["plugin.b2spro"]["showgrill"] == "0"
+                assert pro_ini_vals["plugin.b2s"]["showgrill"] == "0"
+                assert "scan" in sync_exec
+                pro_row_after = next(t for t in sync_exec["scan"]["tables"] if t["stem"] == play_stem)
+                assert pro_row_after["b2s_needs_pro_ini_sync"] is False, pro_row_after
+            finally:
+                pro_b2s.unlink(missing_ok=True)
+                if orig_pro_ini is None:
+                    pro_ini.unlink(missing_ok=True)
+                else:
+                    pro_ini.write_text(orig_pro_ini, encoding="utf-8")
         finally:
             httpd.shutdown()
             httpd.server_close()

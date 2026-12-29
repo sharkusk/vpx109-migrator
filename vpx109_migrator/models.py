@@ -170,7 +170,11 @@ MEDIA_TYPES = {
 # FullDMD / Menu (16:9 full-screen ScoreView backgrounds) take precedence over narrow 4:1 DMD clips.
 SCOREVIEW_BROWSING_FOLDERS = ("scoreview", "fulldmd", "menu", "dmd")
 
-SIDECAR_SUFFIXES = {".directb2s", ".ini", ".res", ".info", ".vbs", ".pdf", ".png", ".txt", ".jpg"}
+SIDECAR_SUFFIXES = {".directb2s", ".b2spro", ".ini", ".res", ".info", ".vbs", ".pdf", ".png", ".txt", ".jpg"}
+
+B2S_BACKGLASS_SUFFIXES: tuple[str, ...] = (".b2spro", ".directb2s")
+
+B2SPRO_DISPLAYS_SUFFIX = ".b2spro.displays.xml"
 
 AUDIO_EXT = {".mp3", ".ogg", ".wav", ".wma", ".flac"}
 

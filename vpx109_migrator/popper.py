@@ -479,7 +479,25 @@ MIGRATION_STATE_FILENAME = "migration_state.json"
 VPX109_POPPER_LAUNCH_SCRIPT = (
     'START "" "[STARTDIR]Launch\\VPXSTARTER.exe" 30 10 60 "Visual Pinball Player" 2\r\n'
     'CD /d "[DIREMU]"\r\n'
-    'START /min "" VPinballX_BGFX64.exe -play "[GAMEFULLNAME]"\r\n'
+    '\r\n'
+    'SET "VPXARGS="\r\n'
+    'SET "ALT_PATCH="\r\n'
+    'IF /I "[ALTMODE]"=="backglass" SET "ALT_PATCH=Plugin.PUP=0"\r\n'
+    'IF /I "[ALTMODE]"=="origsound" SET "ALT_PATCH=Plugin.AltSound=0;Plugin.PUP=0"\r\n'
+    'IF /I "[ALTMODE]"=="altsound"  SET "ALT_PATCH=Plugin.AltSound=1"\r\n'
+    '\r\n'
+    'IF NOT DEFINED ALT_PATCH GOTO :LAUNCH\r\n'
+    '\r\n'
+    'SET "VPX_FILE=[GAMEFULLNAME]"\r\n'
+    'SET "ALT_INI=%TEMP%\\VPinballX_altmode_table.ini"\r\n'
+    '\r\n'
+    '''powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "$src=[System.IO.Path]::ChangeExtension($env:VPX_FILE,'.ini'); $dst=$env:ALT_INI; $lines=if(Test-Path -LiteralPath $src){[System.IO.File]::ReadAllLines($src)}else{@()}; foreach($kv in ($env:ALT_PATCH -split ';')){ $s,$v=$kv -split '='; $hdr='['+$s+']'; $in=$false; $sec=$false; $done=$false; $out=@(); foreach($l in $lines){ $t=$l.Trim(); if($t -match '^\\[.*\\]$'){ if($in -and -not $done){ $out+=('Enable = '+$v); $done=$true }; $in=($t -ieq $hdr); if($in){ $sec=$true }; $out+=$l } elseif($in -and $t -match '^Enable\\s*='){ $out+=('Enable = '+$v); $done=$true } else { $out+=$l } }; if($in -and -not $done){ $out+=('Enable = '+$v); $done=$true }; if(-not $sec){ $out+=''; $out+=$hdr; $out+=('Enable = '+$v) }; $lines=$out }; [System.IO.File]::WriteAllLines($dst, [string[]]$lines, [System.Text.UTF8Encoding]::new($false))"'''
+    '\r\n'
+    '\r\n'
+    'IF EXIST "%ALT_INI%" SET VPXARGS=-TableIni "%ALT_INI%"\r\n'
+    '\r\n'
+    ':LAUNCH\r\n'
+    'START /min "" VPinballX_BGFX64.exe %VPXARGS% -play "[GAMEFULLNAME]"\r\n'
 )
 
 VPX109_POPPER_POST_SCRIPT = (
@@ -1173,6 +1191,82 @@ def execute_popper_add_109(
     finally:
         conn.close()
     return import_plan
+
+
+def update_popper_109_launch_script(
+    database: Path,
+    *,
+    dest_tables: Path | None = None,
+    emu_name: str = DEFAULT_POPPER_109_EMU_NAME,
+    dry_run: bool = False,
+) -> dict[str, Any]:
+    """Upgrade an existing VPX 10.9 Popper emulator's ``LaunchScript`` to the ``[ALTMODE]`` script."""
+
+    if not database.is_file():
+        raise ValueError(f"Popper database not found: {database}")
+
+    try:
+        ro_conn = sqlite3.connect(database.as_uri() + "?mode=ro", uri=True)
+    except sqlite3.Error:
+        ro_conn = sqlite3.connect(str(database))
+    try:
+        if not _db_has_table(ro_conn, "Emulators"):
+            raise ValueError("Database does not contain PinUP Popper Emulators table.")
+        emu109, _ = _find_vpx_emulators(ro_conn, dest_tables, emu_name=emu_name)
+        if emu109 is None:
+            raise ValueError("Visual Pinball X 10.9 emulator not found in PUPDatabase.db.")
+        emu_id, emu_label = emu109
+        emu_cols = {c.casefold(): c for c in _db_table_columns(ro_conn, "Emulators")}
+        ls_col = emu_cols.get("launchscript")
+        if ls_col is None:
+            raise ValueError("Emulators table is missing LaunchScript column.")
+        row = ro_conn.execute(
+            f'SELECT "{ls_col}" FROM Emulators WHERE EMUID = ?',
+            (emu_id,),
+        ).fetchone()
+        cur_script = str(row[0] or "") if row else ""
+    finally:
+        ro_conn.close()
+
+    already_up_to_date = "-TableIni" in cur_script and "Plugin.PUP=0" in cur_script
+    if dry_run or already_up_to_date:
+        return {
+            "updated": False,
+            "already_up_to_date": already_up_to_date,
+            "emu_id": emu_id,
+            "emu_name": emu_label,
+            "script": VPX109_POPPER_LAUNCH_SCRIPT,
+            "backup_path": "",
+        }
+
+    running = is_popper_running()
+    if running:
+        raise RuntimeError(
+            f"Close PinUP Popper before modifying PUPDatabase.db (running: {', '.join(running)})."
+        )
+
+    backup_path = backup_popper_db(database)
+    conn = sqlite3.connect(str(database))
+    try:
+        with conn:
+            conn.execute(
+                f'UPDATE Emulators SET "{ls_col}" = ? WHERE EMUID = ?',
+                (VPX109_POPPER_LAUNCH_SCRIPT, emu_id),
+            )
+        integrity = conn.execute("PRAGMA integrity_check").fetchone()
+        if not integrity or str(integrity[0]).casefold() != "ok":
+            raise RuntimeError(f"SQLite integrity check failed after write: {integrity}")
+    finally:
+        conn.close()
+
+    return {
+        "updated": True,
+        "already_up_to_date": False,
+        "emu_id": emu_id,
+        "emu_name": emu_label,
+        "script": VPX109_POPPER_LAUNCH_SCRIPT,
+        "backup_path": str(backup_path),
+    }
 
 
 def migration_state_path(dest_tables: Path) -> Path:

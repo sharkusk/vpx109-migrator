@@ -48,13 +48,18 @@ from ..discovery import (
 )
 from ..displays import (
     B2S_OVERLAY_SIDECAR_SUFFIX,
+    B2SPRO_SETTINGS_KEYS,
     DisplayMonitor,
     INI_DELETE_KEY,
+    b2spro_displays_xml_path,
     build_scoreview_override,
+    detect_b2spro_plugin_installed,
     directb2s_dmd_info,
     extract_directb2s_dmd_image,
     find_ffmpeg,
     ini_section_matches,
+    is_b2spro_enabled_in_ini,
+    is_b2spro_path,
     keep_displays_media_folders,
     load_dmddevice_global_geometry,
     load_dmddevice_overrides,
@@ -66,6 +71,7 @@ from ..displays import (
     merge_ini_section,
     parse_b2s_table_settings_xml,
     parse_dmd_origin,
+    render_b2spro_displays_xml,
     render_nix_layout,
     resolve_cabinet_monitors,
     resolve_default_dmd_cutout,
@@ -77,6 +83,7 @@ from ..executor import (
     hardlink_execution_issue,
 )
 from ..manage109 import (
+    _read_b2s_dmd_rect,
     build_manage109_context,
     collect_cabinet_dmd_presets,
     execute_109_plans,
@@ -88,6 +95,7 @@ from ..manage109 import (
     plan_109_display_actions,
     resolve_109_dmd_preview_media,
     scan_109_tables,
+    sync_b2spro_table_inis,
 )
 from ..installer import (
     classify_staged_paths,
@@ -195,6 +203,7 @@ from ..planner import (
 )
 from ..popper import (
     PopperRecord,
+    VPX109_POPPER_LAUNCH_SCRIPT,
     build_table_info,
     default_retire_staging_root,
     execute_popper_add_109,
@@ -208,6 +217,7 @@ from ..popper import (
     restore_retired_table,
     save_last_scan_options,
     set_table_verification_state,
+    update_popper_109_launch_script,
 )
 from ..pup import (
     FULLDMD_PUP_MARKER,
@@ -6326,5 +6336,187 @@ def run_self_test() -> int:
         )
         exe_cfg = load_config_ini(exe_ini)
         assert exe_cfg.paths.get("vpx109_exe") == str(exe_explicit_file), exe_cfg.paths
+
+        # 33. Popper 10.9 [ALTMODE] LaunchScript + update_popper_109_launch_script
+        assert "-TableIni" in VPX109_POPPER_LAUNCH_SCRIPT
+        assert "Plugin.PUP=0" in VPX109_POPPER_LAUNCH_SCRIPT
+        ls_db = exe_root / "PUPDatabase_launchscript.db"
+        ls_conn = sqlite3.connect(str(ls_db))
+        try:
+            ls_conn.executescript(
+                """
+                CREATE TABLE Emulators (EMUID INTEGER PRIMARY KEY, EmuName TEXT, DirGames TEXT, LaunchScript TEXT);
+                """
+            )
+            ls_conn.execute(
+                "INSERT INTO Emulators VALUES (1, 'Visual Pinball X', ?, 'START old.exe')",
+                (str(exe_root / "VP108" / "Tables"),),
+            )
+            ls_conn.execute(
+                "INSERT INTO Emulators VALUES (2, 'Visual Pinball X 10.9', ?, 'START /min \"\" VPinballX_BGFX64.exe -play \"[GAMEFULLNAME]\"')",
+                (str(exe_dest),),
+            )
+            ls_conn.commit()
+        finally:
+            ls_conn.close()
+
+        ls_dry = update_popper_109_launch_script(ls_db, dest_tables=exe_dest, dry_run=True)
+        assert ls_dry["updated"] is False and ls_dry["already_up_to_date"] is False, ls_dry
+        assert ls_dry["emu_id"] == 2 and ls_dry["script"] == VPX109_POPPER_LAUNCH_SCRIPT, ls_dry
+
+        ls_apply = update_popper_109_launch_script(ls_db, dest_tables=exe_dest, dry_run=False)
+        assert ls_apply["updated"] is True and ls_apply["already_up_to_date"] is False, ls_apply
+        assert ls_apply["backup_path"] and Path(ls_apply["backup_path"]).is_file(), ls_apply
+
+        ls_chk_conn = sqlite3.connect(str(ls_db))
+        try:
+            cur_ls = ls_chk_conn.execute("SELECT LaunchScript FROM Emulators WHERE EMUID = 2").fetchone()[0]
+            assert cur_ls == VPX109_POPPER_LAUNCH_SCRIPT
+        finally:
+            ls_chk_conn.close()
+
+        ls_idem = update_popper_109_launch_script(ls_db, dest_tables=exe_dest, dry_run=False)
+        assert ls_idem["updated"] is False and ls_idem["already_up_to_date"] is True, ls_idem
+
+        # 34. .B2SPro end-to-end in manage109, _read_b2s_dmd_rect 3-step lookup, sync_b2spro_table_inis, & VPinballX.ini fixes
+        bpro_root = exe_root / "b2spro_root"
+        bpro_vpx_dir = bpro_root / "VP109"
+        bpro_tables = bpro_vpx_dir / "Tables"
+        bpro_tbl_dir = bpro_tables / "ProTestTable"
+        (bpro_vpx_dir / "plugins" / "b2spro").mkdir(parents=True, exist_ok=True)
+        bpro_tbl_dir.mkdir(parents=True, exist_ok=True)
+
+        bpro_ini_path = bpro_vpx_dir / "VPinballX.ini"
+        bpro_ini_path.write_text(
+            "[Plugin.B2S]\n"
+            "Enable = 1\n"
+            "UpgradedSegmentRendering = 1\n"
+            "ShowGrill = 0\n"
+            "UsedLEDType = 2\n",
+            encoding="utf-8",
+        )
+        assert detect_b2spro_plugin_installed(bpro_tables) is True
+        assert is_b2spro_enabled_in_ini(bpro_ini_path) is False
+
+        bpro_chk = inspect_vpx109_ini(bpro_ini_path, dest_tables=bpro_tables, has_b2spro_tables=True)
+        assert bpro_chk.b2spro_installed is True and bpro_chk.b2spro_active is False, bpro_chk
+        bpro_fix_map = {fx.id: fx for fx in bpro_chk.fixes}
+        assert "b2spro_enable" in bpro_fix_map and bpro_fix_map["b2spro_enable"].needs_fix is True
+        assert bpro_fix_map["b2spro_enable"].updates["Enable"] == "1"
+        assert bpro_fix_map["b2spro_enable"].updates["UpgradedSegmentRendering"] == "1"
+        assert bpro_fix_map["b2spro_enable"].updates["ShowGrill"] == "0"
+        assert bpro_fix_map["b2spro_enable"].updates["UsedLEDType"] == "2"
+        assert "b2s_disable_for_b2spro" in bpro_fix_map and bpro_fix_map["b2s_disable_for_b2spro"].needs_fix is True
+
+        _bak_bpro, _cnt_bpro = apply_vpx109_ini_fixes(
+            bpro_ini_path,
+            [bpro_fix_map["b2spro_enable"], bpro_fix_map["b2s_disable_for_b2spro"]],
+        )
+        assert is_b2spro_enabled_in_ini(bpro_ini_path) is True
+        bpro_ini_vals = read_ini_values(bpro_ini_path)
+        assert bpro_ini_vals["plugin.b2spro"]["enable"] == "1"
+        assert bpro_ini_vals["plugin.b2spro"]["upgradedsegmentrendering"] == "1"
+        assert bpro_ini_vals["plugin.b2spro"]["showgrill"] == "0"
+        assert bpro_ini_vals["plugin.b2s"]["enable"] == "0"
+
+        bpro_vpx = bpro_tbl_dir / "ProTestTable.vpx"
+        bpro_vpx.write_bytes(
+            build_compound_file(
+                {"GameStg": {"GameData": b'Const cGameName = "pro_100"\nLoadVPM "01560000", "WPC.VBS", 3.26\n'}}
+            )
+        )
+        bpro_png = (
+            b"\x89PNG\r\n\x1a\n"
+            + struct.pack(">I", 13)
+            + b"IHDR"
+            + struct.pack(">IIBBBBB", 800, 300, 8, 2, 0, 0, 0)
+            + b"\x00\x00\x00\x00"
+        )
+        bpro_bytes = (
+            f'<DirectB2SData><Images><DMDImage Value="{base64.b64encode(bpro_png).decode("ascii")}"/></Images></DirectB2SData>\n'
+        ).encode("utf-8")
+        bpro_file = bpro_tbl_dir / "ProTestTable.B2SPro"
+        bpro_file.write_bytes(bpro_bytes)
+        bpro_tbl_ini = bpro_tbl_dir / "ProTestTable.ini"
+        bpro_tbl_ini.write_text(
+            "[Plugin.B2S]\n"
+            "ShowGrill = 0\n"
+            "DualMode = 1\n",
+            encoding="utf-8",
+        )
+
+        # Verify _read_b2s_dmd_rect 3-step lookup order (.B2SPro.displays.xml > .B2SPro tail > .directb2s tail)
+        bpro_legacy_b2s = bpro_tbl_dir / "ProTestTable.directb2s"
+        bpro_legacy_b2s.write_text(
+            '<DirectB2SData><Displays><DMD Target="ScoreView" X="10" Y="20" W="300" H="100"/></Displays></DirectB2SData>',
+            encoding="utf-8",
+        )
+        assert _read_b2s_dmd_rect(bpro_file) == (10, 20, 300, 100)
+        bpro_file_with_tail = bpro_tbl_dir / "TailOnly.B2SPro"
+        bpro_file_with_tail.write_text(
+            '<DirectB2SData><Displays><DMD Target="ScoreView" X="30" Y="40" W="320" H="110"/></Displays></DirectB2SData>',
+            encoding="utf-8",
+        )
+        (bpro_tbl_dir / "TailOnly.directb2s").write_text(
+            '<DirectB2SData><Displays><DMD Target="ScoreView" X="1" Y="2" W="50" H="20"/></Displays></DirectB2SData>',
+            encoding="utf-8",
+        )
+        assert _read_b2s_dmd_rect(bpro_file_with_tail) == (30, 40, 320, 110)
+        bpro_tail_sidecar = b2spro_displays_xml_path(bpro_file_with_tail)
+        bpro_tail_sidecar.write_bytes(
+            render_b2spro_displays_xml(b'<Displays><DMD Target="ScoreView" X="50" Y="60" W="400" H="120"/></Displays>')
+        )
+        assert _read_b2s_dmd_rect(bpro_file_with_tail) == (50, 60, 400, 120)
+        bpro_legacy_b2s.unlink()
+        bpro_file_with_tail.unlink()
+        (bpro_tbl_dir / "TailOnly.directb2s").unlink()
+        bpro_tail_sidecar.unlink()
+
+        bpro_ctx = build_manage109_context(bpro_tables, dmd_origin=(6400, 0))
+        bpro_scanned = scan_109_tables(bpro_tables, bpro_ctx)
+        assert len(bpro_scanned) == 1
+        bpro_tbl = bpro_scanned[0]
+        assert is_b2spro_path(bpro_tbl.b2s_path) is True
+        assert bpro_tbl.b2s_is_pro is True
+        assert bpro_tbl.b2s_needs_pro_ini_sync is True
+        assert "b2s" in bpro_tbl.dmd_targets
+
+        # Preview extraction reads <DMDImage> from .B2SPro
+        bpro_prev = resolve_109_dmd_preview_media(bpro_tbl, "b2s")
+        assert bpro_prev is not None and bpro_prev["kind"] == "b2s_image"
+        bpro_extracted = extract_directb2s_dmd_image(bpro_prev["path"])
+        assert bpro_extracted is not None and bpro_extracted[0] == bpro_png
+
+        # Updating DMD position writes .B2SPro.displays.xml without altering .B2SPro bytes
+        bpro_pos_res = manage_109_update_dmd_position_action(
+            bpro_tables, bpro_ctx, "ProTestTable", "b2s", (120, 75, 560, 150), dry_run=False
+        )
+        assert bpro_pos_res["counts"]["failed"] == 0, bpro_pos_res
+        assert bpro_file.read_bytes() == bpro_bytes, ".B2SPro bytes must remain untouched"
+        disp_sidecar = b2spro_displays_xml_path(bpro_file)
+        assert disp_sidecar.is_file()
+        assert _read_b2s_dmd_rect(bpro_file) == (120, 75, 560, 150)
+
+        # Rescanning picks up the new .B2SPro.displays.xml overlay immediately (cache invalidation + live tail check)
+        bpro_rescanned = scan_109_tables(bpro_tables, bpro_ctx)[0]
+        assert bpro_rescanned.b2s_overlay_state == "active", bpro_rescanned.b2s_overlay_state
+        assert bpro_rescanned.dmd_targets["b2s"]["rect"] == [120, 75, 560, 150]
+
+        # sync_b2spro_table_inis dry_run + apply mirrors [Plugin.B2S] -> [Plugin.B2SPro] keeping [Plugin.B2S] intact
+        sync_dry = sync_b2spro_table_inis(bpro_tables, dry_run=True)
+        assert sync_dry["counts"]["applied"] == 1 and sync_dry["counts"]["errors"] == 0, sync_dry
+        assert "[Plugin.B2SPro]" not in bpro_tbl_ini.read_text(encoding="utf-8")
+
+        sync_run = sync_b2spro_table_inis(bpro_tables, dry_run=False)
+        assert sync_run["counts"]["applied"] == 1 and sync_run["counts"]["errors"] == 0, sync_run
+        synced_vals = read_ini_values(bpro_tbl_ini)
+        assert synced_vals["plugin.b2spro"]["showgrill"] == "0"
+        assert synced_vals["plugin.b2spro"]["dualmode"] == "1"
+        assert synced_vals["plugin.b2s"]["showgrill"] == "0"
+        assert synced_vals["plugin.b2s"]["dualmode"] == "1"
+        assert all(k.casefold() in {x.casefold() for x in B2SPRO_SETTINGS_KEYS} for k in synced_vals["plugin.b2spro"])
+
+        bpro_after_sync = scan_109_tables(bpro_tables, bpro_ctx)[0]
+        assert bpro_after_sync.b2s_needs_pro_ini_sync is False
     print("self-test passed")
     return 0

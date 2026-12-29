@@ -28,6 +28,44 @@ from .models import (
     read_text,
 )
 
+B2SPRO_SETTINGS_KEYS: tuple[str, ...] = (
+    "UsedLEDType",
+    "AllAnimationSlowDown",
+    "ShowGrill",
+    "DualMode",
+    "UpgradedSegmentRendering",
+    "AnimationSlowDowns",
+)
+
+
+def is_b2spro_path(path: Path | None) -> bool:
+    """Return True when ``path`` points to a ``.B2SPro`` backglass file."""
+
+    return bool(path and path.suffix.casefold() == ".b2spro")
+
+
+def b2spro_displays_xml_path(b2s_path: Path) -> Path:
+    """Return the ``<name>.B2SPro.displays.xml`` sidecar path for ``b2s_path``."""
+
+    target_name = f"{b2s_path.name}.displays.xml"
+    if b2s_path.parent.is_dir():
+        existing = _find_child_ci(b2s_path.parent, target_name, want_dir=False)
+        if existing is not None:
+            return existing
+    return b2s_path.with_name(target_name)
+
+
+def render_b2spro_displays_xml(overlay_xml: bytes) -> bytes:
+    """Wrap ``<Displays>...</Displays>`` inside ``<DirectB2SData>`` for ``.B2SPro.displays.xml``."""
+
+    body = overlay_xml.strip(b"\r\n")
+    if body and not body.startswith((b" ", b"\t")):
+        lines = [b"  " + line if line.strip() else line for line in body.splitlines()]
+        body = b"\r\n".join(lines)
+    else:
+        body = re.sub(rb"\r?\n", b"\r\n", body)
+    return b"<DirectB2SData>\r\n" + body + b"\r\n</DirectB2SData>\r\n"
+
 def parse_b2s_table_settings_xml(xml_text: str) -> dict[str, dict[str, str]]:
     """Parse ``B2STableSettings.xml`` and return case-folded ROM -> VPX 10.9 ``[Plugin.B2S]`` overrides.
 
@@ -870,6 +908,15 @@ def directb2s_inspect(path: Path) -> B2sInspectResult:
     except OSError:
         return B2sInspectResult()
 
+    if not has_sv_overlay and is_b2spro_path(path):
+        displays_sidecar = b2spro_displays_xml_path(path)
+        if displays_sidecar.is_file():
+            try:
+                if sv_overlay_re.search(displays_sidecar.read_bytes()):
+                    has_sv_overlay = True
+            except OSError:
+                pass
+
     dup_bg_dmd = bool(
         bg_prefix
         and dmd_prefix
@@ -1138,9 +1185,25 @@ def render_b2s_dmd_overlay_xml(
     return snippet, (bx, by, bw, bh), dots
 
 
-def _directb2s_tail_has_overlay(path: Path, expected_snippet: bytes | None = None) -> bool:
-    """Fast tail check for whether a migrated ``.directb2s`` already contains a ScoreView ``<DMD>`` overlay."""
+def _tail_bytes_has_overlay(data: bytes, expected_snippet: bytes | None = None) -> bool:
+    if expected_snippet is not None:
+        norm_data = re.sub(rb"\r\n?", b"\n", data)
+        norm_exp = re.sub(rb"\r\n?", b"\n", expected_snippet).strip()
+        return norm_exp in norm_data
+    return bool(re.search(rb'<DMD\b[^>]*\bTarget\s*=\s*["\']ScoreView["\']', data))
 
+
+def _directb2s_tail_has_overlay(path: Path, expected_snippet: bytes | None = None) -> bool:
+    """Fast check for whether a migrated ``.directb2s`` or ``.B2SPro`` already has a ScoreView ``<DMD>`` overlay."""
+
+    if is_b2spro_path(path):
+        displays_sidecar = b2spro_displays_xml_path(path)
+        if displays_sidecar.is_file():
+            try:
+                if _tail_bytes_has_overlay(displays_sidecar.read_bytes(), expected_snippet):
+                    return True
+            except OSError:
+                pass
     if not path.is_file():
         return False
     try:
@@ -1150,16 +1213,18 @@ def _directb2s_tail_has_overlay(path: Path, expected_snippet: bytes | None = Non
             tail = fh.read()
     except OSError:
         return False
-    if expected_snippet is not None:
-        return expected_snippet.strip() in tail
-    return bool(re.search(rb'<DMD\b[^>]*\bTarget\s*=\s*["\']ScoreView["\']', tail))
+    return _tail_bytes_has_overlay(tail, expected_snippet)
 
 
 def patch_directb2s_scoreview_overlay(dest: Path, overlay_xml: bytes) -> None:
-    """Atomically splice ``overlay_xml`` into ``dest`` before its closing root tag (streams, never mutates hardlinks)."""
+    """Atomically write ``overlay_xml`` into ``dest`` (or ``<dest>.displays.xml`` for ``.B2SPro``)."""
 
     if not dest.is_file():
         raise FileNotFoundError(f"missing .directb2s file to patch: {dest}")
+    if is_b2spro_path(dest):
+        sidecar = b2spro_displays_xml_path(dest)
+        _atomic_write_bytes(sidecar, render_b2spro_displays_xml(overlay_xml))
+        return
     sz = dest.stat().st_size
     tail_len = min(sz, 16384)
     with dest.open("rb") as fh:
@@ -1221,11 +1286,30 @@ def render_b2s_overlay_sidecar_json(
 
 
 def strip_directb2s_scoreview_overlay(dest: Path, expected_xml: bytes | None = None) -> bool:
-    """Remove a migrator-embedded ``<Displays>`` tail block from ``dest`` atomically.
+    """Remove a migrator-embedded ``<Displays>`` block from ``dest`` (or its ``.B2SPro.displays.xml`` sidecar).
 
     When ``expected_xml`` is supplied, only strips the block if it matches ``expected_xml``
     (ignoring CRLF/LF differences) so author-supplied or hand-edited overlays are never touched.
     """
+
+    if is_b2spro_path(dest):
+        sidecar = b2spro_displays_xml_path(dest)
+        if not sidecar.is_file():
+            return False
+        if expected_xml is not None:
+            try:
+                raw = sidecar.read_bytes()
+            except OSError:
+                return False
+            disp_m = re.search(rb"<Displays\b[^>]*>.*?</Displays>", raw, re.S)
+            if disp_m is None:
+                return False
+            norm_found = re.sub(rb"\r\n?", b"\n", disp_m.group(0)).strip()
+            norm_exp = re.sub(rb"\r\n?", b"\n", expected_xml).strip()
+            if norm_found != norm_exp:
+                return False
+        sidecar.unlink(missing_ok=True)
+        return True
 
     if not dest.is_file():
         return False
@@ -1304,11 +1388,19 @@ def manage_b2s_overlays(
         )
         for sidecar in sidecars:
             stem = sidecar.name[: -len(B2S_OVERLAY_SIDECAR_SUFFIX)]
-            b2s_path = _find_child_ci(folder, f"{stem}.directb2s", want_dir=False)
+            b2s_path = (
+                _find_child_ci(folder, f"{stem}.b2spro", want_dir=False)
+                or _find_child_ci(folder, f"{stem}.directb2s", want_dir=False)
+            )
             if b2s_path is None:
                 counts["skipped"] += 1
-                details.append(f"[SKIP] {stem}: no {stem}.directb2s found")
+                details.append(f"[SKIP] {stem}: no {stem}.b2spro or {stem}.directb2s found")
                 continue
+            target_desc = (
+                f"{b2spro_displays_xml_path(b2s_path).name} (for {b2s_path.name})"
+                if is_b2spro_path(b2s_path)
+                else b2s_path.name
+            )
             try:
                 meta = json.loads(read_text(sidecar))
             except (OSError, ValueError) as exc:
@@ -1319,7 +1411,7 @@ def manage_b2s_overlays(
             if action == "reapply":
                 if _directb2s_tail_has_overlay(b2s_path):
                     counts["already_present"] += 1
-                    details.append(f"[OK] {stem}: {b2s_path.name} already has a ScoreView <DMD> overlay")
+                    details.append(f"[OK] {stem}: {target_desc} already has a ScoreView <DMD> overlay")
                     continue
                 canvas_raw = meta.get("canvas")
                 cutout_raw = meta.get("cutout")
@@ -1350,12 +1442,12 @@ def manage_b2s_overlays(
                         _atomic_write_bytes(sidecar, new_sidecar)
                     except (OSError, ValueError) as exc:
                         counts["errors"] += 1
-                        details.append(f"[ERR] {stem}: failed to patch {b2s_path.name} ({exc})")
+                        details.append(f"[ERR] {stem}: failed to patch {target_desc} ({exc})")
                         continue
                 counts["applied"] += 1
-                prefix = "would embed" if dry_run else "embedded"
+                prefix = "would write" if (dry_run and is_b2spro_path(b2s_path)) else ("would embed" if dry_run else ("wrote" if is_b2spro_path(b2s_path) else "embedded"))
                 details.append(
-                    f"[APPLY] {stem}: {prefix} <DMD Target=\"ScoreView\"> ({bx},{by} {bw}x{bh}) into {b2s_path.name} ({img_size[0]}x{img_size[1]})"
+                    f"[APPLY] {stem}: {prefix} <DMD Target=\"ScoreView\"> ({bx},{by} {bw}x{bh}) into {target_desc} ({img_size[0]}x{img_size[1]})"
                 )
             else:
                 ov_xml_str = str(meta.get("overlay_xml") or "")
@@ -1368,7 +1460,7 @@ def manage_b2s_overlays(
                 if not has_exact:
                     counts["skipped"] += 1
                     details.append(
-                        f"[SKIP] {stem}: {b2s_path.name} does not contain the recorded migrator overlay (left untouched)"
+                        f"[SKIP] {stem}: {target_desc} does not contain the recorded migrator overlay (left untouched)"
                     )
                     continue
                 if not dry_run:
@@ -1378,11 +1470,11 @@ def manage_b2s_overlays(
                             sidecar.unlink(missing_ok=True)
                     except OSError as exc:
                         counts["errors"] += 1
-                        details.append(f"[ERR] {stem}: failed to strip overlay from {b2s_path.name} ({exc})")
+                        details.append(f"[ERR] {stem}: failed to strip overlay from {target_desc} ({exc})")
                         continue
                 counts["removed"] += 1
                 prefix = "would remove" if dry_run else "removed"
-                details.append(f"[REMOVE] {stem}: {prefix} embedded overlay from {b2s_path.name} and {sidecar.name}")
+                details.append(f"[REMOVE] {stem}: {prefix} embedded overlay from {target_desc} and {sidecar.name}")
     return {"counts": counts, "details": details}
 
 
@@ -1819,12 +1911,12 @@ def resolve_nixie_layout_folder(
     return dest_tables.parent / "NixieLayouts"
 
 
-def find_vpx109_builtin_nixie_layouts(
+def _vpx109_install_roots(
     dest_tables: Path | None = None,
     *,
     vpx109_exe: Path | None = None,
-) -> Path | None:
-    """Locate VPX 10.9's built-in ``plugins/nixie/layouts`` directory when installed nearby."""
+) -> list[Path]:
+    """Return deduplicated candidate VPX 10.9 installation root directories."""
 
     roots: list[Path] = []
     if vpx109_exe is not None:
@@ -1833,12 +1925,77 @@ def find_vpx109_builtin_nixie_layouts(
         roots.append(dest_tables.parent)
         if dest_tables.parent.parent != dest_tables.parent:
             roots.append(dest_tables.parent.parent)
+    deduped: list[Path] = []
     seen: set[str] = set()
     for root in roots:
         key = str(root).casefold()
         if key in seen:
             continue
         seen.add(key)
+        deduped.append(root)
+    return deduped
+
+
+def detect_b2spro_plugin_installed(
+    dest_tables: Path | None = None,
+    *,
+    vpx109_exe: Path | None = None,
+) -> bool:
+    """Return True when ``<VPX 10.9 root>/plugins/b2spro`` exists on disk."""
+
+    for root in _vpx109_install_roots(dest_tables, vpx109_exe=vpx109_exe):
+        try:
+            if not root.is_dir():
+                continue
+            p_dir = _find_child_ci(root, "plugins", want_dir=True)
+            if p_dir is None:
+                continue
+            b_dir = _find_child_ci(p_dir, "b2spro", want_dir=True)
+            if b_dir is not None and b_dir.is_dir():
+                return True
+        except OSError:
+            continue
+    return False
+
+
+def read_ini_values(path: Path) -> dict[str, dict[str, str]]:
+    """Read an INI file into ``{section_lower: {key_lower: raw_value}}`` without configparser quirks."""
+
+    sections: dict[str, dict[str, str]] = {}
+    cur = ""
+    for raw in read_text(path).splitlines():
+        line = raw.strip()
+        if not line or line.startswith((";", "#")):
+            continue
+        if line.startswith("[") and line.endswith("]"):
+            cur = line[1:-1].strip().casefold()
+            sections.setdefault(cur, {})
+            continue
+        if "=" in line:
+            k, v = line.split("=", 1)
+            sections.setdefault(cur, {})[k.strip().casefold()] = v.strip()
+    return sections
+
+
+def is_b2spro_enabled_in_ini(ini_path: Path | None) -> bool:
+    """Return True when ``VPinballX.ini`` has ``[Plugin.B2SPro] Enable = 1``."""
+
+    if ini_path is None or not ini_path.is_file():
+        return False
+    try:
+        return read_ini_values(ini_path).get("plugin.b2spro", {}).get("enable") == "1"
+    except OSError:
+        return False
+
+
+def find_vpx109_builtin_nixie_layouts(
+    dest_tables: Path | None = None,
+    *,
+    vpx109_exe: Path | None = None,
+) -> Path | None:
+    """Locate VPX 10.9's built-in ``plugins/nixie/layouts`` directory when installed nearby."""
+
+    for root in _vpx109_install_roots(dest_tables, vpx109_exe=vpx109_exe):
         try:
             if not root.is_dir():
                 continue
