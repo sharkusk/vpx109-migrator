@@ -5267,6 +5267,8 @@ def run_self_test() -> int:
         assert format_info_title("Addams Family, The [B&W Mod]", "strict") == "The Addams Family [B&W Mod]"
         assert format_info_title("The Addams Family (Bally 1992) [B&W Mod]", "library") == "Addams Family, The (Bally 1992) [B&W Mod]"
         assert format_info_title("Addams Family, The (Bally 1992) [B&W Mod]", "strict") == "The Addams Family (Bally 1992) [B&W Mod]"
+        assert format_info_title("The Who's Tommy Pinball Wizard (Data East 1994) VPWMod 1.2.1", "library") == "Who's Tommy Pinball Wizard, The (Data East 1994) VPWMod 1.2.1"
+        assert format_info_title("Who's Tommy Pinball Wizard, The (Data East 1994) VPWMod 1.2.1", "strict") == "The Who's Tommy Pinball Wizard (Data East 1994) VPWMod 1.2.1"
 
         # 25e. extract_script_version_hints
         sample_ver_script = (

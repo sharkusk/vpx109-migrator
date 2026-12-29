@@ -8447,7 +8447,7 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
     if (!clean) return '';
     const mode = String(style || 'preserve').trim().toLowerCase();
     if (mode !== 'library' && mode !== 'strict') return clean;
-    const mSuffix = clean.match(/^(.*?\S)((?:\s*(?:\([^()]+\)|\[[^\[\]]+\]))+)$/);
+    const mSuffix = clean.match(/^(?!\s*(?:The|A|An)\s*(?:\(|\[))(.*?\S)\s*((?:\([^()]+\)|\[[^\[\]]+\]).*)$/i);
     let base = clean;
     let suffix = '';
     if (mSuffix) {
