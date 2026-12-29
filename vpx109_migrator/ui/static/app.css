@@ -223,6 +223,17 @@
   .tab-btn.active {
     color:#ffffff; background:var(--card); border-color:var(--border); border-bottom-color:var(--accent);
   }
+  .tab-btn.is-locked {
+    opacity:.58;
+  }
+  .tab-btn.is-locked:hover {
+    opacity:.82; color:var(--muted);
+  }
+  .tab-lock-hint {
+    font-size:10.5px; font-weight:500; color:var(--muted); margin-left:5px;
+    background:rgba(139,148,158,.14); border:1px solid rgba(139,148,158,.28);
+    border-radius:999px; padding:1px 6px; vertical-align:middle;
+  }
   .m109-views {
     display:grid; grid-template-columns:repeat(auto-fit,minmax(165px,1fr)); gap:10px; margin-bottom:12px;
   }
@@ -517,6 +528,13 @@
   .insp-vps-body {
     padding:8px 12px 10px; border-top:1px solid #202938;
     display:flex; flex-direction:column; gap:8px;
+  }
+  .insp-vps-ver-edit {
+    background:rgba(15,19,26,.55); border:1px solid #222c3c; border-radius:6px;
+    padding:7px 8px; display:flex; flex-direction:column; gap:6px;
+  }
+  .insp-vps-ver-edit input {
+    padding:4px 7px; font-size:12px;
   }
   .vps-ext-link {
     color:var(--accent); font-size:11.5px; text-decoration:none; white-space:nowrap;

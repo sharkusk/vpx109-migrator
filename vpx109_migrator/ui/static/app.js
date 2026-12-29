@@ -1446,6 +1446,13 @@
     if (appState.job && appState.job.status === 'running') {
       pollJob();
     }
+    if (typeof updateInstallTabGate === 'function') updateInstallTabGate();
+    if (appState.paths && appState.paths.dest_tables && typeof syncManageInputsFromState === 'function') {
+      syncManageInputsFromState();
+      if (typeof tryLoadM109Cached === 'function') {
+        tryLoadM109Cached({ silent: true });
+      }
+    }
   }
 
   async function unlockForRescan() {
@@ -2053,6 +2060,19 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
 
   // ---- Top-level Tabs (Migrate vs Manage 10.9) & Manage 10.9 Option B Split Pane ----
   let m109Tables = [];
+  let m109HasScanned = false;
+
+  function updateInstallTabGate() {
+    const btn = document.getElementById('tab-btn-install');
+    const hint = document.getElementById('tab-install-lock-hint');
+    if (!btn) return;
+    btn.classList.toggle('is-locked', !m109HasScanned);
+    btn.setAttribute('aria-disabled', m109HasScanned ? 'false' : 'true');
+    btn.title = m109HasScanned
+      ? 'Install new VPX tables or upgrade existing tables from VPS-DB'
+      : 'Scan your VPX 10.9 Tables folder on the Manage 10.9 tab first';
+    if (hint) hint.style.display = m109HasScanned ? 'none' : '';
+  }
   let m109LastCounts = {};
   let m109LastData = null;
   let m109Selected = new Set();
@@ -2207,7 +2227,11 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
   }
 
   function switchTab(tabName) {
-    const mode = (tabName === 'manage' || tabName === 'install') ? tabName : 'migrate';
+    let mode = (tabName === 'manage' || tabName === 'install') ? tabName : 'migrate';
+    if (mode === 'install' && !m109HasScanned) {
+      showBanner('Scan your VPX 10.9 Tables folder on the Manage 10.9 tab first before using Install / VPS.', 'info');
+      mode = 'manage';
+    }
     const migEl = document.getElementById('tab-migrate');
     const manEl = document.getElementById('tab-manage');
     const instEl = document.getElementById('tab-install');
@@ -2515,6 +2539,8 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
   }
 
   function renderM109Table(data) {
+    m109HasScanned = true;
+    updateInstallTabGate();
     m109LastData = data;
     m109Tables = data.tables || [];
     m109DmdPresets = data.dmd_presets || null;
@@ -2910,7 +2936,26 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
           ${vpsIdLinkHtml}
         </div>
         <div class="muted" style="font-size:11.5px;">${matchedRelLine}</div>
-        <div style="font-size:12px;">Installed: <strong>${esc(instVerTxt)}</strong>${manualTag}<span class="muted">${instDateTxt}</span></div>
+        <div class="row" style="justify-content:space-between; align-items:center; gap:6px; font-size:12px;">
+          <div>Installed: <strong>${esc(instVerTxt)}</strong>${manualTag}<span class="muted">${instDateTxt}</span></div>
+          <button type="button" class="btn-sm" id="insp-btn-vps-edit-ver" title="Manually update the installed version or date">Edit Version</button>
+        </div>
+        <div id="insp-vps-ver-editor" class="insp-vps-ver-edit" style="display:none;">
+          <div class="grid-2" style="gap:6px;">
+            <div class="field">
+              <label style="font-size:11px;"><span>Installed Version</span></label>
+              <input id="insp-vps-ver-input" type="text" value="${esc(vs.installed_version || '')}" placeholder="e.g. 1.4.2">
+            </div>
+            <div class="field">
+              <label style="font-size:11px;"><span>Date (YYYY-MM-DD, opt)</span></label>
+              <input id="insp-vps-date-input" type="text" value="${esc(formatEpochDate(vs.installed_updated_at))}" placeholder="YYYY-MM-DD">
+            </div>
+          </div>
+          <div class="row" style="justify-content:flex-end; gap:6px;">
+            <button type="button" class="btn-sm" id="insp-btn-vps-ver-cancel">Cancel</button>
+            <button type="button" class="btn-ok btn-sm" id="insp-btn-vps-ver-save">Save Version</button>
+          </div>
+        </div>
         ${updAlertHtml}
         ${altInfoHtml}
       `;
@@ -3071,6 +3116,48 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
     panel.querySelector('.insp-vps-sum-link')?.addEventListener('click', (ev) => {
       ev.stopPropagation();
     });
+    panel.querySelector('#insp-btn-vps-edit-ver')?.addEventListener('click', () => {
+      const ed = panel.querySelector('#insp-vps-ver-editor');
+      if (!ed) return;
+      const openNow = ed.style.display === 'none';
+      ed.style.display = openNow ? 'flex' : 'none';
+      if (openNow) panel.querySelector('#insp-vps-ver-input')?.focus();
+    });
+    panel.querySelector('#insp-btn-vps-ver-cancel')?.addEventListener('click', () => {
+      const ed = panel.querySelector('#insp-vps-ver-editor');
+      if (ed) ed.style.display = 'none';
+    });
+    panel.querySelector('#insp-btn-vps-ver-save')?.addEventListener('click', async () => {
+      const vs2 = tbl.vps_status || {};
+      const newVer = (panel.querySelector('#insp-vps-ver-input')?.value || '').trim();
+      const newDateStr = (panel.querySelector('#insp-vps-date-input')?.value || '').trim();
+      const newDateMs = newDateStr ? parseDateToEpochMs(newDateStr) : null;
+      if (newDateStr && newDateMs === null) {
+        showBanner('Enter Installed Date as YYYY-MM-DD (or leave blank).', 'err');
+        return;
+      }
+      const saveBtn = panel.querySelector('#insp-btn-vps-ver-save');
+      if (saveBtn) saveBtn.disabled = true;
+      try {
+        const res = await api('/api/manage109/vps-link', {
+          method: 'POST',
+          body: JSON.stringify({
+            stem: tbl.stem,
+            vps_id: vs2.vps_id || '',
+            vps_file_id: vs2.vps_file_id || '',
+            version: newVer,
+            updated_at: newDateMs,
+            manual_version: true,
+            update_popper: false,
+          }),
+        });
+        applyVpsLinkResponseToTable(tbl.stem, res);
+        showBanner(`Updated installed version for "${tbl.stem}" to ${newVer ? formatVerBadge(newVer) : '(cleared)'}.`, 'ok');
+      } catch (err) {
+        showBanner(err.message, 'err');
+        if (saveBtn) saveBtn.disabled = false;
+      }
+    });
     panel.querySelector('#insp-btn-vps-match')?.addEventListener('click', () => {
       openVpsMatchModal(tbl);
     });
@@ -3210,7 +3297,8 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
 
   let m109AutoCacheDest = '';
 
-  async function tryLoadM109Cached() {
+  async function tryLoadM109Cached(opts) {
+    const silent = Boolean(opts && opts.silent);
     if (m109Tables.length > 0) return;
     const dest = (document.getElementById('m109-dest_tables')?.value || '').trim();
     if (!dest || m109AutoCacheDest === dest) return;
@@ -3229,7 +3317,9 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
       });
       if (res && res.loaded && Array.isArray(res.tables) && res.tables.length > 0 && m109Tables.length === 0) {
         renderM109Table(res);
-        showBanner(`Loaded ${res.counts.total} cached table(s) from previous scan — click Rescan to check for disk changes.`, 'info');
+        if (!silent) {
+          showBanner(`Loaded ${res.counts.total} cached table(s) from previous scan — click Rescan to check for disk changes.`, 'info');
+        }
       }
     } catch (_err) {
       // Ignore quietly when dest folder doesn't exist yet or has no cache
@@ -5087,9 +5177,10 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
     const manualChk = document.getElementById('vps-match-manual-chk');
     const verInp = document.getElementById('vps-match-ver');
     const dateInp = document.getElementById('vps-match-date');
+    // Keep Installed Version & Date always editable so users can override older versions directly.
+    if (verInp) verInp.disabled = false;
+    if (dateInp) dateInp.disabled = false;
     const isManual = Boolean(manualChk && manualChk.checked);
-    if (verInp) verInp.disabled = !isManual;
-    if (dateInp) dateInp.disabled = !isManual;
     if (!isManual && vpsMatchCtx.selectedGame) {
       const files = vpsMatchCtx.selectedGame.table_files || [];
       const chosen = files.find((f) => (f.file_id || f.id) === vpsMatchCtx.selectedFileId);
@@ -5097,8 +5188,18 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
         if (verInp) verInp.value = chosen.version || '';
         if (dateInp) dateInp.value = formatEpochDate(chosen.updated_at);
       } else {
-        if (verInp) verInp.value = '';
-        if (dateInp) dateInp.value = '';
+        // Game-only selected: prefill from .vpx metadata if blank, never wipe user's typed version.
+        if (manualChk) manualChk.checked = true;
+        if (verInp && !verInp.value.trim()) {
+          const det = vpsMatchCtx.details || vpsMatchCtx.tbl || {};
+          const vi = det.vpx_info || {};
+          const im = det.info_meta || {};
+          verInp.value = vi.TableVersion || im.Version || '';
+        }
+        if (dateInp && !dateInp.value.trim()) {
+          const det = vpsMatchCtx.details || vpsMatchCtx.tbl || {};
+          dateInp.value = formatEpochDate(det.vpx_mtime);
+        }
       }
     }
   }
@@ -5227,6 +5328,7 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
         body: JSON.stringify({ stem: tbl.stem }),
       });
       const details = res.table || res.details || res;
+      vpsMatchCtx.details = details || null;
       if (details) renderVpsMatchContextCard(tbl, details);
       const cands = res.suggestions || res.candidates || [];
       const initGid = vs.vps_id || (cands[0] ? (cands[0].vps_id || cands[0].id || '') : '');
@@ -5259,6 +5361,26 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
     if (ev.key === 'Enter') { ev.preventDefault(); searchVpsMatchManual(); }
   });
   document.getElementById('vps-match-manual-chk')?.addEventListener('change', syncVpsMatchManualInputs);
+  document.getElementById('vps-match-ver')?.addEventListener('input', () => {
+    const chk = document.getElementById('vps-match-manual-chk');
+    if (chk) chk.checked = true;
+  });
+  document.getElementById('vps-match-date')?.addEventListener('input', () => {
+    const chk = document.getElementById('vps-match-manual-chk');
+    if (chk) chk.checked = true;
+  });
+  document.getElementById('btn-vps-match-fill-vpx')?.addEventListener('click', () => {
+    const det = vpsMatchCtx.details || vpsMatchCtx.tbl || {};
+    const vi = det.vpx_info || {};
+    const im = det.info_meta || {};
+    const verInp = document.getElementById('vps-match-ver');
+    const dateInp = document.getElementById('vps-match-date');
+    const chk = document.getElementById('vps-match-manual-chk');
+    if (chk) chk.checked = true;
+    if (verInp) verInp.value = vi.TableVersion || im.Version || '';
+    if (dateInp) dateInp.value = formatEpochDate(det.vpx_mtime) || '';
+    verInp?.focus();
+  });
   document.getElementById('btn-vps-match-cancel')?.addEventListener('click', () => {
     document.getElementById('vps-match-modal').classList.remove('open');
   });

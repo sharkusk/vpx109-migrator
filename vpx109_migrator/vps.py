@@ -1303,6 +1303,8 @@ def write_info_vps_link(
     clean_version = _str(version)
     if clean_version:
         info["Version"] = clean_version
+    elif manual_version:
+        info.pop("Version", None)
 
     clean_updated = _int_or_none(updated_at)
     if clean_updated is not None:

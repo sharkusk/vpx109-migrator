@@ -24,7 +24,7 @@
 <div class="tab-bar" role="tablist">
   <button type="button" class="tab-btn active" id="tab-btn-migrate" data-tab="migrate" role="tab" aria-selected="true">Migrate (10.8 &rarr; 10.9)</button>
   <button type="button" class="tab-btn" id="tab-btn-manage" data-tab="manage" role="tab" aria-selected="false">Manage 10.9</button>
-  <button type="button" class="tab-btn" id="tab-btn-install" data-tab="install" role="tab" aria-selected="false">Install / VPS</button>
+  <button type="button" class="tab-btn is-locked" id="tab-btn-install" data-tab="install" role="tab" aria-selected="false" aria-disabled="true" title="Scan your VPX 10.9 Tables folder on the Manage 10.9 tab first">Install / VPS <span class="tab-lock-hint" id="tab-install-lock-hint">scan 10.9 first</span></button>
 </div>
 
 <div id="tab-migrate">
@@ -1017,10 +1017,13 @@
     </div>
 
     <div class="vps-manual-box">
-      <label class="toggle" style="font-size:12.5px; margin-bottom:8px;">
-        <input id="vps-match-manual-chk" type="checkbox">
-        <span><strong>Override installed version manually</strong></span>
-      </label>
+      <div class="row" style="justify-content:space-between; align-items:center; gap:8px; margin-bottom:8px; flex-wrap:wrap;">
+        <label class="toggle" style="font-size:12.5px; margin:0;">
+          <input id="vps-match-manual-chk" type="checkbox">
+          <span><strong>Manual installed version</strong> <span class="muted">(for older releases no longer listed on VPS)</span></span>
+        </label>
+        <button id="btn-vps-match-fill-vpx" type="button" class="btn-sm" title="Fill Installed Version &amp; Date from the .vpx file metadata">Fill from .vpx</button>
+      </div>
       <div class="grid-2" style="gap:10px;">
         <div class="field">
           <label><span>Installed Version</span></label>
