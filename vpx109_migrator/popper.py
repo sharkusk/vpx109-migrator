@@ -88,6 +88,53 @@ def _popper_time(value: object) -> str:
     return f"{date}T{clock.split('.', 1)[0]}"
 
 
+def _parse_popper_datetime(value: object) -> datetime | None:
+    """Parse Popper timestamp strings (ISO or common locale dates) into naive ``datetime``."""
+
+    raw = _text(value)
+    if not raw:
+        return None
+    norm = raw.replace("T", " ").strip()
+    if norm.endswith("Z"):
+        norm = norm[:-1].strip()
+    if "." in norm:
+        head, tail = norm.split(".", 1)
+        if tail.isdigit():
+            norm = head
+    for fmt in (
+        "%Y-%m-%d %H:%M:%S",
+        "%Y-%m-%d %H:%M",
+        "%Y-%m-%d",
+        "%m/%d/%Y %H:%M:%S",
+        "%m/%d/%Y %I:%M:%S %p",
+        "%m/%d/%Y",
+    ):
+        try:
+            return datetime.strptime(norm, fmt)
+        except ValueError:
+            continue
+    return None
+
+
+def _is_played_after_added(plays: int, last_played: str, date_added: str) -> bool:
+    """Return True when a 10.9 Popper entry has actually been played after being added.
+
+    Distinguishes real 10.9 play sessions from historical 10.8 play counts carried
+    over during retirement or metadata sync. When ``date_added`` is absent (e.g.
+    minimal test databases), falls back to ``plays > 0``.
+    """
+
+    if plays <= 0:
+        return False
+    added_dt = _parse_popper_datetime(date_added)
+    if added_dt is None:
+        return True
+    played_dt = _parse_popper_datetime(last_played)
+    if played_dt is None:
+        return False
+    return played_dt > added_dt
+
+
 @dataclass
 class EmulatorPaths:
     """Source folders recorded on the Visual Pinball emulator row."""
@@ -540,6 +587,8 @@ class PopperGameStatus:
     plays: int = 0
     last_played: str = ""
     time_secs: int = 0
+    date_added: str = ""
+    played_in_109: bool = False
 
 
 @dataclass
@@ -576,6 +625,8 @@ def load_popper_109_status(
             snap.emu109_id, snap.emu109_name = emu109
         snap.legacy_emu_ids = [eid for eid, _ in legacy]
         has_stats = _db_has_table(conn, "GamesStats")
+        game_cols_cf = {c.casefold() for c in _db_table_columns(conn, "Games")}
+        date_added_sql = "COALESCE(g.DateAdded, '')" if "dateadded" in game_cols_cf else "''"
 
         def _load_for_emus(emu_ids: list[int]) -> dict[str, PopperGameStatus]:
             if not emu_ids:
@@ -585,28 +636,33 @@ def load_popper_109_status(
                 q = (
                     f"SELECT g.GameID, g.EMUID, g.GameName, g.GameFileName, "
                     f"COALESCE(SUM(s.NumberPlays), 0), COALESCE(MAX(s.LastPlayed), ''), "
-                    f"COALESCE(SUM(s.TimePlayedSecs), 0) "
+                    f"COALESCE(SUM(s.TimePlayedSecs), 0), {date_added_sql} "
                     f"FROM Games g LEFT JOIN GamesStats s ON s.GameID = g.GameID "
                     f"WHERE g.EMUID IN ({ph}) GROUP BY g.GameID"
                 )
             else:
                 q = (
-                    f"SELECT g.GameID, g.EMUID, g.GameName, g.GameFileName, 0, '', 0 "
+                    f"SELECT g.GameID, g.EMUID, g.GameName, g.GameFileName, 0, '', 0, {date_added_sql} "
                     f"FROM Games g WHERE g.EMUID IN ({ph})"
                 )
             out: dict[str, PopperGameStatus] = {}
-            for gid, eid, gname, gfile, plays, last_p, secs in conn.execute(q, emu_ids):
+            for gid, eid, gname, gfile, plays, last_p, secs, added_raw in conn.execute(q, emu_ids):
                 fn = _text(gfile)
                 if not fn:
                     continue
+                plays_int = int(plays or 0)
+                last_norm = _popper_time(last_p) or _text(last_p)
+                added_norm = _popper_time(added_raw) or _text(added_raw)
                 st = PopperGameStatus(
                     game_id=int(gid),
                     emuid=int(eid),
                     game_name=_text(gname),
                     game_filename=fn,
-                    plays=int(plays or 0),
-                    last_played=_popper_time(last_p) or _text(last_p),
+                    plays=plays_int,
+                    last_played=last_norm,
                     time_secs=int(secs or 0),
+                    date_added=added_norm,
+                    played_in_109=_is_played_after_added(plays_int, last_norm, added_norm),
                 )
                 base = Path(fn.replace("\\", "/")).name.casefold()
                 out[base] = st
@@ -1255,7 +1311,10 @@ def save_last_scan_options(dest_tables: Path, options: dict[str, Any]) -> Path:
     """Persist last-used scan options in ``migration_state.json`` alongside per-table verification state."""
 
     state = load_migration_state(dest_tables)
-    return save_migration_state(dest_tables, state, last_options=dict(options))
+    cleaned = dict(options)
+    # Never stick one-shot destructive display overwrite across sessions
+    cleaned.pop("force_dmd_ini", None)
+    return save_migration_state(dest_tables, state, last_options=cleaned)
 
 
 def set_table_verification_state(

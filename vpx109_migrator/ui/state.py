@@ -228,7 +228,9 @@ class MigratorAppState:
             ):
                 saved_opts = core.load_last_scan_options(dest_path)
                 if saved_opts:
+                    saved_opts.pop("force_dmd_ini", None)
                     self.options = _merge_options(self.options, saved_opts)
+                    self.options["force_dmd_ini"] = False
                     restored_options = True
             if not (self.paths.get("downloads_dir") or "").strip():
                 try:
@@ -275,6 +277,8 @@ class MigratorAppState:
             self.paths["downloads_dir"] = loaded.paths.get("downloads_dir", "")
             self.paths["central_rom_dir"] = loaded.paths.get("central_rom_dir", "")
             self.options = _merge_options(_default_options(), loaded.options)
+            # Never auto-enable destructive display overwrite when loading saved INI in Web UI
+            self.options["force_dmd_ini"] = False
             cfg_pk = str(loaded.options.get("pac_key") or "").strip()
             if cfg_pk:
                 try:
@@ -337,7 +341,7 @@ class MigratorAppState:
                 split_parents=bool(self.options.get("split_parents", True)),
                 parked_b2s=str(self.options.get("parked_b2s", "auto")),
                 migrate_dmd_positions=bool(self.options.get("migrate_dmd_positions", True)),
-                force_dmd_ini=bool(self.options.get("force_dmd_ini", False)),
+                force_dmd_ini=False,
                 generate_nix=bool(self.options.get("generate_nix", False)),
                 dmd_origin=str(self.options.get("dmd_origin", "") or ""),
                 html_report=bool(self.options.get("html_report", True)),
@@ -511,7 +515,7 @@ class MigratorAppState:
             g109 = snap.games_109.get(base_cf) or snap.games_109.get(stem_cf)
             if g109 is not None:
                 in_109 += 1
-                if g109.plays > 0:
+                if g109.played_in_109:
                     played_109 += 1
             st = (self.last_verify_state.get(stem_cf) or {}).get("status", "")
             if st == "verified":
@@ -589,6 +593,7 @@ class MigratorAppState:
         vstate = core.load_migration_state(dest)
         last_opts = core.load_last_scan_options(dest)
         if last_opts:
+            last_opts.pop("force_dmd_ini", None)
             if "fulldmd_mode" in last_opts:
                 last_opts["fulldmd_mode"] = core.normalize_fulldmd_mode(
                     str(last_opts.get("fulldmd_mode") or ""),
@@ -599,7 +604,7 @@ class MigratorAppState:
         batches = core.list_retired_batches(self._retire_staging_root())
         in_109 = len({g.game_id for g in snap.games_109.values()})
         verified = sum(1 for v in vstate.values() if v.get("status") == "verified")
-        played = len({g.game_id for g in snap.games_109.values() if g.plays > 0})
+        played = len({g.game_id for g in snap.games_109.values() if g.played_in_109})
         staged = sum(len(b.get("tables") or []) for b in batches)
         if not (snap.emu109_id is not None or in_109 or verified or staged or last_opts):
             return None

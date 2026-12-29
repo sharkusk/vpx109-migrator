@@ -6171,5 +6171,89 @@ def run_self_test() -> int:
             cancel_check=lambda: True,
         )
         assert cancelled_plan.cancelled is True and cancelled_plan.tables_scanned == 0, cancelled_plan
+
+        # 30. Protect 10.9 colorization/ROM-alias/pupvideos on already-migrated tables (AC-DC LUCI regression)
+        color_prot_root = hlm_root / "color_prot_test"
+        cp_108 = color_prot_root / "VP108"
+        cp_108_tables = cp_108 / "Tables"
+        cp_108_roms = cp_108 / "VPinMAME" / "roms"
+        cp_108_altc = cp_108 / "VPinMAME" / "altcolor" / "acd_170hc"
+        cp_108_pup = color_prot_root / "PUPVideos" / "acd_170hc"
+        cp_109_tables = color_prot_root / "VP109" / "Tables"
+        cp_109_acdc = cp_109_tables / "ACDC_LUCI"
+        for d in (
+            cp_108_tables,
+            cp_108_roms,
+            cp_108_altc,
+            cp_108_pup,
+            cp_109_acdc / "pinmame" / "roms",
+            cp_109_acdc / "vni" / "acd_170h",
+            cp_109_acdc / "pupvideos" / "acd_170hc",
+        ):
+            d.mkdir(parents=True, exist_ok=True)
+        cp_src_vpx = cp_108_tables / "ACDC_LUCI.vpx"
+        cp_src_vpx.write_bytes(
+            build_compound_file(
+                {"GameStg": {"GameData": b'Const cGameName = "acd_170hc"\nLoadVPM "01560000", "SAM.VBS", 3.26\n'}}
+            )
+        )
+        (cp_108_roms / "acd_170hc.zip").write_bytes(b"PK\x05\x06" + b"\x00" * 18)
+        (cp_108_altc / "pin2dmd.pal").write_bytes(b"PAL800")
+        (cp_108_pup / "screens.pup").write_text("ScreenNum\n5,1\n", encoding="utf-8")
+        # 10.9 folder already migrated with aliased ROM + mirrored vni/acd_170h/acd_170h.pal + custom pupvideos
+        (cp_109_acdc / "ACDC_LUCI.vpx").write_bytes(cp_src_vpx.read_bytes())
+        (cp_109_acdc / "pinmame" / "roms" / "acd_170hc.zip").write_bytes(b"PK\x05\x06" + b"\x00" * 18)
+        (cp_109_acdc / "pinmame" / "alias.txt").write_text("acd_170h,acd_170hc\r\n", encoding="utf-8")
+        (cp_109_acdc / "vni" / "acd_170h" / "acd_170h.pal").write_bytes(b"PAL800")
+        (cp_109_acdc / "pupvideos" / "acd_170hc" / "screens.pup").write_text("CUSTOM109\n", encoding="utf-8")
+        cp_args = build_parser().parse_args(
+            [
+                "--source-vpx", str(cp_108),
+                "--source-tables", str(cp_108_tables),
+                "--source-roms", str(cp_108_roms),
+                "--source-altcolor", str(cp_108 / "VPinMAME" / "altcolor"),
+                "--source-pupvideos", str(color_prot_root / "PUPVideos"),
+                "--dest-tables", str(cp_109_tables),
+                "--no-media",
+                "--no-html",
+            ]
+        )
+        cp_cab = Cabinet.open(cp_args)
+        cp_plan = analyze_table(cp_src_vpx, cp_cab, {})
+        assert not any(tr.kind in {"vni", "serum", "pac_convert"} for tr in cp_plan.transfers), cp_plan.transfers
+        assert not any(tr.kind == "pup" for tr in cp_plan.transfers), cp_plan.transfers
+        assert not any(tr.kind == "rom" for tr in cp_plan.transfers), cp_plan.transfers
+
+        # 31. Popper 10.9 played_in_109 uses LastPlayed > DateAdded (ignores carried-over 10.8 stats)
+        lp_db = color_prot_root / "PUPDatabase_lastplayed.db"
+        lp_conn = sqlite3.connect(str(lp_db))
+        try:
+            lp_conn.executescript(
+                """
+                CREATE TABLE Emulators (EMUID INTEGER PRIMARY KEY, EmuName TEXT, DirGames TEXT);
+                CREATE TABLE Games (GameID INTEGER PRIMARY KEY, EMUID INTEGER, GameName TEXT, GameFileName TEXT, DateAdded TEXT);
+                CREATE TABLE GamesStats (UniqueID INTEGER PRIMARY KEY, GameID INTEGER, LastPlayed TEXT, NumberPlays INTEGER, TimePlayedSecs INTEGER);
+                INSERT INTO Emulators VALUES (1, 'Visual Pinball X', 'C:\\Visual Pinball\\Tables');
+                INSERT INTO Emulators VALUES (2, 'Visual Pinball X 10.9', 'C:\\VP109\\Tables');
+                -- Carried-over 10.8 play (LastPlayed BEFORE DateAdded) -> NOT played_in_109
+                INSERT INTO Games VALUES (10, 2, 'OldPlay', 'OldPlay\\OldPlay.vpx', '2026-12-27 12:00:00');
+                INSERT INTO GamesStats VALUES (1, 10, '2025-11-01 20:00:00', 15, 3600);
+                -- Real 10.9 play (LastPlayed AFTER DateAdded) -> played_in_109 = True
+                INSERT INTO Games VALUES (11, 2, 'NewPlay', 'NewPlay\\NewPlay.vpx', '2026-12-27 12:00:00');
+                INSERT INTO GamesStats VALUES (2, 11, '2026-12-28 18:30:00', 16, 4000);
+                -- Never played -> played_in_109 = False
+                INSERT INTO Games VALUES (12, 2, 'ZeroPlay', 'ZeroPlay\\ZeroPlay.vpx', '2026-12-27 12:00:00');
+                """
+            )
+            lp_conn.commit()
+        finally:
+            lp_conn.close()
+        from ..popper import load_popper_109_status
+        lp_snap = load_popper_109_status(lp_db)
+        assert lp_snap.games_109["oldplay"].plays == 15
+        assert lp_snap.games_109["oldplay"].played_in_109 is False, lp_snap.games_109["oldplay"]
+        assert lp_snap.games_109["newplay"].plays == 16
+        assert lp_snap.games_109["newplay"].played_in_109 is True, lp_snap.games_109["newplay"]
+        assert lp_snap.games_109["zeroplay"].played_in_109 is False, lp_snap.games_109["zeroplay"]
     print("self-test passed")
     return 0

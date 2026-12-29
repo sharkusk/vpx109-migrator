@@ -177,6 +177,8 @@ from .popper import (
     _popper_time,
     _positive_int,
     _quote_cols,
+    _is_played_after_added,
+    _parse_popper_datetime,
     _stage_rel_path,
     _text,
     backup_popper_db,

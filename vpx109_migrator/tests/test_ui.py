@@ -1204,6 +1204,14 @@ def run_ui_self_test() -> int:
             assert fl_after["config_exists"] is True, fl_after
             assert fl_after["has_109_tables"] is True, fl_after
             assert fl_after["default_tab"] == "manage", fl_after
+
+            # Verify force_dmd_ini=true in a saved INI is never auto-enabled on Web UI load
+            first_cfg.write_text(
+                first_cfg.read_text(encoding="utf-8").replace("force_dmd_ini = false", "force_dmd_ini = true"),
+                encoding="utf-8",
+            )
+            reloaded = first_state.load_config(first_cfg)
+            assert reloaded["options"]["force_dmd_ini"] is False, reloaded["options"]
         finally:
             first_httpd.shutdown()
             first_httpd.server_close()

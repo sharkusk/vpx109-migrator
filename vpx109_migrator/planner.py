@@ -651,6 +651,38 @@ def _dir_has_suffix(dest_dir: Path, suffix: str) -> bool:
         return False
 
 
+def _dest_has_subdir_files(dest_dir: Path, rel_subdir: str) -> bool:
+    """Return True when ``dest_dir / rel_subdir`` exists and contains any non-hidden file."""
+
+    sub = dest_dir / rel_subdir
+    if not sub.is_dir():
+        return False
+    try:
+        for p in sub.rglob("*"):
+            if p.is_file() and not p.name.startswith("."):
+                return True
+    except OSError:
+        return False
+    return False
+
+
+def _dest_has_colorization(dest_dir: Path) -> bool:
+    """Return True when ``dest_dir`` already contains VPX 10.9 VNI or Serum color files."""
+
+    color_exts = SERUM_EXT | VNI_EXT | {".fsq"}
+    for subname in ("vni", "serum"):
+        sub = dest_dir / subname
+        if not sub.is_dir():
+            continue
+        try:
+            for p in sub.rglob("*"):
+                if p.is_file() and p.suffix.casefold() in color_exts:
+                    return True
+        except OSError:
+            continue
+    return False
+
+
 def _table_file_transfers(
     plan: TablePlan,
     cabinet: "Cabinet",
@@ -737,11 +769,12 @@ def _table_file_transfers(
             uses_vpinmame=info.uses_vpinmame,
             uses_vpinspa=info.uses_vpinspa,
             already_migrated_dest=already_migrated_dest,
+            upgraded_in_109=upgraded_in_109,
         )
-        _plan_color_and_sound(plan, cabinet)
-        _plan_pup(plan, cabinet)
+        _plan_color_and_sound(plan, cabinet, already_migrated_dest=already_migrated_dest)
+        _plan_pup(plan, cabinet, already_migrated_dest=already_migrated_dest)
     elif plan.pup_explicit and plan.pup_pack:
-        _plan_pup(plan, cabinet)
+        _plan_pup(plan, cabinet, already_migrated_dest=already_migrated_dest)
     _plan_cleanup_empty_pup(plan)
 
     # Gottlieb System 80/80A tables rely on VPinMAME's s3250u3 sample zip when present.
@@ -1667,8 +1700,16 @@ def _plan_rom(
     uses_vpinmame: bool = True,
     uses_vpinspa: bool = False,
     already_migrated_dest: bool = False,
+    upgraded_in_109: bool = False,
 ) -> None:
     assert plan.rom is not None
+    alias_dest = plan.dest_dir / "pinmame" / "alias.txt"
+    if (
+        already_migrated_dest
+        and _dest_has_subdir_files(plan.dest_dir, "pinmame/roms")
+        and (upgraded_in_109 or alias_dest.is_file())
+    ):
+        return
     alias_lines: list[str] = []
     alias_lines.extend(
         _attach_rom(
@@ -1867,11 +1908,15 @@ def _attach_rom(
     return lines
 
 
-def _plan_color_and_sound(plan: TablePlan, cabinet: "Cabinet") -> None:
+def _plan_color_and_sound(
+    plan: TablePlan, cabinet: "Cabinet", *, already_migrated_dest: bool = False
+) -> None:
     assert plan.rom is not None
     lookup_names = [plan.rom, plan.base_rom or "", *plan.parent_roms]
     sound = lookup_named_dir(cabinet.altsound, *lookup_names)
-    if sound is not None:
+    if sound is not None and not (
+        already_migrated_dest and _dest_has_subdir_files(plan.dest_dir, "altsound")
+    ):
         _add(
             plan,
             "COPY",
@@ -1880,6 +1925,8 @@ def _plan_color_and_sound(plan: TablePlan, cabinet: "Cabinet") -> None:
             "altsound",
             "" if sound.name.casefold() == plan.rom.casefold() else f"from {sound.name}",
         )
+    if already_migrated_dest and _dest_has_colorization(plan.dest_dir):
+        return
     color = lookup_named_dir(cabinet.altcolor, *lookup_names)
     if color is None:
         return
@@ -2000,7 +2047,9 @@ def _plan_color_files(
         _add(plan, "COPY", path, dest_root / renamed, kind, rename_note)
 
 
-def _plan_pup(plan: TablePlan, cabinet: "Cabinet") -> None:
+def _plan_pup(
+    plan: TablePlan, cabinet: "Cabinet", *, already_migrated_dest: bool = False
+) -> None:
     if not plan.pup_pack:
         return
     names = [plan.pup_pack]
@@ -2030,7 +2079,9 @@ def _plan_pup(plan: TablePlan, cabinet: "Cabinet") -> None:
         else:
             plan.pup_pack = None
         return
-    _add(plan, "COPY", folder, plan.dest_dir / "pupvideos" / folder.name, "pup")
+    dest_pup = plan.dest_dir / "pupvideos" / folder.name
+    if not (already_migrated_dest and dest_pup.is_dir() and _dir_has_real_files(dest_pup)):
+        _add(plan, "COPY", folder, dest_pup, "pup")
     plan.pup_pack = folder.name
     plan.pup_dir = folder
 
