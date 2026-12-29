@@ -487,11 +487,15 @@
     const wrap = document.getElementById('progress-wrap');
     const mWrap = document.getElementById('m109-progress-wrap');
     const mBtn = document.getElementById('btn-m109-scan');
+    const mRescanBtn = document.getElementById('btn-m109-rescan');
+    const mFullBtn = document.getElementById('btn-m109-full-rescan');
     const mCancel = document.getElementById('btn-m109-cancel');
     if (!job || job.status === 'idle') {
       wrap.classList.remove('visible');
       if (mWrap) mWrap.classList.remove('visible');
       if (mBtn) { mBtn.disabled = false; mBtn.textContent = 'Scan 10.9 Tables'; }
+      if (mRescanBtn) { mRescanBtn.disabled = false; mRescanBtn.textContent = 'Rescan'; }
+      if (mFullBtn) { mFullBtn.disabled = false; mFullBtn.textContent = 'Full Rescan'; }
       if (mCancel) mCancel.style.display = 'none';
       setBusy(false);
       syncFooterDock();
@@ -512,6 +516,14 @@
         mBtn.disabled = running;
         mBtn.textContent = running ? 'Scanning...' : 'Scan 10.9 Tables';
       }
+      if (mRescanBtn) {
+        mRescanBtn.disabled = running;
+        mRescanBtn.textContent = running ? 'Scanning...' : 'Rescan';
+      }
+      if (mFullBtn) {
+        mFullBtn.disabled = running;
+        mFullBtn.textContent = running ? 'Full Rescan...' : 'Full Rescan';
+      }
       if (mCancel) mCancel.style.display = running ? 'inline-block' : 'none';
       setBusy(running);
       syncFooterDock();
@@ -519,6 +531,8 @@
     }
     if (mWrap) mWrap.classList.remove('visible');
     if (mBtn) { mBtn.disabled = running; mBtn.textContent = 'Scan 10.9 Tables'; }
+    if (mRescanBtn) { mRescanBtn.disabled = running; mRescanBtn.textContent = 'Rescan'; }
+    if (mFullBtn) { mFullBtn.disabled = running; mFullBtn.textContent = 'Full Rescan'; }
     if (mCancel) mCancel.style.display = 'none';
     wrap.classList.add('visible');
     setBusy(running);
@@ -3436,7 +3450,11 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
     const forceFull = Boolean(opts && opts.forceFull);
     hideBanner();
     const btn = document.getElementById('btn-m109-scan');
+    const rescanBtn = document.getElementById('btn-m109-rescan');
+    const fullBtn = document.getElementById('btn-m109-full-rescan');
     if (btn) { btn.disabled = true; btn.textContent = forceFull ? 'Full Rescanning...' : 'Scanning...'; }
+    if (rescanBtn) { rescanBtn.disabled = true; if (!forceFull) rescanBtn.textContent = 'Scanning...'; }
+    if (fullBtn) { fullBtn.disabled = true; if (forceFull) fullBtn.textContent = 'Full Rescanning...'; }
     try {
       const res = await api('/api/manage109/scan', {
         method: 'POST',
@@ -3465,10 +3483,14 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
             : `Scanned ${res.counts.total} table(s) in ${res.dest_tables}.`);
         showBanner(msg, 'ok');
         if (btn) { btn.disabled = false; btn.textContent = 'Scan 10.9 Tables'; }
+        if (rescanBtn) { rescanBtn.disabled = false; rescanBtn.textContent = 'Rescan'; }
+        if (fullBtn) { fullBtn.disabled = false; fullBtn.textContent = 'Full Rescan'; }
       }
     } catch (err) {
       showBanner(err.message, 'err');
       if (btn) { btn.disabled = false; btn.textContent = 'Scan 10.9 Tables'; }
+      if (rescanBtn) { rescanBtn.disabled = false; rescanBtn.textContent = 'Rescan'; }
+      if (fullBtn) { fullBtn.disabled = false; fullBtn.textContent = 'Full Rescan'; }
     }
   }
 
