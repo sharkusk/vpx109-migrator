@@ -2821,15 +2821,33 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
       ? `<div class="muted" style="font-size:11.5px; line-height:1.4;">${tbl.notes.map((n) => `&bull; ${esc(n)}`).join('<br>')}</div>`
       : '';
 
-    // VPS Release Tracking Card
+    // VPS Release Tracking Card (collapsible; collapsed to a 1-line summary by default)
     const vs = tbl.vps_status || {};
+    const vpsUrl = vs.vps_id ? vpsGameUrl(vs.vps_id) : '';
     let vpsStatusBadge = '<span class="badge b-empty">Unlinked</span>';
+    let vpsSummaryMeta = 'Not linked';
     if (vs.linked) {
-      if (vs.matched_update_available) vpsStatusBadge = '<span class="badge b-warn">Update Available</span>';
-      else if (vs.alt_newer_available) vpsStatusBadge = '<span class="badge b-popper">Newer Alt</span>';
-      else if (vs.matched_file) vpsStatusBadge = '<span class="badge b-ok">Up-to-Date</span>';
-      else vpsStatusBadge = '<span class="badge b-empty">Game Only</span>';
+      const sumInstVer = vs.installed_version ? formatVerBadge(vs.installed_version) : '';
+      if (vs.matched_update_available) {
+        vpsStatusBadge = '<span class="badge b-warn">Update</span>';
+        const mu0 = vs.matched_update || vs.matched_file || {};
+        const muVer0 = mu0.version ? formatVerBadge(mu0.version) : 'newer';
+        vpsSummaryMeta = sumInstVer ? `${sumInstVer} \u2192 ${muVer0}` : `\u2192 ${muVer0}`;
+      } else if (vs.alt_newer_available) {
+        vpsStatusBadge = '<span class="badge b-popper">Newer Alt</span>';
+        const altCnt = vs.alt_newer_count || (Array.isArray(vs.alt_newer_releases) ? vs.alt_newer_releases.length : 0);
+        vpsSummaryMeta = [sumInstVer, altCnt ? `+${altCnt} alt` : ''].filter(Boolean).join(' \u00b7 ') || 'Linked';
+      } else if (vs.matched_file) {
+        vpsStatusBadge = '<span class="badge b-ok">Up-to-Date</span>';
+        vpsSummaryMeta = sumInstVer || 'Matched';
+      } else {
+        vpsStatusBadge = '<span class="badge b-empty">Game Only</span>';
+        vpsSummaryMeta = sumInstVer || vs.game_name || 'Linked';
+      }
     }
+    const vpsSummaryLink = vpsUrl
+      ? `<a href="${esc(vpsUrl)}" target="_blank" rel="noopener" class="vps-ext-link insp-vps-sum-link" title="Open table on Virtual Pinball Spreadsheet">VPS &#8599;</a>`
+      : '';
     let vpsBodyHtml = '';
     if (vs.linked) {
       const mfrYr = [vs.manufacturer || '', vs.year || ''].filter(Boolean).join(' ');
@@ -2882,9 +2900,13 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
           </div>
         `;
       }
+      const vpsIdLinkHtml = vpsUrl
+        ? `<a href="${esc(vpsUrl)}" target="_blank" rel="noopener" class="vps-ext-link" title="Open table on Virtual Pinball Spreadsheet"><code>${esc(vs.vps_id || '')}</code> &#8599;</a>`
+        : `<code>${esc(vs.vps_id || '')}</code>`;
       vpsBodyHtml = `
-        <div style="font-size:12.5px;">
-          <strong>${esc(vs.game_name || tbl.stem)}</strong>${mfrYr ? ` <span class="muted">(${esc(mfrYr)})</span>` : ''} <code>${esc(vs.vps_id || '')}</code>
+        <div class="row" style="justify-content:space-between; align-items:baseline; gap:6px; font-size:12.5px;">
+          <div><strong>${esc(vs.game_name || tbl.stem)}</strong>${mfrYr ? ` <span class="muted">(${esc(mfrYr)})</span>` : ''}</div>
+          ${vpsIdLinkHtml}
         </div>
         <div class="muted" style="font-size:11.5px;">${matchedRelLine}</div>
         <div style="font-size:12px;">Installed: <strong>${esc(instVerTxt)}</strong>${manualTag}<span class="muted">${instDateTxt}</span></div>
@@ -2895,17 +2917,24 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
       vpsBodyHtml = '<div class="muted" style="font-size:12px;">Not linked to a VPS-DB entry yet. Match this table to track author updates &amp; newer VPX rebuilds.</div>';
     }
     const vpsCardHtml = `
-      <div class="insp-card">
-        <div class="insp-card-title">
-          <span>VPS Release Tracking</span>
-          ${vpsStatusBadge}
+      <details class="insp-card insp-vps-details">
+        <summary class="insp-vps-summary" title="Click to expand VPS release tracking &amp; upgrade actions">
+          <span class="insp-vps-sum-left">
+            <span class="insp-vps-caret">&#9656;</span>
+            <span class="insp-vps-sum-label">VPS</span>
+            ${vpsStatusBadge}
+            <span class="insp-vps-sum-meta">${esc(vpsSummaryMeta)}</span>
+          </span>
+          ${vpsSummaryLink}
+        </summary>
+        <div class="insp-vps-body">
+          ${vpsBodyHtml}
+          <div class="row" style="gap:6px; flex-wrap:wrap; justify-content:flex-end;">
+            <button type="button" class="btn-sm" id="insp-btn-vps-match">Link / Match VPS&hellip;</button>
+            <button type="button" class="btn-primary btn-sm" id="insp-btn-upgrade-table">Upgrade Table&hellip;</button>
+          </div>
         </div>
-        ${vpsBodyHtml}
-        <div class="row" style="gap:6px; flex-wrap:wrap; justify-content:flex-end;">
-          <button type="button" class="btn-sm" id="insp-btn-vps-match">Link / Match VPS&hellip;</button>
-          <button type="button" class="btn-primary btn-sm" id="insp-btn-upgrade-table">Upgrade Table&hellip;</button>
-        </div>
-      </div>
+      </details>
     `;
 
     panel.innerHTML = `
@@ -3037,6 +3066,9 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
     });
     panel.querySelector('#insp-btn-sync-media')?.addEventListener('click', () => {
       openMediaSyncModal([tbl.stem]);
+    });
+    panel.querySelector('.insp-vps-sum-link')?.addEventListener('click', (ev) => {
+      ev.stopPropagation();
     });
     panel.querySelector('#insp-btn-vps-match')?.addEventListener('click', () => {
       openVpsMatchModal(tbl);
@@ -4830,6 +4862,11 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
     return /^[0-9]/.test(s) ? `v${s}` : s;
   }
 
+  function vpsGameUrl(vpsId) {
+    const id = String(vpsId || '').trim();
+    return id ? `https://virtualpinballspreadsheet.github.io/?game=${encodeURIComponent(id)}` : '';
+  }
+
   function updateVpsCacheStatusUI(info) {
     const data = info || {};
     const count = Number(data.games || data.game_count || 0);
@@ -4933,7 +4970,7 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
         <div><strong>Folder:</strong> <code>${esc(d.folder_name || d.stem || '')}</code></div>
         <div><strong>.vpx File:</strong> <code>${esc(vpxName)}</code> <span class="muted">(${esc(vpxSz)}, ${esc(vpxDate)})</span></div>
         <div><strong>ROM:</strong> <code>${esc(d.rom || 'none')}</code> &middot; <strong>Colorization:</strong> ${esc(colorTxt)}</div>
-        <div><strong>Current VPS:</strong> <code>${esc(im.VPSId || vs.vps_id || 'unlinked')}</code></div>
+        <div><strong>Current VPS:</strong> ${(im.VPSId || vs.vps_id) ? `<a href="${esc(vpsGameUrl(im.VPSId || vs.vps_id))}" target="_blank" rel="noopener" class="vps-ext-link"><code>${esc(im.VPSId || vs.vps_id)}</code> &#8599;</a>` : '<code>unlinked</code>'}</div>
       </div>
       <div class="vps-ctx-grid" style="border-top:1px solid #222c3c; padding-top:6px;">
         <div>
@@ -5049,7 +5086,12 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
         const mfrYr = [game.manufacturer || '', game.year || ''].filter(Boolean).join(' ');
         titleEl.textContent = `${game.name || vpsId}${mfrYr ? ` (${mfrYr})` : ''}`;
       }
-      if (idEl) idEl.textContent = `VPSId: ${game.id || vpsId}`;
+      if (idEl) {
+        const effId = game.id || vpsId;
+        idEl.innerHTML = effId
+          ? `VPS: <a href="${esc(vpsGameUrl(effId))}" target="_blank" rel="noopener" class="vps-ext-link"><code>${esc(effId)}</code> &#8599;</a>`
+          : '';
+      }
 
       const allFiles = Array.isArray(game.table_files) ? game.table_files : [];
       const vpxFiles = allFiles.filter((f) => String(f.table_format || 'VPX').toLowerCase() === 'vpx');
@@ -5565,6 +5607,7 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
     }
     box.style.display = 'flex';
     const mfrYr = [g.manufacturer || '', g.year || ''].filter(Boolean).join(' ');
+    const vpsLink = g.id ? `<a href="${esc(vpsGameUrl(g.id))}" target="_blank" rel="noopener" class="vps-ext-link" title="Open table on Virtual Pinball Spreadsheet">VPS (<code>${esc(g.id)}</code>) &#8599;</a>` : '';
     const ipdbLink = g.ipdb_url ? `<a href="${esc(g.ipdb_url)}" target="_blank" rel="noopener" class="muted" style="font-size:11.5px;">IPDB #${esc(g.ipdb_id || '')} &#8599;</a>` : '';
     const rels = Array.isArray(g.table_files) ? g.table_files : [];
     const relHtml = rels.length ? rels.map((f) => {
@@ -5623,13 +5666,13 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
     }).join('') : '<div class="muted" style="font-size:12px; padding:4px;">None listed in VPS-DB.</div>';
 
     box.innerHTML = `
-      <div class="row" style="justify-content:space-between; align-items:flex-start;">
+      <div class="row" style="justify-content:space-between; align-items:flex-start; gap:8px;">
         <div>
           <strong style="font-size:14px;">${esc(g.name || g.id)}</strong>
           ${mfrYr ? `<span class="muted"> (${esc(mfrYr)})</span>` : ''}
           ${ipdbLink ? ` &middot; ${ipdbLink}` : ''}
         </div>
-        <code style="font-size:11px;">${esc(g.id || '')}</code>
+        ${vpsLink}
       </div>
       <div style="font-weight:600; font-size:12px; color:var(--muted); text-transform:uppercase;">Table Releases</div>
       <div style="display:flex; flex-direction:column; gap:6px; max-height:220px; overflow-y:auto;">${relHtml}</div>
