@@ -1059,6 +1059,150 @@ def _remove_alias_lhs(alias_path: Path, lhs_rom: str) -> bool:
     return True
 
 
+def sync_rom_alias_assets(dest_dir: Path, script_rom: str, target_rom: str) -> list[str]:
+    """Mirror colorization (Serum/VNI), NVRAM, CFG, and AltSound from ``target_rom`` to ``script_rom``.
+
+    VPX 10.9's ``libpinmame`` loads ``pinmame/roms/<target_rom>.zip`` via ``alias.txt``
+    (``<script_rom>,<target_rom>``), but still broadcasts ``gameId = "pinmame::<script_rom>"``
+    to VNI/Serum/AltSound plugins and saves NVRAM/CFG under ``<script_rom>``. Mirroring
+    existing ``<target_rom>`` assets non-destructively under ``<script_rom>`` ensures
+    colorized DMDs and high scores work immediately without modifying the ``.vpx`` script.
+    """
+
+    lhs = (script_rom or "").strip()
+    rhs = (target_rom or "").strip()
+    if not dest_dir.is_dir() or not lhs or not rhs or lhs.casefold() == rhs.casefold():
+        return []
+
+    lhs_cf = lhs.casefold()
+    rhs_cf = rhs.casefold()
+    mirrored: list[str] = []
+
+    pm_dir = _find_child_ci(dest_dir, "pinmame", want_dir=True)
+    altcolor_dir = (
+        _find_child_ci(pm_dir, "altcolor", want_dir=True) if pm_dir is not None else None
+    )
+
+    # 1) Serum (.cROMc): serum/<rhs>/ or pinmame/altcolor/<rhs>/ -> serum/<lhs>/<lhs>.cROMc
+    serum_root = _find_child_ci(dest_dir, "serum", want_dir=True)
+    serum_src_dirs: list[Path] = []
+    for base in (serum_root, altcolor_dir):
+        if base is not None:
+            cand = _find_child_ci(base, rhs, want_dir=True)
+            if cand is not None:
+                serum_src_dirs.append(cand)
+    serum_dst_dir = (
+        (_find_child_ci(serum_root, lhs, want_dir=True) if serum_root is not None else None)
+        or (dest_dir / "serum" / lhs)
+    )
+    existing_lhs_cromc = (
+        _find_child_ci(serum_dst_dir, f"{lhs}.cROMc", want_dir=False)
+        if serum_dst_dir.is_dir()
+        else None
+    )
+    if existing_lhs_cromc is None:
+        for sdir in serum_src_dirs:
+            try:
+                cromc_files = sorted(
+                    (
+                        p
+                        for p in sdir.iterdir()
+                        if p.is_file() and p.suffix.casefold() == ".cromc"
+                    ),
+                    key=lambda p: (0 if p.stem.casefold() == rhs_cf else 1, p.name.casefold()),
+                )
+            except OSError:
+                cromc_files = []
+            if cromc_files:
+                dst_file = serum_dst_dir / f"{lhs}.cROMc"
+                _atomic_copy_file(cromc_files[0], dst_file)
+                mirrored.append(f"serum/{lhs}/{dst_file.name}")
+                break
+
+    # 2) VNI (.pal + optional .vni): vni/<rhs>/ or pinmame/altcolor/<rhs>/ -> vni/<lhs>/<lhs>.{pal,vni}
+    vni_root = _find_child_ci(dest_dir, "vni", want_dir=True)
+    vni_src_dirs: list[Path] = []
+    for base in (vni_root, altcolor_dir):
+        if base is not None:
+            cand = _find_child_ci(base, rhs, want_dir=True)
+            if cand is not None:
+                vni_src_dirs.append(cand)
+    vni_dst_dir = (
+        (_find_child_ci(vni_root, lhs, want_dir=True) if vni_root is not None else None)
+        or (dest_dir / "vni" / lhs)
+    )
+    existing_lhs_pal = (
+        (
+            _find_child_ci(vni_dst_dir, f"{lhs}.pal", want_dir=False)
+            or _find_child_ci(vni_dst_dir, "pin2dmd.pal", want_dir=False)
+        )
+        if vni_dst_dir.is_dir()
+        else None
+    )
+    if existing_lhs_pal is None:
+        for vdir in vni_src_dirs:
+            src_pal = (
+                _find_child_ci(vdir, f"{rhs}.pal", want_dir=False)
+                or _find_child_ci(vdir, "pin2dmd.pal", want_dir=False)
+            )
+            if src_pal is None:
+                try:
+                    pals = sorted(
+                        (p for p in vdir.iterdir() if p.is_file() and p.suffix.casefold() == ".pal"),
+                        key=lambda p: p.name.casefold(),
+                    )
+                    src_pal = pals[0] if pals else None
+                except OSError:
+                    src_pal = None
+            if src_pal is not None:
+                dst_pal = vni_dst_dir / f"{lhs}.pal"
+                _atomic_copy_file(src_pal, dst_pal)
+                mirrored.append(f"vni/{lhs}/{dst_pal.name}")
+                src_vni = (
+                    _find_child_ci(vdir, f"{rhs}.vni", want_dir=False)
+                    or _find_child_ci(vdir, "pin2dmd.vni", want_dir=False)
+                )
+                if src_vni is None:
+                    try:
+                        vnis = sorted(
+                            (p for p in vdir.iterdir() if p.is_file() and p.suffix.casefold() == ".vni"),
+                            key=lambda p: p.name.casefold(),
+                        )
+                        src_vni = vnis[0] if vnis else None
+                    except OSError:
+                        src_vni = None
+                if src_vni is not None:
+                    dst_vni = vni_dst_dir / f"{lhs}.vni"
+                    _atomic_copy_file(src_vni, dst_vni)
+                    mirrored.append(f"vni/{lhs}/{dst_vni.name}")
+                break
+
+    # 3) PinMAME NVRAM and CFG (<rhs>.nv/.cfg -> <lhs>.nv/.cfg if missing)
+    if pm_dir is not None:
+        for sub_name, ext in (("nvram", ".nv"), ("cfg", ".cfg")):
+            sub = _find_child_ci(pm_dir, sub_name, want_dir=True)
+            if sub is None:
+                continue
+            src_f = _find_child_ci(sub, f"{rhs}{ext}", want_dir=False)
+            dst_existing = _find_child_ci(sub, f"{lhs}{ext}", want_dir=False)
+            if src_f is not None and dst_existing is None:
+                dst_f = sub / f"{lhs}{ext}"
+                _atomic_copy_file(src_f, dst_f)
+                mirrored.append(f"pinmame/{sub_name}/{dst_f.name}")
+
+    # 4) AltSound (altsound/<rhs>/ -> altsound/<lhs>/ if missing)
+    as_root = _find_child_ci(dest_dir, "altsound", want_dir=True)
+    if as_root is not None:
+        src_as = _find_child_ci(as_root, rhs, want_dir=True)
+        dst_as_existing = _find_child_ci(as_root, lhs, want_dir=True)
+        if src_as is not None and dst_as_existing is None:
+            dst_as = as_root / lhs
+            _copy_dir_tree_atomic(src_as, dst_as)
+            mirrored.append(f"altsound/{lhs}/")
+
+    return mirrored
+
+
 def _shares_rom_prefix(cand: str, script_rom: str) -> bool:
     a = cand.strip().casefold()
     b = script_rom.strip().casefold()
@@ -2155,6 +2299,16 @@ def execute_table_install(
                 lhs, rhs = note_line.split(",", 1)
                 if _upsert_alias_file(dst, lhs, rhs):
                     copied_files.append(str(dst))
+                for rel_synced in sync_rom_alias_assets(dest_dir, lhs, rhs):
+                    copied_files.append(str(dest_dir / rel_synced))
+
+    # Ensure aliased colorization/NVRAM assets are synced even if alias.txt already existed
+    rvo = plan.get("rom_variant_offer")
+    if isinstance(rvo, dict) and rvo.get("active") and rvo.get("script_rom") and rvo.get("existing_rom"):
+        for rel_synced in sync_rom_alias_assets(
+            dest_dir, str(rvo["script_rom"]), str(rvo["existing_rom"])
+        ):
+            copied_files.append(str(dest_dir / rel_synced))
 
     # 3. Write/merge <FolderName>.info
     info_path = dest_dir / f"{folder_name}.info"

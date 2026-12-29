@@ -3592,8 +3592,13 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
         const effTarget = (res.target_rom !== undefined ? res.target_rom : targetRom) || '';
         const effScript = (res.script_rom || scriptRom || tbl.rom || '').trim();
         if (effTarget) {
-          const zipNote = res.copied_rom_zip ? ` (copied ${res.copied_rom_zip} from Central ROMs)` : '';
-          showBanner(`Saved ROM alias for "${tbl.stem}": ${effScript} -> ${effTarget}${zipNote}.`, 'ok');
+          const extras = [];
+          if (res.copied_rom_zip) extras.push(`copied ${res.copied_rom_zip} from Central ROMs`);
+          if (Array.isArray(res.synced_assets) && res.synced_assets.length) {
+            extras.push(`mirrored ${res.synced_assets.join(', ')} for VPX 10.9 plugins`);
+          }
+          const extraNote = extras.length ? ` (${extras.join('; ')})` : '';
+          showBanner(`Saved ROM alias for "${tbl.stem}": ${effScript} -> ${effTarget}${extraNote}.`, 'ok');
         } else {
           showBanner(`Cleared ROM alias for "${tbl.stem}".`, 'ok');
         }

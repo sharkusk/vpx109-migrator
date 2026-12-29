@@ -3749,7 +3749,13 @@ def manage_109_set_rom_alias_action(
     central_rom_dirs: Sequence[Path] = (),
 ) -> dict[str, Any]:
     """Set or clear a table's ``pinmame/alias.txt`` ROM mapping and copy central ROM if needed."""
-    from .installer import _atomic_copy_file, _remove_alias_lhs, _scan_zip_dir, _upsert_alias_file
+    from .installer import (
+        _atomic_copy_file,
+        _remove_alias_lhs,
+        _scan_zip_dir,
+        _upsert_alias_file,
+        sync_rom_alias_assets,
+    )
 
     scanned = scan_109_tables(dest_tables, ctx, only=[stem])
     tbl = next(
@@ -3783,6 +3789,7 @@ def manage_109_set_rom_alias_action(
         effective_target = ""
 
     copied_zip_str = ""
+    synced_assets: list[str] = []
     if effective_target:
         pm_dir = _find_child_ci(tbl.table_dir, "pinmame", want_dir=True)
         roms_dir = _find_child_ci(pm_dir, "roms", want_dir=True) if pm_dir is not None else None
@@ -3797,6 +3804,7 @@ def manage_109_set_rom_alias_action(
                     _atomic_copy_file(hit, dest_zip)
                     copied_zip_str = str(dest_zip)
                     break
+        synced_assets = sync_rom_alias_assets(tbl.table_dir, lhs, effective_target)
 
     return {
         "ok": True,
@@ -3806,4 +3814,5 @@ def manage_109_set_rom_alias_action(
         "script_rom": lhs,
         "target_rom": effective_target,
         "copied_rom_zip": copied_zip_str,
+        "synced_assets": synced_assets,
     }

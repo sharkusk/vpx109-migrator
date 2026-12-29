@@ -5336,6 +5336,11 @@ def run_self_test() -> int:
         alt_tbl_dir = manual_alias_dest / "AC-DC AltColor (Stern 2012)"
         (alt_tbl_dir / "pinmame" / "altcolor" / "acd_170hc").mkdir(parents=True, exist_ok=True)
         (alt_tbl_dir / "pinmame" / "altcolor" / "acd_170hc" / "pin2dmd.pal").write_bytes(b"pal")
+        (alt_tbl_dir / "pinmame" / "altcolor" / "acd_170hc" / "pin2dmd.vni").write_bytes(b"vni")
+        (alt_tbl_dir / "serum" / "acd_170hc").mkdir(parents=True, exist_ok=True)
+        (alt_tbl_dir / "serum" / "acd_170hc" / "acd_170hc.cROMc").write_bytes(b"cromc")
+        (alt_tbl_dir / "pinmame" / "nvram").mkdir(parents=True, exist_ok=True)
+        (alt_tbl_dir / "pinmame" / "nvram" / "acd_170hc.nv").write_bytes(b"nvram")
         (alt_tbl_dir / "AC-DC AltColor (Stern 2012).vpx").write_bytes(new_acdc_vpx)
         cands = list_rom_variant_candidates(alt_tbl_dir, "acd_170h", central_rom_dirs=[central_roms])
         assert cands == ["acd_170hc"], cands
@@ -5359,6 +5364,12 @@ def run_self_test() -> int:
         assert set_alias_res["script_rom"] == "acd_170h", set_alias_res
         assert Path(set_alias_res["copied_rom_zip"]).is_file(), set_alias_res
         assert "acd_170h,acd_170hc" in (alt_tbl_dir / "pinmame" / "alias.txt").read_text(encoding="utf-8")
+        # VPX 10.9 libpinmame broadcasts gameId = pinmame::<script_rom>; colorization & NVRAM must be mirrored under acd_170h
+        assert (alt_tbl_dir / "vni" / "acd_170h" / "acd_170h.pal").read_bytes() == b"pal", set_alias_res
+        assert (alt_tbl_dir / "vni" / "acd_170h" / "acd_170h.vni").read_bytes() == b"vni", set_alias_res
+        assert (alt_tbl_dir / "serum" / "acd_170h" / "acd_170h.cROMc").read_bytes() == b"cromc", set_alias_res
+        assert (alt_tbl_dir / "pinmame" / "nvram" / "acd_170h.nv").read_bytes() == b"nvram", set_alias_res
+        assert len(set_alias_res.get("synced_assets") or []) == 4, set_alias_res
 
         scanned_alias_1 = {
             t.folder_name: t for t in scan_109_tables(manual_alias_dest, m109_alias_ctx)
