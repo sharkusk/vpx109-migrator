@@ -799,6 +799,13 @@ def make_handler(state: MigratorAppState, shutdown_fn: Any) -> type[BaseHTTPRequ
                     )
                     self._send_json(res)
                     return
+                if path == "/api/manage109/play":
+                    res = state.play_109_table(
+                        str(body.get("stem") or "").strip(),
+                        pup_off=bool(body.get("pup_off", False)),
+                    )
+                    self._send_json(res)
+                    return
                 if path == "/api/install/session/start":
                     paths_arg = body.get("paths")
                     if paths_arg is not None and not isinstance(paths_arg, list):

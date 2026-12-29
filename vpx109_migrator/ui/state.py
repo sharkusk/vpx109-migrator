@@ -9,6 +9,7 @@ import os
 import secrets
 import shutil
 import sqlite3
+import subprocess
 import sys
 import tempfile
 import threading
@@ -60,6 +61,7 @@ class MigratorAppState:
         self.paths["report"] = ""
         self.paths["downloads_dir"] = ""
         self.paths["central_rom_dir"] = ""
+        self.paths["vpx109_exe"] = ""
         self.config_loaded: bool = False
         self._last_suggested_dest: str = ""
         self.provenance: dict[str, str] = {}
@@ -241,6 +243,8 @@ class MigratorAppState:
                     pass
             if "central_rom_dir" not in self.paths:
                 self.paths["central_rom_dir"] = ""
+            if "vpx109_exe" not in self.paths:
+                self.paths["vpx109_exe"] = ""
             vpm_raw = (self.paths.get("source_vpinmame") or "").strip()
             dmd_ini_p = (Path(vpm_raw) / "DmdDevice.ini") if vpm_raw else None
             extra_dirs = tuple(
@@ -251,6 +255,7 @@ class MigratorAppState:
                 dmd_ini=dmd_ini_p if (dmd_ini_p and dmd_ini_p.is_file()) else None,
                 extra_search_dirs=extra_dirs,
             )
+            resolved_exe, resolved_exe_src = self._resolved_vpx109_exe(dest_path)
             return {
                 "paths": dict(self.paths),
                 "path_meta": _describe_paths(self.paths, self.provenance),
@@ -260,6 +265,8 @@ class MigratorAppState:
                 "resume_hint": self._resume_hint(),
                 "has_pac_key": bool(resolved_pk),
                 "pac_key_source": resolved_pk_src,
+                "vpx109_exe": str(resolved_exe) if resolved_exe else "",
+                "vpx109_exe_source": resolved_exe_src,
                 "media_hardlink_issue": self._media_hardlink_issue(),
             }
 
@@ -276,6 +283,7 @@ class MigratorAppState:
             self.paths["report"] = loaded.paths.get("report", "")
             self.paths["downloads_dir"] = loaded.paths.get("downloads_dir", "")
             self.paths["central_rom_dir"] = loaded.paths.get("central_rom_dir", "")
+            self.paths["vpx109_exe"] = loaded.paths.get("vpx109_exe", "")
             self.options = _merge_options(_default_options(), loaded.options)
             # Never auto-enable destructive display overwrite when loading saved INI in Web UI
             self.options["force_dmd_ini"] = False
@@ -311,6 +319,8 @@ class MigratorAppState:
                 self.paths["downloads_dir"] = (paths.get("downloads_dir") or "").strip()
             if "central_rom_dir" in paths:
                 self.paths["central_rom_dir"] = (paths.get("central_rom_dir") or "").strip()
+            if "vpx109_exe" in paths:
+                self.paths["vpx109_exe"] = (paths.get("vpx109_exe") or "").strip()
             self.options = _merge_options(self.options, options)
 
             discovered: dict[str, core.DiscoveredPath] = {}
@@ -355,6 +365,7 @@ class MigratorAppState:
                 report=self.paths["report"],
                 downloads_dir=self.paths.get("downloads_dir", ""),
                 central_rom_dir=self.paths.get("central_rom_dir", ""),
+                vpx109_exe=self.paths.get("vpx109_exe", ""),
                 title_sort_style=str(self.options.get("title_sort_style", "preserve") or "preserve"),
                 vps_sync_fields=self.options.get("vps_sync_fields"),
                 vps_fill_blank_only=bool(self.options.get("vps_fill_blank_only", False)),
@@ -715,7 +726,7 @@ class MigratorAppState:
                     val = (paths.get(key) or "").strip()
                     self.paths[key] = val
                     self.provenance[key] = self.provenance.get(key, "manual") if val else "not set"
-            for extra_key in ("dest_tables", "report", "downloads_dir", "central_rom_dir"):
+            for extra_key in ("dest_tables", "report", "downloads_dir", "central_rom_dir", "vpx109_exe"):
                 if extra_key in paths:
                     val = (paths.get(extra_key) or "").strip()
                     if extra_key == "dest_tables" and not val:
@@ -771,6 +782,9 @@ class MigratorAppState:
                 except Exception:
                     nixie_defaults = None
 
+            resolved_exe, resolved_exe_src = self._resolved_vpx109_exe(
+                Path(dest_raw) if dest_raw else None
+            )
             payload: dict[str, Any] = {
                 "config_path": self.config_path,
                 "config_exists": config_exists,
@@ -786,6 +800,8 @@ class MigratorAppState:
                 "has_browse": self.has_browse,
                 "has_pac_key": bool(resolved_pk),
                 "pac_key_source": resolved_pk_src,
+                "vpx109_exe": str(resolved_exe) if resolved_exe else "",
+                "vpx109_exe_source": resolved_exe_src,
                 "media_hardlink_issue": self._media_hardlink_issue(),
                 "job": dict(self.job),
                 "scan_summary": self._summary_payload(),
@@ -1955,6 +1971,7 @@ class MigratorAppState:
         popper_db = ctx.popper_db_path or self._resolved_popper_db()
         dl_dir = self._resolve_downloads_dir()
         rom_dir = self._resolve_central_rom_dir()
+        resolved_exe, resolved_exe_src = self._resolved_vpx109_exe(dest)
         return {
             "dest_tables": str(dest),
             "cabinet_profile": ctx.cabinet_profile,
@@ -1967,6 +1984,8 @@ class MigratorAppState:
             "has_pac_converter": core.find_pac_converter() is not None,
             "has_pac_key": bool(resolved_pk),
             "pac_key_source": resolved_pk_src,
+            "vpx109_exe": str(resolved_exe) if resolved_exe else "",
+            "vpx109_exe_source": resolved_exe_src,
             "dmd_presets": core.collect_cabinet_dmd_presets(tables, ctx),
             "vpx109_ini_check": core.vpx109_ini_check_to_dict(ini_check) if ini_check is not None else None,
             "vps_cache": self.get_vps_status(dest_tables=dest),
@@ -4522,3 +4541,146 @@ class MigratorAppState:
             except Exception:
                 pass
         return result.to_dict()
+
+    def _resolved_vpx109_exe(self, dest_tables: Path | None = None) -> tuple[Path | None, str]:
+        with self.lock:
+            explicit_exe = (self.paths.get("vpx109_exe") or "").strip()
+            if dest_tables is None:
+                if self.manage109_ctx is not None:
+                    dest_tables = Path(self.manage109_ctx.dest_tables)
+                else:
+                    dest_raw = (self.paths.get("dest_tables") or "").strip()
+                    dest_tables = Path(dest_raw) if dest_raw else None
+        return core.find_vpx109_exe(
+            dest_tables,
+            explicit_exe=explicit_exe or None,
+            popper_db=self._resolved_popper_db(),
+        )
+
+    def play_109_table(
+        self,
+        stem: str,
+        *,
+        pup_off: bool = False,
+        _launcher: Any = None,
+    ) -> dict[str, Any]:
+        """Launch a VPX 10.9 table directly from the Web UI (normal or PuP-Off mode)."""
+        stem_clean = (stem or "").strip()
+        if not stem_clean:
+            raise ValueError("Table stem is required.")
+        dest_tables = self._resolve_active_dest_tables()
+
+        with self.lock:
+            cached_tables = list(self.manage109_tables)
+
+        vpx_path: Path | None = None
+        for t in cached_tables:
+            if (
+                t.stem.casefold() == stem_clean.casefold()
+                or t.table_dir.name.casefold() == stem_clean.casefold()
+            ):
+                if t.vpx.is_file() and core.is_inside(t.vpx, dest_tables):
+                    vpx_path = t.vpx
+                    break
+
+        if (
+            vpx_path is None
+            and "/" not in stem_clean
+            and "\\" not in stem_clean
+            and stem_clean not in {".", ".."}
+        ):
+            table_dir: Path | None = dest_tables / stem_clean
+            if not table_dir.is_dir():
+                table_dir = core._find_child_ci(dest_tables, stem_clean, want_dir=True)
+            if table_dir is not None and table_dir.is_dir() and core.is_inside(table_dir, dest_tables):
+                preferred = core._find_child_ci(table_dir, f"{stem_clean}.vpx", want_dir=False)
+                if preferred is not None and core.is_inside(preferred, dest_tables):
+                    vpx_path = preferred
+                else:
+                    vpx_files = sorted(
+                        (
+                            p
+                            for p in table_dir.iterdir()
+                            if p.is_file() and p.suffix.casefold() == ".vpx"
+                        ),
+                        key=lambda p: p.name.casefold(),
+                    )
+                    if vpx_files and core.is_inside(vpx_files[0], dest_tables):
+                        vpx_path = vpx_files[0]
+
+        if vpx_path is None:
+            raise ValueError(f"10.9 table '{stem_clean}' not found under {dest_tables}.")
+
+        exe_path, exe_src = self._resolved_vpx109_exe(dest_tables)
+        if exe_path is None:
+            raise ValueError(
+                "VPX 10.9 executable (VPinballX_BGFX64.exe) not found. Set its path in Settings -> Shared Cabinet Paths."
+            )
+
+        if not pup_off:
+            cmd = [str(exe_path), "-play", str(vpx_path)]
+        else:
+            table_dir = vpx_path.parent
+            ini_candidates = [
+                vpx_path.with_suffix(".ini"),
+                core._find_child_ci(table_dir, f"{vpx_path.stem}.ini", want_dir=False),
+                table_dir / f"{table_dir.name}.ini",
+                core._find_child_ci(table_dir, f"{table_dir.name}.ini", want_dir=False),
+            ]
+            existing_text = ""
+            for cand in ini_candidates:
+                if cand is not None and cand.is_file():
+                    existing_text = core.read_text(cand)
+                    break
+            merged_ini = core.merge_ini_section(
+                existing_text,
+                "Plugin.PUP",
+                {"Enable": "0"},
+                header_comment="Temporary PuP-Off override from vpx109-migrator Play (PuP Off)",
+            )
+            temp_ini = Path(tempfile.gettempdir()) / "VPinballX_migrator_pupoff.ini"
+            core._atomic_write_bytes(temp_ini, merged_ini.encode("utf-8"))
+            cmd = [str(exe_path), "-TableIni", str(temp_ini), "-play", str(vpx_path)]
+
+        pid: int | None = None
+        if _launcher is not None:
+            launched = _launcher(cmd, cwd=str(exe_path.parent))
+            if isinstance(launched, int):
+                pid = launched
+            elif launched is not None and hasattr(launched, "pid"):
+                pid = int(launched.pid)
+        else:
+            popen_kwargs: dict[str, Any]
+            if sys.platform == "win32":
+                popen_kwargs = {
+                    "creationflags": (
+                        getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+                        | getattr(subprocess, "DETACHED_PROCESS", 0)
+                    )
+                }
+            else:
+                popen_kwargs = {"start_new_session": True}
+            try:
+                proc = subprocess.Popen(
+                    cmd,
+                    cwd=str(exe_path.parent),
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    stdin=subprocess.DEVNULL,
+                    close_fds=True,
+                    **popen_kwargs,
+                )
+            except OSError as exc:
+                raise ValueError(f"Failed to launch VPX 10.9: {exc}") from exc
+            pid = proc.pid
+
+        return {
+            "ok": True,
+            "stem": stem_clean,
+            "vpx_path": str(vpx_path),
+            "exe_path": str(exe_path),
+            "exe_source": exe_src,
+            "pup_off": bool(pup_off),
+            "command": cmd,
+            "pid": pid,
+        }

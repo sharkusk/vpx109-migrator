@@ -465,7 +465,9 @@
     max-height:calc(100vh - 24px); overflow-y:auto;
   }
   .insp-head { display:flex; flex-direction:column; gap:5px; padding-bottom:10px; border-bottom:1px solid var(--border); }
-  .insp-title { font-size:15.5px; font-weight:700; line-height:1.25; }
+  .insp-head-row { display:flex; justify-content:space-between; align-items:flex-start; gap:8px; flex-wrap:wrap; }
+  .insp-play-actions { display:flex; gap:5px; align-items:center; flex-shrink:0; }
+  .insp-title { font-size:15.5px; font-weight:700; line-height:1.25; flex:1 1 160px; min-width:0; }
   .insp-meta { display:flex; flex-wrap:wrap; gap:6px; align-items:center; font-size:12px; }
   .insp-alert {
     background:rgba(227,179,65,.10); border:1px solid rgba(227,179,65,.42); border-radius:8px;

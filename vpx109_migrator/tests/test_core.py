@@ -37,8 +37,10 @@ from ..diagnostics import (
     read_ini_values,
 )
 from ..discovery import (
+    VPX109_EXE_CANDIDATES,
     apply_config_to_args,
     discover_cabinet,
+    find_vpx109_exe,
     load_aliases,
     load_config_ini,
     render_config_ini,
@@ -6255,5 +6257,74 @@ def run_self_test() -> int:
         assert lp_snap.games_109["newplay"].plays == 16
         assert lp_snap.games_109["newplay"].played_in_109 is True, lp_snap.games_109["newplay"]
         assert lp_snap.games_109["zeroplay"].played_in_109 is False, lp_snap.games_109["zeroplay"]
+
+        # 32. VPX 10.9 executable auto-detection (find_vpx109_exe) & vpx109_exe config INI round-trip
+        exe_root = hlm_root / "exe_detect"
+        exe_dest = exe_root / "VP109" / "Tables"
+        exe_dest.mkdir(parents=True, exist_ok=True)
+        exe_pop_dir = exe_root / "PopperLaunch"
+        exe_pop_dir.mkdir(parents=True, exist_ok=True)
+        exe_explicit_dir = exe_root / "ExplicitDir"
+        exe_explicit_dir.mkdir(parents=True, exist_ok=True)
+        exe_explicit_file = exe_root / "Custom" / "VPinballX_GL64.exe"
+        exe_explicit_file.parent.mkdir(parents=True, exist_ok=True)
+        exe_explicit_file.write_bytes(b"MZ-explicit-file")
+
+        # 32a. No executable in dest_tables.parent or popper_db -> (None, "") on non-win32
+        if sys.platform != "win32":
+            assert find_vpx109_exe(exe_dest) == (None, "")
+
+        # 32b. Priority 3: dest_tables.parent (prefers higher-priority candidate case-insensitively)
+        sib_low = exe_dest.parent / "vpinballx.exe"
+        sib_low.write_bytes(b"MZ-low")
+        found_exe, found_src = find_vpx109_exe(exe_dest)
+        assert found_exe == sib_low and found_src == "VPX 10.9 folder", (found_exe, found_src)
+        sib_high = exe_dest.parent / "VPinballX_BGFX64.exe"
+        sib_high.write_bytes(b"MZ-high")
+        found_exe, found_src = find_vpx109_exe(exe_dest)
+        assert found_exe == sib_high and found_src == "VPX 10.9 folder", (found_exe, found_src)
+
+        # 32c. Priority 2: Popper 10.9 emulator EmuLaunchDir overrides dest_tables.parent
+        pop_exe = exe_pop_dir / "VPinballX64.exe"
+        pop_exe.write_bytes(b"MZ-popper")
+        exe_db = exe_root / "PUPDatabase_exe.db"
+        exe_conn = sqlite3.connect(str(exe_db))
+        try:
+            exe_conn.executescript(
+                """
+                CREATE TABLE Emulators (EMUID INTEGER PRIMARY KEY, EmuName TEXT, DirGames TEXT, EmuLaunchDir TEXT);
+                """
+            )
+            exe_conn.execute(
+                "INSERT INTO Emulators VALUES (1, 'Visual Pinball X', ?, ?)",
+                (str(exe_root / "VP108" / "Tables"), str(exe_root / "VP108")),
+            )
+            exe_conn.execute(
+                "INSERT INTO Emulators VALUES (2, 'Visual Pinball X 10.9', ?, ?)",
+                (str(exe_dest), str(exe_pop_dir)),
+            )
+            exe_conn.commit()
+        finally:
+            exe_conn.close()
+        found_exe, found_src = find_vpx109_exe(exe_dest, popper_db=exe_db)
+        assert found_exe == pop_exe and found_src == "Popper 10.9 emulator", (found_exe, found_src)
+
+        # 32d. Priority 1: explicit_exe (directory and file) overrides Popper & folder
+        dir_exe = exe_explicit_dir / "VPinballX_BGFX64.exe"
+        dir_exe.write_bytes(b"MZ-explicit-dir")
+        found_exe, found_src = find_vpx109_exe(exe_dest, explicit_exe=exe_explicit_dir, popper_db=exe_db)
+        assert found_exe == dir_exe and found_src == "settings", (found_exe, found_src)
+        found_exe, found_src = find_vpx109_exe(exe_dest, explicit_exe=str(exe_explicit_file), popper_db=exe_db)
+        assert found_exe == exe_explicit_file and found_src == "settings", (found_exe, found_src)
+        assert VPX109_EXE_CANDIDATES[0] == "VPinballX_BGFX64.exe"
+
+        # 32e. render_config_ini / load_config_ini round-trip for vpx109_exe
+        exe_ini = exe_root / "exe_config.ini"
+        exe_ini.write_text(
+            render_config_ini({}, dest_tables=str(exe_dest), vpx109_exe=str(exe_explicit_file)),
+            encoding="utf-8",
+        )
+        exe_cfg = load_config_ini(exe_ini)
+        assert exe_cfg.paths.get("vpx109_exe") == str(exe_explicit_file), exe_cfg.paths
     print("self-test passed")
     return 0

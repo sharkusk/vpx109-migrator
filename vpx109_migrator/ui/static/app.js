@@ -13,6 +13,7 @@
   let settingsSyncPromise = null;
   const SECTION1_PATH_KEYS = new Set([
     'dest_tables',
+    'vpx109_exe',
     'source_popper_db',
     'source_popper_media',
     'central_rom_dir',
@@ -61,6 +62,7 @@
   function getSettingPath(key) {
     const idMap = {
       dest_tables: 'path-dest_tables',
+      vpx109_exe: 'path-vpx109_exe',
       source_popper_db: 'set-source_popper_db',
       popper_db: 'set-source_popper_db',
       source_popper_media: 'set-source_popper_media',
@@ -100,15 +102,40 @@
   }
 
   function updatePathStatusBadges(meta, paths) {
-    if (!meta) return;
-    for (const key of Object.keys(meta)) {
-      const m = meta[key];
-      const el = document.getElementById('status-' + key);
-      if (!el || !m) continue;
-      const val = (paths && paths[key]) || '';
-      const dotCls = m.exists ? 'dot-ok' : (val ? 'dot-miss' : '');
-      const statusText = m.exists ? (m.summary || 'found') : (val ? 'not found' : 'not set');
-      el.innerHTML = `<span class="dot ${dotCls}"></span>${esc(statusText)}`;
+    if (meta) {
+      for (const key of Object.keys(meta)) {
+        if (key === 'vpx109_exe') continue;
+        const m = meta[key];
+        const el = document.getElementById('status-' + key);
+        if (!el || !m) continue;
+        const val = (paths && paths[key]) || '';
+        const dotCls = m.exists ? 'dot-ok' : (val ? 'dot-miss' : '');
+        const statusText = m.exists ? (m.summary || 'found') : (val ? 'not found' : 'not set');
+        el.innerHTML = `<span class="dot ${dotCls}"></span>${esc(statusText)}`;
+      }
+    }
+    const exeStatusEl = document.getElementById('status-vpx109_exe');
+    if (exeStatusEl) {
+      const configuredExe = String((paths && paths.vpx109_exe) || '').trim();
+      const exeMeta = meta && meta.vpx109_exe;
+      const detectedExe = String((appState && appState.vpx109_exe) || '').trim();
+      const exeSource = String((appState && appState.vpx109_exe_source) || '').trim();
+      if (configuredExe) {
+        const exists = exeMeta
+          ? Boolean(exeMeta.exists)
+          : Boolean(detectedExe && detectedExe.toLowerCase() === configuredExe.toLowerCase());
+        const dotCls = exists ? 'dot-ok' : (exeMeta ? 'dot-miss' : '');
+        const statusText = exists ? ((exeMeta && exeMeta.summary) || 'found') : (exeMeta ? 'not found' : 'configured');
+        exeStatusEl.innerHTML = `<span class="dot ${dotCls}"></span>${esc(statusText)}`;
+        exeStatusEl.title = configuredExe;
+      } else if (detectedExe) {
+        const base = detectedExe.split(/[\\/]/).pop() || detectedExe;
+        exeStatusEl.innerHTML = `<span class="dot dot-ok"></span>${esc('auto-detected: ' + base)}`;
+        exeStatusEl.title = exeSource ? `${detectedExe} (${exeSource})` : detectedExe;
+      } else {
+        exeStatusEl.innerHTML = '<span class="dot dot-miss"></span>not found';
+        exeStatusEl.title = 'VPX 10.9 executable not found automatically; set its path above.';
+      }
     }
   }
 
@@ -119,6 +146,7 @@
       if (el) el.value = v || '';
     };
     setVal('path-dest_tables', p.dest_tables);
+    setVal('path-vpx109_exe', p.vpx109_exe);
     setVal('set-source_popper_db', p.source_popper_db);
     setVal('set-source_popper_media', p.source_popper_media);
     setVal('path-central_rom_dir', p.central_rom_dir);
@@ -169,7 +197,11 @@
         method: 'POST',
         body: JSON.stringify({ paths }),
       });
-      if (appState) appState.path_meta = checked.path_meta || appState.path_meta;
+      if (appState) {
+        appState.path_meta = checked.path_meta || appState.path_meta;
+        if ('vpx109_exe' in checked) appState.vpx109_exe = checked.vpx109_exe || '';
+        if ('vpx109_exe_source' in checked) appState.vpx109_exe_source = checked.vpx109_exe_source || '';
+      }
       updatePathStatusBadges(checked.path_meta || {}, paths);
     } catch (_e) {}
   }
@@ -177,6 +209,7 @@
   function collectPaths() {
     const out = {
       dest_tables: getSettingPath('dest_tables'),
+      vpx109_exe: getSettingPath('vpx109_exe'),
       source_popper_db: getSettingPath('source_popper_db'),
       source_popper_media: getSettingPath('source_popper_media'),
       central_rom_dir: getSettingPath('central_rom_dir'),
@@ -318,6 +351,9 @@
         }
         if ('nixie_defaults' in res) {
           renderSettingsDefaultsStatus(res);
+        }
+        if ('vpx109_exe' in res || 'path_meta' in res) {
+          updatePathStatusBadges(appState.path_meta || {}, appState.paths || collectPaths());
         }
         renderMediaHardlinkIssue(res);
         refreshTabSummaries();
@@ -538,6 +574,8 @@
       const defDl = String((appState && appState.default_downloads_dir) || '').trim();
       if (defDl) return defDl;
       fallbacks = ['path-dest_tables', 'scan_root'];
+    } else if (targetKey === 'path-vpx109_exe' || targetKey === 'vpx109_exe') {
+      fallbacks = ['path-dest_tables', 'scan_root', 'source_vpx'];
     }
     for (const k of fallbacks) {
       const v = readVal(k);
@@ -1917,6 +1955,8 @@
         appState.nixie_defaults = res.nixie_defaults;
         if (typeof renderSettingsDefaultsStatus === 'function') renderSettingsDefaultsStatus(res);
       }
+      if ('vpx109_exe' in res) appState.vpx109_exe = res.vpx109_exe || '';
+      if ('vpx109_exe_source' in res) appState.vpx109_exe_source = res.vpx109_exe_source || '';
       applyPathsToSettingsUI(appState.paths, res.path_meta || {});
       if ('has_pac_key' in res) {
         renderPacKeyBadge(res.has_pac_key, res.pac_key_source);
@@ -1984,9 +2024,12 @@
           options: optsPayload,
         });
       }
+      if (res && 'vpx109_exe' in res) appState.vpx109_exe = res.vpx109_exe || '';
+      if (res && 'vpx109_exe_source' in res) appState.vpx109_exe_source = res.vpx109_exe_source || '';
       if (getPacKey()) {
         await syncSettingsToServer({ force: true });
       }
+      updatePathStatusBadges(appState.path_meta || {}, appState.paths || pathsPayload);
       renderMediaHardlinkIssue(appState);
       markSettingsDirty(false);
       showBanner('Saved settings to ' + (res.saved || cfgPath), 'ok');
@@ -2921,6 +2964,12 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
     m109HasScanned = true;
     updateInstallTabGate();
     m109LastData = data;
+    if (data && ('vpx109_exe' in data || 'vpx109_exe_source' in data)) {
+      appState = appState || {};
+      if ('vpx109_exe' in data) appState.vpx109_exe = data.vpx109_exe || '';
+      if ('vpx109_exe_source' in data) appState.vpx109_exe_source = data.vpx109_exe_source || '';
+      updatePathStatusBadges(appState.path_meta || {}, collectPaths());
+    }
     m109Tables = data.tables || [];
     m109DmdPresets = data.dmd_presets || null;
     m109LastCounts = data.counts || {};
@@ -2966,6 +3015,36 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
       return ` → stretched to ${dispW}×${dispH} ScoreView`;
     }
     return '';
+  }
+
+  async function playTableInVpx109(stem, pupOff, triggerBtn) {
+    if (!stem) return;
+    const isPupOff = Boolean(pupOff);
+    if (triggerBtn) triggerBtn.disabled = true;
+    try {
+      if (settingsDirty) await syncSettingsToServer();
+      const res = await api('/api/manage109/play', {
+        method: 'POST',
+        body: JSON.stringify({ stem, pup_off: isPupOff }),
+      });
+      if (res && res.exe_path) {
+        appState = appState || {};
+        appState.vpx109_exe = res.exe_path;
+        if (res.exe_source) appState.vpx109_exe_source = res.exe_source;
+        const playBtn = document.getElementById('insp-btn-play');
+        if (playBtn && m109ActiveStem) {
+          playBtn.title = `Launch "${m109ActiveStem}" in VPX 10.9 (${res.exe_path})`;
+        }
+        updatePathStatusBadges(appState.path_meta || {}, collectPaths());
+      }
+      const exePath = (res && res.exe_path) || (appState && appState.vpx109_exe) || 'VPinballX_BGFX64.exe';
+      const exeBasename = exePath.split(/[\\/]/).pop() || exePath;
+      showBanner(`Launched "${stem}" in VPX 10.9${isPupOff ? ' (PuP Off)' : ''} via ${exeBasename}.`, 'ok');
+    } catch (err) {
+      showBanner(err.message, 'err');
+    } finally {
+      if (triggerBtn) triggerBtn.disabled = false;
+    }
   }
 
   function renderM109Inspector(tbl) {
@@ -3423,9 +3502,22 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
       </details>
     `;
 
+    const playTitle = (appState && appState.vpx109_exe)
+      ? `Launch "${tbl.stem}" in VPX 10.9 (${appState.vpx109_exe})`
+      : `Launch "${tbl.stem}" in VPX 10.9 (configure VPinballX_BGFX64.exe in Settings if not auto-detected)`;
+    const pupOffPlayBtn = tbl.pup_off_supported
+      ? '<button type="button" class="btn-sm" id="insp-btn-play-pupoff" title="Launch in VPX 10.9 with PuP disabled (-TableIni [Plugin.PUP] Enable=0) to test PuP-Off fallback">PuP Off</button>'
+      : '';
+
     panel.innerHTML = `
       <div class="insp-head">
-        <div class="insp-title">${esc(tbl.stem)}</div>
+        <div class="insp-head-row">
+          <div class="insp-title">${esc(tbl.stem)}</div>
+          <div class="insp-play-actions">
+            <button type="button" class="btn-ok btn-sm" id="insp-btn-play" title="${esc(playTitle)}">&#9654; Play</button>
+            ${pupOffPlayBtn}
+          </div>
+        </div>
         <div class="insp-meta">
           <code>${esc(tbl.rom || 'no ROM')}</code>
           ${typeBadge}
@@ -3448,6 +3540,12 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
     `;
 
     // Wire Inspector buttons
+    panel.querySelector('#insp-btn-play')?.addEventListener('click', (ev) => {
+      playTableInVpx109(tbl.stem, false, ev.currentTarget);
+    });
+    panel.querySelector('#insp-btn-play-pupoff')?.addEventListener('click', (ev) => {
+      playTableInVpx109(tbl.stem, true, ev.currentTarget);
+    });
     panel.querySelector('#insp-btn-fix')?.addEventListener('click', () => {
       const payload = buildM109FixPayload([tbl]);
       openM109Preview(`Fix "${tbl.stem}"`, tbl.attention_reason || 'Recommended repair', '/api/manage109/display', payload, false);
@@ -6573,10 +6671,15 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
       ${archHtml}
       ${warnHtml}
       <div class="row" style="justify-content:flex-end; gap:8px; flex-wrap:wrap;">
+        <button type="button" class="btn-ok btn-sm" id="btn-inst-done-play" title="${esc((appState && appState.vpx109_exe) ? `Launch in VPX 10.9 (${appState.vpx109_exe})` : 'Launch in VPX 10.9 (configure VPinballX_BGFX64.exe in Settings if not auto-detected)')}">&#9654; Play in VPX 10.9</button>
         <button type="button" class="btn-sm" id="btn-inst-start-another">Start Another Install</button>
         <button type="button" class="btn-primary btn-sm" id="btn-inst-view-m109">View in Manage 10.9</button>
       </div>
     `;
+    card.querySelector('#btn-inst-done-play')?.addEventListener('click', (ev) => {
+      const playStem = String(r.folder_name || '').trim() || String(r.vpx_filename || '').replace(/\.vpx$/i, '').trim();
+      playTableInVpx109(playStem, false, ev.currentTarget);
+    });
     card.querySelector('#btn-inst-start-another')?.addEventListener('click', () => {
       resetInstallWorkspace(true);
     });

@@ -17,6 +17,7 @@ import zipfile
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
+from unittest import mock
 
 import vpx109_migrator as core
 from ..ui.helpers import _default_options
@@ -1156,6 +1157,109 @@ def run_ui_self_test() -> int:
             assert st_after["default_downloads_dir"], st_after
             assert isinstance(st_after.get("nixie_defaults"), dict), st_after
             assert st_after["nixie_defaults"]["has_dmd_default"] is True, st_after["nixie_defaults"]
+
+            # 9d. Direct table launch via POST /api/manage109/play (normal, PuP-Off, missing exe, path traversal)
+            play_stem = "Attack from Mars (Bally 1995)"
+            play_vpx = dest_dir / play_stem / f"{play_stem}.vpx"
+            assert play_vpx.is_file(), play_vpx
+
+            # Missing exe returns 400 with helpful Settings message (guard against real C:\VisualPinball109 on win32)
+            orig_vpx109_exe_setting = state.paths.get("vpx109_exe", "")
+            state.paths["vpx109_exe"] = ""
+            with mock.patch("vpx109_migrator.discovery.sys.platform", "linux"):
+                try:
+                    post_json("/api/manage109/play", {"stem": play_stem})
+                    raise AssertionError("Expected 400 when VPX 10.9 executable is missing")
+                except urllib.error.HTTPError as err:
+                    assert err.code == 400, err.code
+                    err_body = json.loads(err.read().decode("utf-8"))
+                    assert "Settings -> Shared Cabinet Paths" in err_body["error"], err_body
+
+            # Configure fake exe in dest_dir.parent and verify vpx109_exe round-trip in settings/state/save-config
+            fake_exe = dest_dir.parent / "VPinballX_BGFX64.exe"
+            fake_exe.write_bytes(b"MZ-fake-vpx109")
+            upd_exe_res = post_json(
+                "/api/settings/update",
+                {"paths": {"vpx109_exe": str(fake_exe)}, "options": {}},
+            )
+            assert upd_exe_res["paths"]["vpx109_exe"] == str(fake_exe), upd_exe_res
+            assert upd_exe_res["vpx109_exe"] == str(fake_exe), upd_exe_res
+            assert upd_exe_res["vpx109_exe_source"] == "settings", upd_exe_res
+            exe_roundtrip_ini = root / "settings_exe_roundtrip.ini"
+            saved_exe_cfg = post_json(
+                "/api/save-config",
+                {
+                    "config_path": str(exe_roundtrip_ini),
+                    "paths": dict(upd_exe_res["paths"]),
+                    "options": dict(upd_exe_res["options"]),
+                },
+            )
+            assert saved_exe_cfg["state"]["vpx109_exe"] == str(fake_exe), saved_exe_cfg
+            assert core.load_config_ini(exe_roundtrip_ini).paths.get("vpx109_exe") == str(fake_exe)
+
+            popen_calls: list[tuple[list[str], dict[str, Any]]] = []
+
+            class _FakeProc:
+                def __init__(self, pid: int = 43210) -> None:
+                    self.pid = pid
+
+            def _fake_popen(cmd: list[str], **kwargs: Any) -> _FakeProc:
+                popen_calls.append((list(cmd), dict(kwargs)))
+                return _FakeProc(43210)
+
+            temp_pupoff_ini = Path(tempfile.gettempdir()) / "VPinballX_migrator_pupoff.ini"
+            with mock.patch("vpx109_migrator.ui.state.subprocess.Popen", side_effect=_fake_popen):
+                # Normal play -> [exe, "-play", vpx_path] with cwd=exe.parent
+                play_res = post_json("/api/manage109/play", {"stem": play_stem, "pup_off": False})
+                assert play_res["ok"] is True, play_res
+                assert play_res["pid"] == 43210, play_res
+                assert play_res["pup_off"] is False, play_res
+                assert play_res["command"] == [str(fake_exe), "-play", str(play_vpx)], play_res
+                assert len(popen_calls) == 1
+                assert popen_calls[0][0] == [str(fake_exe), "-play", str(play_vpx)]
+                assert popen_calls[0][1]["cwd"] == str(fake_exe.parent)
+
+                # PuP-Off play preserves existing table .ini keys and merges [Plugin.PUP] Enable = 0
+                table_ini = play_vpx.with_suffix(".ini")
+                orig_table_ini = table_ini.read_text(encoding="utf-8") if table_ini.is_file() else None
+                try:
+                    table_ini.write_text("[ScoreView]\nPriority.B2S = 40\n", encoding="utf-8")
+                    pupoff_res = post_json("/api/manage109/play", {"stem": play_stem, "pup_off": True})
+                    assert pupoff_res["ok"] is True, pupoff_res
+                    assert pupoff_res["pup_off"] is True, pupoff_res
+                    assert pupoff_res["command"] == [
+                        str(fake_exe),
+                        "-TableIni",
+                        str(temp_pupoff_ini),
+                        "-play",
+                        str(play_vpx),
+                    ], pupoff_res
+                    assert temp_pupoff_ini.is_file()
+                    temp_ini_text = temp_pupoff_ini.read_text(encoding="utf-8")
+                    assert "[ScoreView]" in temp_ini_text and "Priority.B2S = 40" in temp_ini_text, temp_ini_text
+                    assert "[Plugin.PUP]" in temp_ini_text and "Enable = 0" in temp_ini_text, temp_ini_text
+                    assert len(popen_calls) == 2
+                    assert popen_calls[1][0] == pupoff_res["command"]
+                    assert popen_calls[1][1]["cwd"] == str(fake_exe.parent)
+                finally:
+                    if orig_table_ini is None:
+                        table_ini.unlink(missing_ok=True)
+                    else:
+                        table_ini.write_text(orig_table_ini, encoding="utf-8")
+                    temp_pupoff_ini.unlink(missing_ok=True)
+
+                # Path traversal stem="../evil" returns 400 and never launches
+                evil_dir = dest_dir.parent / "evil"
+                evil_dir.mkdir(parents=True, exist_ok=True)
+                (evil_dir / "evil.vpx").write_bytes(b"evil-vpx")
+                try:
+                    post_json("/api/manage109/play", {"stem": "../evil"})
+                    raise AssertionError("Expected 400 for path traversal stem")
+                except urllib.error.HTTPError as err:
+                    assert err.code == 400, err.code
+                assert len(popen_calls) == 2, f"Path traversal must never launch: {popen_calls}"
+
+            state.paths["vpx109_exe"] = orig_vpx109_exe_setting
         finally:
             httpd.shutdown()
             httpd.server_close()

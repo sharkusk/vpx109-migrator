@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import configparser
 import re
+import sqlite3
 import sys
 from dataclasses import dataclass
 from pathlib import Path
@@ -23,7 +24,7 @@ from .models import (
     read_text,
     source_key,
 )
-from .popper import load_popper_emulator
+from .popper import _db_has_table, _find_vpx_emulators, _text, load_popper_emulator
 from .pup import normalize_fulldmd_mode
 from .vps import DEFAULT_VPS_SYNC_FIELDS, normalize_vps_sync_fields
 
@@ -613,6 +614,123 @@ def suggest_dest_tables(
     return str(Path.home() / "VisualPinball109" / "Tables")
 
 
+VPX109_EXE_CANDIDATES: tuple[str, ...] = (
+    "VPinballX_BGFX64.exe",
+    "VPinballX64.exe",
+    "VPinballX_GL64.exe",
+    "VPinballX.exe",
+    "VPinballX_BGFX",
+    "VPinballX",
+)
+
+
+def _find_exe_in_dir(directory: Path) -> Path | None:
+    """Case-insensitively search ``directory`` for ``VPX109_EXE_CANDIDATES`` in priority order."""
+
+    try:
+        if not directory.is_dir():
+            return None
+        by_name: dict[str, Path] = {}
+        for entry in directory.iterdir():
+            try:
+                if entry.is_file():
+                    by_name.setdefault(entry.name.casefold(), entry)
+            except OSError:
+                continue
+    except OSError:
+        return None
+    for candidate in VPX109_EXE_CANDIDATES:
+        found = by_name.get(candidate.casefold())
+        if found is not None:
+            return found
+    return None
+
+
+def find_vpx109_exe(
+    dest_tables: Path | None = None,
+    *,
+    explicit_exe: str | Path | None = None,
+    popper_db: Path | None = None,
+) -> tuple[Path | None, str]:
+    """Locate the VPX 10.9 executable in priority order.
+
+    Returns ``(exe_path, source_label)`` or ``(None, "")`` when not found.
+    """
+
+    explicit_raw = str(explicit_exe).strip() if explicit_exe is not None else ""
+    if explicit_raw:
+        exp_path = Path(explicit_raw)
+        try:
+            if exp_path.is_file():
+                return exp_path, "settings"
+            if exp_path.is_dir():
+                found = _find_exe_in_dir(exp_path)
+                if found is not None:
+                    return found, "settings"
+        except OSError:
+            pass
+
+    if popper_db is not None:
+        try:
+            db_is_file = popper_db.is_file()
+        except OSError:
+            db_is_file = False
+        if db_is_file:
+            conn: sqlite3.Connection | None = None
+            try:
+                conn = sqlite3.connect(popper_db.as_uri() + "?mode=ro", uri=True)
+            except sqlite3.Error:
+                try:
+                    conn = sqlite3.connect(str(popper_db))
+                except sqlite3.Error:
+                    conn = None
+            if conn is not None:
+                try:
+                    if _db_has_table(conn, "Emulators"):
+                        emu109, _legacy = _find_vpx_emulators(conn, dest_tables)
+                        if emu109 is not None:
+                            row = conn.execute(
+                                "SELECT EmuLaunchDir FROM Emulators WHERE EMUID = ?",
+                                (emu109[0],),
+                            ).fetchone()
+                            launch_dir_raw = _text(row[0]) if row else ""
+                            if launch_dir_raw:
+                                launch_dir = Path(launch_dir_raw)
+                                if launch_dir.is_dir():
+                                    found = _find_exe_in_dir(launch_dir)
+                                    if found is not None:
+                                        return found, "Popper 10.9 emulator"
+                except (sqlite3.Error, OSError):
+                    pass
+                finally:
+                    conn.close()
+
+    if dest_tables is not None:
+        parent1 = dest_tables.parent
+        parent2 = parent1.parent
+        search_dirs = [parent1]
+        if parent2 != parent1:
+            search_dirs.append(parent2)
+        for folder in search_dirs:
+            found = _find_exe_in_dir(folder)
+            if found is not None:
+                return found, "VPX 10.9 folder"
+
+    if sys.platform == "win32":
+        for root_str in (
+            r"C:\VisualPinball109",
+            r"C:\Visual Pinball 10.9",
+            r"C:\VP109",
+            r"C:\vPinball\VisualPinball109",
+            r"C:\vPinball\VPX109",
+        ):
+            found = _find_exe_in_dir(Path(root_str))
+            if found is not None:
+                return found, "auto-detected"
+
+    return None, ""
+
+
 def _normalize_title_sort_style(value: str | None) -> str:
     low = (value or "preserve").strip().casefold()
     return low if low in {"preserve", "library", "strict"} else "preserve"
@@ -645,6 +763,7 @@ def render_config_ini(
     report: str = "",
     downloads_dir: str = "",
     central_rom_dir: str = "",
+    vpx109_exe: str = "",
     title_sort_style: str = "preserve",
     vps_sync_fields: Sequence[str] | None = None,
     vps_fill_blank_only: bool = False,
@@ -691,6 +810,8 @@ def render_config_ini(
             f"downloads_dir = {downloads_dir}" if downloads_dir else "downloads_dir =",
             "# Optional central ROM archive folder for new-table installs (default: PinMAME ROMs above)",
             f"central_rom_dir = {central_rom_dir}" if central_rom_dir else "central_rom_dir =",
+            "# Optional VPX 10.9 executable path for Web UI Play launch (auto-detected if blank)",
+            f"vpx109_exe = {vpx109_exe}" if vpx109_exe else "vpx109_exe =",
             "",
             "[options]",
             "# Transfer mode: copy | hardlink | move",
