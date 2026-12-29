@@ -3286,6 +3286,7 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
             version: mu.version || '',
             release_date: muRel,
             updated_at: muRel,
+            installed_at: vs2.installed_at ?? null,
             manual_version: false,
             title_sort_style: getTitleSortStyle(),
             update_popper: false,
@@ -5468,7 +5469,8 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
     if (relDateInp) relDateInp.value = origRelStr;
     const origInstMs = vs.installed_at ?? null;
     const origInstStr = formatEpochDate(origInstMs);
-    if (instDateInp) instDateInp.value = origInstStr;
+    const seedInstStr = origInstStr || (!vs.vps_id && tbl.vpx_mtime ? formatEpochDate(tbl.vpx_mtime) : '');
+    if (instDateInp) instDateInp.value = seedInstStr;
     vpsMatchCtx.origReleaseDateStr = origRelStr;
     vpsMatchCtx.origReleaseDateMs = origRelMs;
     vpsMatchCtx.origInstalledAtStr = origInstStr;
