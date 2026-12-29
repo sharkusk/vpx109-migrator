@@ -6284,8 +6284,10 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
     playlists: [],
     selected_playlists: new Set(),
     folder_touched: false,
+    folder_collision: null,
     last_plan: null,
   };
+  let instFolderCheckTimer = null;
 
   function syncInstallPopperToggle() {
     const popChk = document.getElementById('inst-update-popper');
@@ -6322,6 +6324,95 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
       b.className = 'badge b-empty';
       b.textContent = '7-Zip: checking…';
     }
+  }
+
+  function renderInstallCollisionBanner() {
+    const el = document.getElementById('inst-collision-banner');
+    if (!el) return;
+    const c = instState.folder_collision;
+    if (!c || instState.mode === 'upgrade') {
+      el.style.display = 'none';
+      el.innerHTML = '';
+      return;
+    }
+    const existingFolder = c.existing_folder || '';
+    const existingVpx = c.existing_vpx || existingFolder;
+    const variantFolder = c.suggested_variant_folder || '';
+    el.style.display = 'flex';
+    el.innerHTML = `
+      <div class="inst-collision-title">&#9888; Folder &ldquo;${esc(existingFolder)}&rdquo; already exists</div>
+      <div class="inst-collision-detail">Installing into this folder would overwrite your existing table (${esc(existingVpx)}). Choose whether to install side-by-side as a separate variant or upgrade in place:</div>
+      <div class="inst-collision-actions">
+        <button id="btn-inst-use-variant" type="button" class="btn-primary btn-sm">Install Side-by-Side as &ldquo;${esc(variantFolder)}&rdquo;</button>
+        <button id="btn-inst-switch-upgrade" type="button" class="btn-sm">Upgrade &ldquo;${esc(existingFolder)}&rdquo; in Place</button>
+      </div>
+    `;
+    el.querySelector('#btn-inst-use-variant')?.addEventListener('click', async () => {
+      if (instFolderCheckTimer) {
+        clearTimeout(instFolderCheckTimer);
+        instFolderCheckTimer = null;
+      }
+      instState.folder_touched = true;
+      const fnEl = document.getElementById('inst-folder-name');
+      if (fnEl) fnEl.value = variantFolder;
+      instState.folder_collision = null;
+      renderInstallCollisionBanner();
+      try {
+        const res = await api('/api/install/session/update', {
+          method: 'POST',
+          body: JSON.stringify({
+            mode: 'new',
+            existing_folder: '',
+            folder_name: variantFolder,
+          }),
+        });
+        applyInstallSessionData(res);
+      } catch (err) {
+        showBanner(err.message, 'err');
+      }
+    });
+    el.querySelector('#btn-inst-switch-upgrade')?.addEventListener('click', async () => {
+      if (instFolderCheckTimer) {
+        clearTimeout(instFolderCheckTimer);
+        instFolderCheckTimer = null;
+      }
+      instState.mode = 'upgrade';
+      instState.existing_folder = existingFolder;
+      instState.folder_touched = true;
+      instState.folder_collision = null;
+      const fnEl = document.getElementById('inst-folder-name');
+      if (fnEl) fnEl.value = existingFolder;
+      renderInstallCollisionBanner();
+      renderInstallModeHeader();
+      try {
+        const res = await api('/api/install/session/update', {
+          method: 'POST',
+          body: JSON.stringify({
+            mode: 'upgrade',
+            existing_folder: existingFolder,
+            folder_name: existingFolder,
+          }),
+        });
+        applyInstallSessionData(res);
+      } catch (err) {
+        showBanner(err.message, 'err');
+      }
+    });
+  }
+
+  async function checkInstallFolderCollision() {
+    if (instState.mode === 'upgrade') return;
+    const val = (document.getElementById('inst-folder-name')?.value || '').trim();
+    try {
+      const res = await api('/api/install/session/update', {
+        method: 'POST',
+        body: JSON.stringify({ folder_name: val }),
+      });
+      const currentVal = (document.getElementById('inst-folder-name')?.value || '').trim();
+      if (currentVal === val && instState.mode !== 'upgrade') {
+        applyInstallSessionData(res);
+      }
+    } catch (_e) {}
   }
 
   function renderInstallModeHeader() {
@@ -6431,6 +6522,10 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
   }
 
   async function resetInstallWorkspace(clearServer) {
+    if (instFolderCheckTimer) {
+      clearTimeout(instFolderCheckTimer);
+      instFolderCheckTimer = null;
+    }
     setInstallWatchPolling(false);
     instState.mode = 'new';
     instState.existing_folder = '';
@@ -6448,6 +6543,7 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
     instState.preserve_rom_touched = false;
     instState.last_completed = null;
     instState.folder_touched = false;
+    instState.folder_collision = null;
     instState.last_plan = null;
     const fnEl = document.getElementById('inst-folder-name');
     if (fnEl) fnEl.value = '';
@@ -6461,6 +6557,7 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
     renderInstallVpsResults();
     renderInstallVpuBanner();
     renderInstallStagedTable();
+    renderInstallCollisionBanner();
     renderInstallRomAndPlaylists();
     if (clearServer) {
       try {
@@ -6500,16 +6597,23 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
       instState.rom_alias_target = '';
       instState.rom_variant_candidates = [];
       instState.vpu_patch_info = null;
+      instState.folder_collision = null;
       renderInstallCompleteCard(completedRes);
       renderInstallModeHeader();
       renderInstallVpuBanner();
       renderInstallStagedTable();
+      renderInstallCollisionBanner();
       renderInstallRomAndPlaylists();
       return;
     }
     if (s.existing_folder !== undefined) {
       instState.existing_folder = s.existing_folder || '';
       instState.mode = instState.existing_folder ? 'upgrade' : (s.mode || 'new');
+    } else if (s.mode !== undefined) {
+      instState.mode = s.mode || 'new';
+    }
+    if ('folder_collision' in s) {
+      instState.folder_collision = s.folder_collision || null;
     }
     if ((s.folder_name || s.suggested_folder_name) && !instState.folder_touched) {
       const fnInp = document.getElementById('inst-folder-name');
@@ -6538,6 +6642,7 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
     renderInstallModeHeader();
     renderInstallVpuBanner();
     renderInstallStagedTable();
+    renderInstallCollisionBanner();
     renderInstallRomAndPlaylists();
   }
 
@@ -6820,6 +6925,7 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
         method: 'POST',
         body: JSON.stringify({
           mode: instState.mode,
+          folder_name: (document.getElementById('inst-folder-name')?.value || '').trim(),
           existing_folder: instState.existing_folder || '',
           vps_meta: vpsMeta,
           selected_release: rel,
@@ -6858,10 +6964,15 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
   }
 
   async function startUpgradeFromManage109(tbl, vpsId, fileId) {
+    if (instFolderCheckTimer) {
+      clearTimeout(instFolderCheckTimer);
+      instFolderCheckTimer = null;
+    }
     const folder = tbl.folder_name || tbl.stem;
     instState.mode = 'upgrade';
     instState.existing_folder = folder;
     instState.folder_touched = false;
+    instState.folder_collision = null;
     instState.last_completed = null;
     instState.rom_variant_offer = null;
     instState.script_rom = '';
@@ -6869,6 +6980,7 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
     instState.rom_variant_candidates = [];
     instState.preserve_rom_touched = false;
     renderInstallCompleteCard(null);
+    renderInstallCollisionBanner();
     const aliasInp = document.getElementById('inst-rom-alias-target');
     if (aliasInp) aliasInp.value = '';
     const fnEl = document.getElementById('inst-folder-name');
@@ -7159,6 +7271,7 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
       central_rom_dirs: cRom ? [cRom] : [],
       popper_db: getSettingPath('source_popper_db'),
       popper_media: getSettingPath('source_popper_media'),
+      mode: instState.mode,
       folder_name: (document.getElementById('inst-folder-name')?.value || '').trim(),
       existing_folder: instState.existing_folder || '',
       keep_original_vpx_name: Boolean(document.getElementById('inst-keep-vpx-name')?.checked),
@@ -7210,6 +7323,10 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
     if (rp) {
       instState.rom_plan = rp;
     }
+    if ('folder_collision' in p) {
+      instState.folder_collision = p.folder_collision || null;
+      renderInstallCollisionBanner();
+    }
     renderInstallRomAndPlaylists();
     if (vpu) {
       instState.vpu_patch_info = vpu;
@@ -7249,7 +7366,17 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
       ? `<div style="margin-top:6px;"><strong>ROM Variant Preservation:</strong> ${p.rom_variant_offer.active ? `Aliasing <code>${esc(p.rom_variant_offer.script_rom)}</code> &rarr; <code>${esc(p.rom_variant_offer.existing_rom)}</code> in <code>pinmame/alias.txt</code>` : `Disabled (using <code>${esc(p.rom || p.rom_variant_offer.script_rom)}</code>)`}</div>`
       : '';
 
+    const fc = p.folder_collision || instState.folder_collision;
+    const collisionHtml = p.blocked_by_collision
+      ? `<div class="insp-alert" style="margin:0 0 8px 0;"><strong>Install Blocked &mdash; Folder Collision:</strong> ${
+          fc
+            ? `Folder <code>${esc(fc.existing_folder || p.folder_name || '')}</code> already exists (${esc(fc.existing_vpx || fc.existing_folder || '')}). Cancel this preview and choose <em>Install Side-by-Side as &ldquo;${esc(fc.suggested_variant_folder || '')}&rdquo;</em> or <em>Upgrade &ldquo;${esc(fc.existing_folder || '')}&rdquo; in Place</em>.`
+            : `Target folder <code>${esc(p.folder_name || '')}</code> already exists. Cancel this preview and choose a side-by-side variant folder or switch to Upgrade mode.`
+        }</div>`
+      : '';
+
     detEl.innerHTML = `
+      ${collisionHtml}
       <div><strong>Table Folder:</strong> <code>${esc(p.folder_name || '')}</code> &middot; <strong>VPX:</strong> <code>${esc(p.vpx_filename || '')}</code>${p.rom ? ` &middot; <strong>ROM:</strong> <code>${esc(p.rom)}</code>` : ''}</div>
       ${vpuHtml}
       ${romVarHtml}
@@ -7258,7 +7385,7 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
       <div style="margin-top:8px;"><strong>Planned Operations (${acts.length}):</strong></div>
       <div style="max-height:36vh; overflow-y:auto;">${actsHtml}</div>
     `;
-    if (goBtn) goBtn.disabled = acts.length === 0;
+    if (goBtn) goBtn.disabled = Boolean(p.blocked_by_collision) || acts.length === 0;
   }
 
   async function openInstallPreviewModal() {
@@ -7309,6 +7436,26 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
   });
   document.getElementById('inst-folder-name')?.addEventListener('input', () => {
     instState.folder_touched = true;
+    if (instFolderCheckTimer) {
+      clearTimeout(instFolderCheckTimer);
+      instFolderCheckTimer = null;
+    }
+    if (instState.mode !== 'upgrade') {
+      instFolderCheckTimer = setTimeout(() => {
+        instFolderCheckTimer = null;
+        checkInstallFolderCollision();
+      }, 350);
+    }
+  });
+  document.getElementById('inst-folder-name')?.addEventListener('change', () => {
+    instState.folder_touched = true;
+    if (instFolderCheckTimer) {
+      clearTimeout(instFolderCheckTimer);
+      instFolderCheckTimer = null;
+    }
+    if (instState.mode !== 'upgrade') {
+      checkInstallFolderCollision();
+    }
   });
   document.getElementById('btn-inst-local-only')?.addEventListener('click', async () => {
     instState.vps_game = null;
@@ -7322,10 +7469,16 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
     renderInstallModeHeader();
     renderInstallVpuBanner();
     try {
-      await api('/api/install/session/start', {
+      const res = await api('/api/install/session/start', {
         method: 'POST',
-        body: JSON.stringify({ mode: instState.mode, existing_folder: instState.existing_folder || '', local_only: true }),
+        body: JSON.stringify({
+          mode: instState.mode,
+          folder_name: (document.getElementById('inst-folder-name')?.value || '').trim(),
+          existing_folder: instState.existing_folder || '',
+          local_only: true,
+        }),
       });
+      applyInstallSessionData(res);
     } catch (_e) {}
   });
   document.getElementById('btn-inst-clear')?.addEventListener('click', () => resetInstallWorkspace(true));
@@ -7383,9 +7536,11 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
       instState.rom_alias_target = '';
       instState.rom_variant_candidates = [];
       instState.vpu_patch_info = null;
+      instState.folder_collision = null;
       renderInstallCompleteCard(r);
       renderInstallVpuBanner();
       renderInstallStagedTable();
+      renderInstallCollisionBanner();
       renderInstallRomAndPlaylists();
       showBanner(
         `${r.is_upgrade ? 'Upgraded' : 'Installed'} "${r.folder_name || payload.folder_name}" (${(r.copied_files || []).length} file(s) written${r.popper_pending ? ', Popper DB update deferred' : ''}).${warns.length ? ' Note: ' + warns[0] : ''}`,

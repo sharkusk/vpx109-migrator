@@ -447,9 +447,12 @@ from .vpupatch import (
 from .installer import (
     DownloadsWatcher,
     execute_table_install,
+    extract_folder_variant_suffix,
     find_7zip,
     list_rom_variant_candidates,
     plan_table_install,
+    suggest_unique_folder_name,
+    suggest_variant_tag,
 )
 from .media_sync import (
     execute_two_way_media_sync,

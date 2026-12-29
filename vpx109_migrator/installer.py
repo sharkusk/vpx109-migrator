@@ -87,6 +87,7 @@ _IGNORED_STAGE_NAMES: frozenset[str] = frozenset({".ds_store", "desktop.ini", "t
 
 _ILLEGAL_WIN_CHARS_RE = re.compile(r'[<>:"/\\|?*\x00-\x1f]+')
 _TRAILING_PAREN_YEAR_RE = re.compile(r"\([^)]*\b(?:19\d{2}|20\d{2})\b[^)]*\)\s*$")
+_TRAILING_BRACKET_TAG_RE = re.compile(r"(\[[^\[\]]+\])\s*$")
 _WIN_RESERVED_NAMES: frozenset[str] = frozenset(
     {
         "CON",
@@ -922,6 +923,125 @@ def suggest_folder_name(
     return sanitize_folder_name(candidate)
 
 
+def extract_folder_variant_suffix(folder_name: str) -> str:
+    """Return trailing ``[Variant]`` substring from ``folder_name``, or ``""`` if none."""
+
+    match = _TRAILING_BRACKET_TAG_RE.search((folder_name or "").strip())
+    if not match:
+        return ""
+    return re.sub(r"\s+", " ", match.group(1).strip())
+
+
+def _sanitize_variant_tag(raw: str, *, fallback: str = "Variant") -> str:
+    stripped = (raw or "").replace("[", "").replace("]", "").strip()
+    cleaned = _ILLEGAL_WIN_CHARS_RE.sub(" ", stripped)
+    cleaned = re.sub(r"\s+", " ", cleaned).strip(" .")
+    if not cleaned:
+        return fallback
+    sanitized = sanitize_folder_name(cleaned).replace("[", "").replace("]", "").strip()
+    return sanitized or fallback
+
+
+_VARIANT_PHRASE_RULES: tuple[tuple[re.Pattern[str], str], ...] = (
+    (re.compile(r"(?:\bb\s*&\s*w\b|\bblack\s+(?:and|&)\s+white\b|\bbnw\b)", re.IGNORECASE), "B&W Mod"),
+    (re.compile(r"\bnight\s+mod\b", re.IGNORECASE), "Night Mod"),
+    (re.compile(r"\bcolou?r\s+mod\b", re.IGNORECASE), "Color Mod"),
+    (re.compile(r"\bupside[\s\-]+down\b", re.IGNORECASE), "Upside Down"),
+    (re.compile(r"\bgold\b", re.IGNORECASE), "Gold"),
+    (re.compile(r"\bluci\b", re.IGNORECASE), "LUCI"),
+    (re.compile(r"\ble\b", re.IGNORECASE), "LE"),
+    (re.compile(r"\bpro\b", re.IGNORECASE), "Pro"),
+    (re.compile(r"\bpremium\b", re.IGNORECASE), "Premium"),
+)
+_VR_TOKEN_RE = re.compile(r"\bvr\b", re.IGNORECASE)
+_HYBRID_TOKEN_RE = re.compile(r"\bhybrid\b", re.IGNORECASE)
+_MOD_TOKEN_RE = re.compile(r"\bmod\b", re.IGNORECASE)
+
+
+def suggest_variant_tag(
+    *,
+    comment: str = "",
+    authors: Sequence[str] = (),
+    features: Sequence[str] = (),
+    vpx_stem: str = "",
+    base_title: str = "",
+) -> str:
+    """Suggest a concise variant tag (without brackets) for side-by-side table installs."""
+
+    clean_comment = (comment or "").strip()
+    clean_stem = (vpx_stem or "").strip()
+    clean_base = (base_title or "").strip()
+    feat_low = {str(f).strip().casefold() for f in features if f is not None and str(f).strip()}
+    is_hybrid = (
+        "hybrid" in feat_low
+        or bool(_HYBRID_TOKEN_RE.search(clean_comment))
+        or bool(_HYBRID_TOKEN_RE.search(clean_stem))
+    )
+
+    def _matches(pattern: re.Pattern[str]) -> bool:
+        if clean_comment and pattern.search(clean_comment):
+            return True
+        if clean_stem and pattern.search(clean_stem):
+            if clean_base and pattern.search(clean_base):
+                return False
+            return True
+        return False
+
+    for pat, label in _VARIANT_PHRASE_RULES:
+        if _matches(pat):
+            return _sanitize_variant_tag(label)
+
+    if not is_hybrid and ("vr" in feat_low or _matches(_VR_TOKEN_RE)):
+        return _sanitize_variant_tag("VR")
+
+    if _matches(_MOD_TOKEN_RE):
+        return _sanitize_variant_tag("Mod")
+
+    for author in authors:
+        a_text = str(author or "").strip()
+        if not a_text:
+            continue
+        a_clean = _sanitize_variant_tag(a_text, fallback="")
+        if a_clean:
+            trimmed = a_clean[:24].strip(" .")
+            if trimmed:
+                return trimmed
+
+    return "Variant"
+
+
+def suggest_unique_folder_name(
+    dest_tables: Path,
+    base_folder: str,
+    *,
+    variant_tag: str = "",
+) -> str:
+    """Return a non-colliding ``Table Name (Mfg Year) [Variant]`` folder name under ``dest_tables``."""
+
+    dest_root = Path(dest_tables)
+    stripped_base = _TRAILING_BRACKET_TAG_RE.sub("", (base_folder or "").strip()).strip()
+    clean_base = sanitize_folder_name(stripped_base)
+    tag = _sanitize_variant_tag(variant_tag or "Variant", fallback="Variant")
+
+    existing_names: set[str] = set()
+    if dest_root.is_dir():
+        try:
+            existing_names = {entry.name.casefold() for entry in dest_root.iterdir()}
+        except OSError:
+            existing_names = set()
+
+    candidate = sanitize_folder_name(f"{clean_base} [{tag}]")
+    if candidate.casefold() not in existing_names:
+        return candidate
+
+    idx = 2
+    while True:
+        numbered = sanitize_folder_name(f"{clean_base} [{tag} {idx}]")
+        if numbered.casefold() not in existing_names:
+            return numbered
+        idx += 1
+
+
 def _find_existing_table_dir(dest_tables: Path, folder_name: str) -> Path:
     exact = dest_tables / folder_name
     if exact.is_dir():
@@ -1644,6 +1764,7 @@ def plan_table_install(
     sync_fields: Sequence[str] | None = None,
     fill_blank_only: bool = False,
     hardlink_media: bool = False,
+    allow_upgrade_existing: bool | None = None,
     _allow_posix_hardlink: bool = False,
 ) -> dict[str, Any]:
     """Build a dry-run install/upgrade/VPU-patch plan for a VPX 10.9 table folder."""
@@ -1698,7 +1819,34 @@ def plan_table_install(
     dest_dir = _find_existing_table_dir(dest_tables, resolved_folder)
     resolved_folder = dest_dir.name
     existing_vpx_list = _list_vpx_files(dest_dir)
-    is_upgrade = dest_dir.is_dir() and (bool(existing_vpx_list) or any(dest_dir.iterdir()))
+    existing_has_content = dest_dir.is_dir() and (bool(existing_vpx_list) or any(dest_dir.iterdir()))
+    blocked_by_collision = False
+    folder_collision: dict[str, str] | None = None
+    if allow_upgrade_existing is False and existing_has_content and not existing_folder.strip():
+        is_upgrade = False
+        blocked_by_collision = True
+        vtag = suggest_variant_tag(
+            comment=str(meta.get("comment") or ""),
+            authors=list(meta.get("authors") or ()),
+            features=list(meta.get("features") or ()),
+            vpx_stem=(staged_vpx.source_path.stem if staged_vpx is not None else ""),
+            base_title=str(meta.get("title") or meta.get("name") or ""),
+        )
+        suggested_variant_folder = suggest_unique_folder_name(
+            dest_tables, resolved_folder, variant_tag=vtag
+        )
+        folder_collision = {
+            "existing_folder": dest_dir.name,
+            "existing_vpx": existing_vpx_list[0].name if existing_vpx_list else "",
+            "suggested_variant_tag": vtag,
+            "suggested_variant_folder": suggested_variant_folder,
+        }
+        warnings.append(
+            f"Folder '{dest_dir.name}' already exists. Choose a variant folder name "
+            f"(e.g. '{suggested_variant_folder}') to install side-by-side, or switch to Upgrade mode."
+        )
+    else:
+        is_upgrade = existing_has_content
 
     info_path = dest_dir / f"{resolved_folder}.info"
     existing_info = read_info_vps_fields(info_path) if info_path.is_file() else {}
@@ -2206,6 +2354,10 @@ def plan_table_install(
 
     # .info metadata action
     eff_title = str(meta.get("title") or meta.get("name") or existing_info.get("title") or vpx_table_info.get("TableName") or resolved_folder).strip()
+    if not is_upgrade:
+        variant_suffix = extract_folder_variant_suffix(resolved_folder)
+        if variant_suffix and variant_suffix.casefold() not in eff_title.casefold():
+            eff_title = f"{eff_title} {variant_suffix}"
     eff_authors = list(meta.get("authors") or existing_info.get("authors") or [])
     if not eff_authors and vpx_table_info.get("AuthorName"):
         eff_authors = [a.strip() for a in re.split(r"[,;&]+", vpx_table_info["AuthorName"]) if a.strip()]
@@ -2332,6 +2484,8 @@ def plan_table_install(
         "dest_tables": str(dest_tables),
         "dest_dir": str(dest_dir),
         "is_upgrade": is_upgrade,
+        "blocked_by_collision": blocked_by_collision,
+        "folder_collision": folder_collision,
         "vpx_filename": vpx_filename,
         "rom": effective_rom,
         "script_rom": alias_lhs,
@@ -2392,6 +2546,11 @@ def execute_table_install(
     _allow_posix_hardlink: bool = False,
 ) -> dict[str, Any]:
     """Execute a table install/upgrade/VPU-patch plan created by ``plan_table_install``."""
+
+    if plan.get("blocked_by_collision"):
+        raise ValueError(
+            "Destination folder already exists. Choose a unique variant folder name or switch to Upgrade mode."
+        )
 
     dest_tables = Path(plan["dest_tables"])
     dest_dir = Path(plan["dest_dir"])
@@ -2650,6 +2809,7 @@ __all__ = [
     "default_downloads_dir",
     "execute_table_install",
     "extract_archive",
+    "extract_folder_variant_suffix",
     "find_7zip",
     "find_archive_extractor",
     "list_rom_variant_candidates",
@@ -2657,4 +2817,6 @@ __all__ = [
     "resolve_central_roms",
     "sanitize_folder_name",
     "suggest_folder_name",
+    "suggest_unique_folder_name",
+    "suggest_variant_tag",
 ]

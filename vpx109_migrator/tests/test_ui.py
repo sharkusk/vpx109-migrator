@@ -1007,6 +1007,42 @@ def run_ui_self_test() -> int:
             assert "mb_10,mb_106" in (mb_dest_dir / "pinmame" / "alias.txt").read_text(encoding="utf-8")
             post_json("/api/install/session/stop", {})
 
+            # New-Install folder collision detection + side-by-side variant selection via API
+            coll_start = post_json(
+                "/api/install/session/start",
+                {
+                    "vps_id": "mb1998",
+                    "vps_file_id": "tf_mb_1",
+                    "mode": "new",
+                    "dest_tables": str(dest_dir),
+                    "central_rom_dir": str(roms_dir),
+                },
+            )
+            assert coll_start["mode"] == "new", coll_start
+            assert coll_start["folder_collision"] is not None, coll_start
+            assert coll_start["folder_collision"]["existing_folder"] == "Monster Bash (Williams 1998)", coll_start["folder_collision"]
+            sugg_variant_folder = coll_start["folder_collision"]["suggested_variant_folder"]
+            assert sugg_variant_folder == "Monster Bash (Williams 1998) [VPW]", coll_start["folder_collision"]
+
+            post_json("/api/install/session/add-files", {"paths": [str(mb_zip)]})
+            coll_prev = post_json("/api/install/session/preview", {"update_popper": False})
+            assert coll_prev["plan"]["blocked_by_collision"] is True, coll_prev["plan"]
+            assert coll_prev["plan"]["folder_collision"]["suggested_variant_folder"] == sugg_variant_folder, coll_prev["plan"]
+
+            coll_upd = post_json("/api/install/session/update", {"folder_name": sugg_variant_folder})
+            assert coll_upd["folder_name"] == sugg_variant_folder, coll_upd
+            assert coll_upd["folder_collision"] is None, coll_upd
+
+            side_prev = post_json("/api/install/session/preview", {"update_popper": False})
+            assert side_prev["plan"]["blocked_by_collision"] is False, side_prev["plan"]
+            assert side_prev["plan"]["is_upgrade"] is False, side_prev["plan"]
+            assert side_prev["plan"]["folder_name"] == sugg_variant_folder, side_prev["plan"]
+            side_exec = post_json("/api/install/session/execute", {"run_scoreview_setup": False, "update_popper": False})
+            assert side_exec["result"]["ok"] is True, side_exec
+            assert (dest_dir / sugg_variant_folder / "Monster Bash VPW v1.0.vpx").is_file()
+            assert (mb_dest_dir / "Monster Bash VPW v1.0.vpx").is_file()
+            post_json("/api/install/session/stop", {})
+
             # 9b. Unified Settings update + save-config round-trip + state metadata
             custom_dl_dir = root / "custom_downloads"
             custom_dl_dir.mkdir(parents=True, exist_ok=True)

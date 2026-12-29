@@ -3305,6 +3305,7 @@ class MigratorAppState:
             meta["updated_at"] = rel_ms
             meta["authors"] = _vps._normalize_authors(tf_obj.get("authors"))
             meta["features"] = [_vps._str(f) for f in _vps._as_list(tf_obj.get("features")) if _vps._str(f)]
+            meta["comment"] = _vps._str(tf_obj.get("comment"))
             parent_pair = cat.resolve_vpu_patch_parent(tf_obj)
             if parent_pair is not None:
                 p_game, p_tf = parent_pair
@@ -3385,6 +3386,8 @@ class MigratorAppState:
         vps_id: str = "",
         vps_file_id: str = "",
         existing_folder: str = "",
+        mode: str = "new",
+        folder_name: str = "",
         downloads_dir: str | None = None,
         central_rom_dir: str | None = None,
         dest_tables: str | None = None,
@@ -3419,6 +3422,13 @@ class MigratorAppState:
         )
         staging_dir = Path(tempfile.mkdtemp(prefix="vpx109_install_"))
         session_id = secrets.token_hex(8)
+        clean_existing = (existing_folder or "").strip()
+        eff_mode = (
+            "upgrade"
+            if (clean_existing or (mode or "").strip().casefold() == "upgrade")
+            else "new"
+        )
+        clean_folder_name = (folder_name or "").strip()
         with self.lock:
             self.install_session = {
                 "id": session_id,
@@ -3428,7 +3438,9 @@ class MigratorAppState:
                 "warnings": [],
                 "vps_id": (vps_id or "").strip(),
                 "vps_file_id": (vps_file_id or "").strip(),
-                "existing_folder": (existing_folder or "").strip(),
+                "existing_folder": clean_existing,
+                "mode": eff_mode,
+                "folder_name": clean_folder_name,
                 "downloads_dir": dl_dir,
                 "central_rom_dir": rom_dir,
                 "dest_tables": dest,
@@ -3461,7 +3473,13 @@ class MigratorAppState:
             warnings = list(sess["warnings"])
             vps_id = str(sess.get("vps_id") or "")
             vps_file_id = str(sess.get("vps_file_id") or "")
-            existing_folder = str(sess.get("existing_folder") or "")
+            existing_folder = str(sess.get("existing_folder") or "").strip()
+            mode = str(sess.get("mode") or ("upgrade" if existing_folder else "new")).strip().casefold()
+            if mode != "upgrade":
+                mode = "new"
+            if existing_folder:
+                mode = "upgrade"
+            sess_folder_name = str(sess.get("folder_name") or "").strip()
             downloads_dir = sess.get("downloads_dir")
             central_rom_dir = sess.get("central_rom_dir")
             dest_tables = Path(sess["dest_tables"])
@@ -3499,10 +3517,12 @@ class MigratorAppState:
                 vpx_stem=vpx_stem,
             )
 
-        lookup_folder = existing_folder or suggested_folder
+        active_folder = (existing_folder or sess_folder_name or suggested_folder).strip()
+        if not existing_folder and sess_folder_name:
+            active_folder = _installer.sanitize_folder_name(sess_folder_name)
         dest_dir = (
-            _installer._find_existing_table_dir(dest_tables, lookup_folder)
-            if lookup_folder
+            _installer._find_existing_table_dir(dest_tables, active_folder)
+            if active_folder
             else None
         )
         existing_vpx_list = (
@@ -3510,7 +3530,30 @@ class MigratorAppState:
             if (dest_dir is not None and dest_dir.is_dir())
             else []
         )
-        resolved_folder_name = dest_dir.name if dest_dir is not None else lookup_folder
+        existing_has_content = bool(
+            dest_dir is not None
+            and dest_dir.is_dir()
+            and (bool(existing_vpx_list) or any(dest_dir.iterdir()))
+        )
+        folder_collision: dict[str, str] | None = None
+        if mode != "upgrade" and not existing_folder and existing_has_content and dest_dir is not None:
+            vtag = _installer.suggest_variant_tag(
+                comment=str(vps_meta.get("comment") or ""),
+                authors=list(vps_meta.get("authors") or ()),
+                features=list(vps_meta.get("features") or ()),
+                vpx_stem=(staged_vpx.source_path.stem if staged_vpx is not None else ""),
+                base_title=str(vps_meta.get("title") or ""),
+            )
+            suggested_variant_folder = _installer.suggest_unique_folder_name(
+                dest_tables, dest_dir.name, variant_tag=vtag
+            )
+            folder_collision = {
+                "existing_folder": dest_dir.name,
+                "existing_vpx": existing_vpx_list[0].name if existing_vpx_list else "",
+                "suggested_variant_tag": vtag,
+                "suggested_variant_folder": suggested_variant_folder,
+            }
+        resolved_folder_name = dest_dir.name if dest_dir is not None else active_folder
         info_path = (
             (dest_dir / f"{resolved_folder_name}.info")
             if (dest_dir is not None and resolved_folder_name)
@@ -3674,7 +3717,10 @@ class MigratorAppState:
             "vps_id": resolved_vps_id or vps_id,
             "vps_file_id": vps_file_id,
             "existing_folder": existing_folder,
+            "mode": mode,
+            "folder_name": sess_folder_name,
             "suggested_folder_name": suggested_folder,
+            "folder_collision": folder_collision,
             "vpu_parent": vpu_parent,
             "base_vpx_detected": base_vpx_detected,
             "script_rom": alias_lhs,
@@ -3806,6 +3852,7 @@ class MigratorAppState:
         folder_name: str = "",
         keep_original_vpx_name: bool = True,
         existing_folder: str | None = None,
+        mode: str | None = None,
         base_vpx_override: str | None = None,
         vps_id: str | None = None,
         vps_file_id: str | None = None,
@@ -3830,8 +3877,15 @@ class MigratorAppState:
                 sess["vps_id"] = vps_id.strip()
             if vps_file_id is not None:
                 sess["vps_file_id"] = vps_file_id.strip()
+            if mode is not None:
+                m_norm = mode.strip().casefold()
+                sess["mode"] = "upgrade" if m_norm == "upgrade" else "new"
             if existing_folder is not None:
                 sess["existing_folder"] = existing_folder.strip()
+                if sess["existing_folder"]:
+                    sess["mode"] = "upgrade"
+            if folder_name and folder_name.strip():
+                sess["folder_name"] = folder_name.strip()
             sess["preserve_existing_rom"] = bool(preserve_existing_rom)
             if rom_alias_target is not None:
                 sess["rom_alias_target"] = rom_alias_target.strip()
@@ -3855,7 +3909,11 @@ class MigratorAppState:
             )
             eff_vps_id = str(sess.get("vps_id") or "")
             eff_file_id = str(sess.get("vps_file_id") or "")
-            eff_existing = str(sess.get("existing_folder") or "")
+            eff_existing = str(sess.get("existing_folder") or "").strip()
+            eff_mode = str(sess.get("mode") or ("upgrade" if eff_existing else "new")).strip().casefold()
+            if eff_existing:
+                eff_mode = "upgrade"
+            eff_folder_name = folder_name.strip() or str(sess.get("folder_name") or "").strip()
             dest_tables = Path(sess["dest_tables"])
             staged_items = list(sess["staged_items"])
             central_rom_dir = sess.get("central_rom_dir")
@@ -3885,9 +3943,10 @@ class MigratorAppState:
         plan = _installer.plan_table_install(
             dest_tables,
             staged_items,
-            folder_name=folder_name,
+            folder_name=eff_folder_name,
             keep_original_vpx_name=bool(keep_original_vpx_name),
             existing_folder=eff_existing,
+            allow_upgrade_existing=(eff_mode == "upgrade" or bool(eff_existing)),
             base_vpx_override=(
                 Path(base_vpx_override.strip())
                 if (base_vpx_override is not None and base_vpx_override.strip())
@@ -3919,6 +3978,7 @@ class MigratorAppState:
         folder_name: str = "",
         keep_original_vpx_name: bool = True,
         existing_folder: str | None = None,
+        mode: str | None = None,
         base_vpx_override: str | None = None,
         vps_id: str | None = None,
         vps_file_id: str | None = None,
@@ -3946,6 +4006,7 @@ class MigratorAppState:
             dest_tables = Path(sess["dest_tables"])
             prev_preserve = bool(sess.get("preserve_existing_rom", True))
             prev_alias_target = str(sess.get("rom_alias_target") or "").strip()
+            prev_mode = str(sess.get("mode") or ("upgrade" if sess.get("existing_folder") else "new")).strip().casefold()
             eff_title_style = (
                 title_sort_style
                 or str(self.options.get("title_sort_style", "preserve") or "preserve")
@@ -3973,6 +4034,7 @@ class MigratorAppState:
             replan
             or folder_name
             or existing_folder is not None
+            or (mode is not None and ("upgrade" if mode.strip().casefold() == "upgrade" else "new") != prev_mode)
             or base_vpx_override is not None
             or vps_id is not None
             or vps_file_id is not None
@@ -3991,6 +4053,7 @@ class MigratorAppState:
                 folder_name=folder_name,
                 keep_original_vpx_name=keep_original_vpx_name,
                 existing_folder=existing_folder,
+                mode=mode,
                 base_vpx_override=base_vpx_override,
                 vps_id=vps_id,
                 vps_file_id=vps_file_id,

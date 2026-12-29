@@ -1115,10 +1115,10 @@ def format_info_title(title: str, style: str = "preserve") -> str:
     if mode not in ("library", "strict"):
         return clean
 
-    m_paren = re.match(r"^(.*\S)((?:\s*\([^()]+\))+)$", clean)
-    if m_paren:
-        base = m_paren.group(1).strip()
-        suffix = " " + re.sub(r"\s+", " ", m_paren.group(2).strip())
+    m_suffix = re.match(r"^(.*?\S)((?:\s*(?:\([^()]+\)|\[[^\[\]]+\]))+)$", clean)
+    if m_suffix:
+        base = m_suffix.group(1).strip()
+        suffix = " " + re.sub(r"\s+", " ", m_suffix.group(2).strip())
     else:
         base = clean
         suffix = ""

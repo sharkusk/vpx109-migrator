@@ -808,6 +808,8 @@ def make_handler(state: MigratorAppState, shutdown_fn: Any) -> type[BaseHTTPRequ
                         vps_id=str(body.get("vps_id") or vps_meta_s.get("vps_id") or ""),
                         vps_file_id=str(body.get("vps_file_id") or vps_meta_s.get("vps_file_id") or ""),
                         existing_folder=str(body.get("existing_folder") or ""),
+                        mode=str(body.get("mode") or "new"),
+                        folder_name=str(body.get("folder_name") or ""),
                         downloads_dir=body.get("downloads_dir"),
                         central_rom_dir=body.get("central_rom_dir"),
                         dest_tables=body.get("dest_tables"),
@@ -861,6 +863,28 @@ def make_handler(state: MigratorAppState, shutdown_fn: Any) -> type[BaseHTTPRequ
                                 if "rom_alias_target" in body:
                                     sess["rom_alias_target"] = str(body.get("rom_alias_target") or "").strip()
                                     sess["last_plan"] = None
+                                if "mode" in body:
+                                    m_val = str(body.get("mode") or "new").strip().casefold()
+                                    sess["mode"] = "upgrade" if m_val == "upgrade" else "new"
+                                    if sess["mode"] == "new" and "existing_folder" not in body:
+                                        sess["existing_folder"] = ""
+                                    sess["last_plan"] = None
+                                if "existing_folder" in body:
+                                    ef_val = str(body.get("existing_folder") or "").strip()
+                                    sess["existing_folder"] = ef_val
+                                    if ef_val:
+                                        sess["mode"] = "upgrade"
+                                        if "folder_name" not in body:
+                                            sess["folder_name"] = ef_val
+                                    elif sess.get("mode") == "upgrade" and "mode" not in body:
+                                        sess["mode"] = "new"
+                                    sess["last_plan"] = None
+                                if "folder_name" in body:
+                                    fn_val = str(body.get("folder_name") or "").strip()
+                                    sess["folder_name"] = fn_val
+                                    if sess.get("mode") == "upgrade" and fn_val and "existing_folder" not in body:
+                                        sess["existing_folder"] = fn_val
+                                    sess["last_plan"] = None
                         res = state.install_session_status()
                     self._send_json(res)
                     return
@@ -882,6 +906,7 @@ def make_handler(state: MigratorAppState, shutdown_fn: Any) -> type[BaseHTTPRequ
                         folder_name=str(body.get("folder_name") or ""),
                         keep_original_vpx_name=bool(body.get("keep_original_vpx_name", True)),
                         existing_folder=body.get("existing_folder") if "existing_folder" in body else None,
+                        mode=(str(body["mode"]) if ("mode" in body and body["mode"] is not None) else None),
                         base_vpx_override=body.get("base_vpx_override") if "base_vpx_override" in body else None,
                         vps_id=body.get("vps_id") if "vps_id" in body else None,
                         vps_file_id=body.get("vps_file_id") if "vps_file_id" in body else None,
@@ -922,6 +947,7 @@ def make_handler(state: MigratorAppState, shutdown_fn: Any) -> type[BaseHTTPRequ
                         folder_name=str(body.get("folder_name") or ""),
                         keep_original_vpx_name=bool(body.get("keep_original_vpx_name", True)),
                         existing_folder=body.get("existing_folder") if "existing_folder" in body else None,
+                        mode=(str(body["mode"]) if ("mode" in body and body["mode"] is not None) else None),
                         base_vpx_override=body.get("base_vpx_override") if "base_vpx_override" in body else None,
                         vps_id=body.get("vps_id") if "vps_id" in body else None,
                         vps_file_id=body.get("vps_file_id") if "vps_file_id" in body else None,

@@ -698,6 +698,21 @@
     background:rgba(88,166,255,.10); border:1px solid rgba(88,166,255,.35);
     border-radius:8px; padding:9px 11px; margin-bottom:10px; font-size:12px;
   }
+  .inst-collision-banner {
+    background:rgba(227,179,65,.12); border:1px solid rgba(227,179,65,.48);
+    border-radius:8px; padding:10px 12px; margin-bottom:10px; font-size:12.5px;
+    display:flex; flex-direction:column; gap:7px;
+  }
+  .inst-collision-title {
+    font-weight:700; font-size:13px; color:#f2cc60;
+    display:flex; align-items:center; gap:6px;
+  }
+  .inst-collision-detail {
+    color:var(--text); font-size:12px; line-height:1.4;
+  }
+  .inst-collision-actions {
+    display:flex; flex-wrap:wrap; gap:8px; align-items:center; margin-top:2px;
+  }
   .inst-staged-wrap { max-height:280px; overflow-y:auto; margin-bottom:10px; }
   .inst-staged-wrap select { padding:4px 6px; font-size:12px; width:auto; min-width:95px; }
   .inst-summary-box {

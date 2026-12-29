@@ -90,9 +90,12 @@ from ..manage109 import (
 from ..installer import (
     classify_staged_paths,
     execute_table_install,
+    extract_folder_variant_suffix,
     list_rom_variant_candidates,
     plan_table_install,
     resolve_central_roms,
+    suggest_unique_folder_name,
+    suggest_variant_tag,
 )
 from ..media_sync import (
     execute_two_way_media_sync,
@@ -5231,6 +5234,10 @@ def run_self_test() -> int:
         assert format_info_title(noes_strict, "strict") == noes_strict
         assert format_info_title(noes_strict, "preserve") == noes_strict
         assert format_info_title(noes_lib, "preserve") == noes_lib
+        assert format_info_title("The Addams Family [B&W Mod]", "library") == "Addams Family, The [B&W Mod]"
+        assert format_info_title("Addams Family, The [B&W Mod]", "strict") == "The Addams Family [B&W Mod]"
+        assert format_info_title("The Addams Family (Bally 1992) [B&W Mod]", "library") == "Addams Family, The (Bally 1992) [B&W Mod]"
+        assert format_info_title("Addams Family, The (Bally 1992) [B&W Mod]", "strict") == "The Addams Family (Bally 1992) [B&W Mod]"
 
         # 25e. extract_script_version_hints
         sample_ver_script = (
@@ -5877,5 +5884,91 @@ def run_self_test() -> int:
         assert installed_vpx.is_file() and installed_media.is_file() and popper_pf.is_file()
         assert not os.path.samefile(inst_hl_vpx_src, installed_vpx)
         assert os.path.samefile(installed_media, popper_pf)
+
+        # 27. Multi-variant table folder naming, variant tag inference & New-Install collision protection
+        assert suggest_variant_tag(comment="B&W Mod", authors=["Skitso"]) == "B&W Mod"
+        assert suggest_variant_tag(comment="Black and White edition") == "B&W Mod"
+        assert suggest_variant_tag(vpx_stem="Addams Family Night Mod v1.0") == "Night Mod"
+        assert suggest_variant_tag(vpx_stem="Gold Wings", base_title="Gold Wings", authors=["VPW"]) == "VPW"
+        assert suggest_variant_tag(features=["VR"], vpx_stem="Addams Family VR") == "VR"
+        assert suggest_variant_tag(features=["Hybrid", "VR"], authors=["VPW"]) == "VPW"
+        assert suggest_variant_tag() == "Variant"
+        assert extract_folder_variant_suffix("Addams Family (Bally 1992) [B&W Mod]") == "[B&W Mod]"
+        assert extract_folder_variant_suffix("Addams Family (Bally 1992)") == ""
+
+        mv_root = hlm_root / "multi_variant_test"
+        mv_dest = mv_root / "Tables"
+        orig_folder = "Addams Family (Bally 1992)"
+        orig_dir = mv_dest / orig_folder
+        orig_dir.mkdir(parents=True, exist_ok=True)
+        orig_vpx_bytes = b"orig-taf-vpx-content"
+        (orig_dir / f"{orig_folder}.vpx").write_bytes(orig_vpx_bytes)
+        (orig_dir / f"{orig_folder}.info").write_text(
+            json.dumps({"Info": {"Title": "Addams Family, The"}}), encoding="utf-8"
+        )
+
+        assert suggest_unique_folder_name(mv_dest, orig_folder, variant_tag="B&W Mod") == "Addams Family (Bally 1992) [B&W Mod]"
+        (mv_dest / "Addams Family (Bally 1992) [B&W Mod]").mkdir(parents=True, exist_ok=True)
+        assert suggest_unique_folder_name(mv_dest, "Addams Family (Bally 1992) [Old]", variant_tag="B&W Mod") == "Addams Family (Bally 1992) [B&W Mod 2]"
+        (mv_dest / "Addams Family (Bally 1992) [B&W Mod]").rmdir()
+
+        bw_vpx_bytes = build_compound_file(
+            {
+                "TableInfo": {"TableName": "The Addams Family".encode("utf-16-le")},
+                "GameStg": {"GameData": b'Const cGameName = "taf_l7"\n'},
+            }
+        )
+        bw_vpx_src = mv_root / "Addams Family B&W Mod v1.0.vpx"
+        bw_vpx_src.write_bytes(bw_vpx_bytes)
+        bw_items, bw_warn = classify_staged_paths([bw_vpx_src], staging_root=mv_root / "stage")
+        assert not bw_warn and len(bw_items) == 1, bw_warn
+
+        taf_meta = {
+            "title": "The Addams Family",
+            "manufacturer": "Bally",
+            "year": 1992,
+            "comment": "B&W Mod",
+            "authors": ["Skitso"],
+        }
+        blocked_plan = plan_table_install(
+            mv_dest,
+            bw_items,
+            folder_name=orig_folder,
+            vps_meta=taf_meta,
+            update_popper=False,
+            allow_upgrade_existing=False,
+        )
+        assert blocked_plan["is_upgrade"] is False, blocked_plan
+        assert blocked_plan["blocked_by_collision"] is True, blocked_plan
+        assert blocked_plan["folder_collision"] is not None, blocked_plan
+        assert blocked_plan["folder_collision"]["existing_folder"] == orig_folder, blocked_plan["folder_collision"]
+        assert blocked_plan["folder_collision"]["suggested_variant_tag"] == "B&W Mod", blocked_plan["folder_collision"]
+        assert blocked_plan["folder_collision"]["suggested_variant_folder"] == "Addams Family (Bally 1992) [B&W Mod]", blocked_plan["folder_collision"]
+        try:
+            execute_table_install(blocked_plan, run_scoreview_setup=False)
+            raise AssertionError("Expected ValueError for blocked collision plan")
+        except ValueError:
+            pass
+
+        side_folder = blocked_plan["folder_collision"]["suggested_variant_folder"]
+        side_plan = plan_table_install(
+            mv_dest,
+            bw_items,
+            folder_name=side_folder,
+            vps_meta=taf_meta,
+            title_sort_style="library",
+            update_popper=False,
+            allow_upgrade_existing=False,
+        )
+        assert side_plan["blocked_by_collision"] is False, side_plan
+        assert side_plan["folder_collision"] is None, side_plan
+        assert side_plan["is_upgrade"] is False, side_plan
+        side_res = execute_table_install(side_plan, run_scoreview_setup=False)
+        assert side_res["ok"] is True, side_res
+        side_info = json.loads((mv_dest / side_folder / f"{side_folder}.info").read_text(encoding="utf-8"))
+        assert side_info["Info"]["Title"] == "Addams Family, The [B&W Mod]", side_info
+        # Original folder remains completely untouched
+        assert (orig_dir / f"{orig_folder}.vpx").read_bytes() == orig_vpx_bytes
+        assert json.loads((orig_dir / f"{orig_folder}.info").read_text(encoding="utf-8"))["Info"]["Title"] == "Addams Family, The"
     print("self-test passed")
     return 0
