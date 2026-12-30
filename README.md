@@ -4,7 +4,7 @@
 
 Migrate a legacy **Visual Pinball X (≤ 10.8) + PinUP Popper** cabinet into **VPX 10.9's per-table folder layout** — via a browser UI or CLI, with no external dependencies *(tested against **Visual Pinball X 10.9.0 Release Candidate 4 (RC4, Windows x64 BGFX, commit `60138bc76`)**)*.
 
-[Quick Start](#-quick-start) · [New in v1.3.4](#-new-in-v134) · [Video Demo](#-video-demo) · [Features](#-features) · [CLI Reference](#-cli-reference) · [After Migrating](#-after-migrating) · [Technical Docs](#-technical-docs)
+[Quick Start](#-quick-start) · [New in v1.3.5](#-new-in-v135) · [Video Demo](#-video-demo) · [Features](#-features) · [CLI Reference](#-cli-reference) · [After Migrating](#-after-migrating) · [Technical Docs](#-technical-docs)
 
 ---
 
@@ -30,11 +30,19 @@ python3 migrate_vpx109.py         # Guided terminal wizard (or run_migrator.bat)
 
 ---
 
-## ✨ New in v1.3.4
+## ✨ New in v1.3.5
+
+- **PinUP Popper Media Manager Fix & 1-Click `GameName` Repair:** Keeps `Games.GameName` aligned with the `.vpx` filename stem (`Path(GameFileName).stem`) on both new installs and upgrades (matching Popper's Media Manager downloader so downloaded wheels/videos immediately appear), populates `MediaSearch`, `DateFileUpdated`, and initial `GamesStats` rows on new inserts, and carries over existing `POPMedia` files on upgrades (hardlinking when shared with 10.8, renaming when unshared, and never overwriting newer files). Includes **Manage 10.9 → Popper ▾ → Repair Popper GameNames…** to fix already-mismatched 10.9 rows in one click.
+- **Install / VPS Workspace Polish:** Keeps the workspace header action buttons cleanly right-aligned without wrapping, and switches the session action button to a green **Done** button once an install or upgrade finishes.
+
+<details>
+<summary><strong>Previous Release Highlights (v1.3.4)</strong></summary>
 
 - **Smarter Install / VPS Upgrades & Update Badges:** Staging a VPS release for an already-installed game now automatically targets your existing 10.9 table folder (even when named differently, e.g. `Star Wars LE`) in **Upgrade** mode with a 1-click **Install as New Copy Instead** toggle and multi-copy picker, and shows live **`Update vX.Y`** / **`Newer Alt`** badges directly on both the VPS catalog list and individual release cards.
 - **Better Upgrade ROM Detection:** Upgrades now prioritize the `.vpx` script's actual ROM, check the existing table's `pinmame/roms` and local `pinmame/alias.txt` case-insensitively, and fall back to sibling 10.9 table folders before reporting a ROM missing.
 - **Seamless LAN Auto-Update Sessions:** Auto-updating in LAN mode now preserves your remote browser session across the server restart so you stay logged in without re-entering the PIN.
+
+</details>
 
 <details>
 <summary><strong>Previous Release Highlights (v1.3.3)</strong></summary>
