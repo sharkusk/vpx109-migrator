@@ -2862,9 +2862,6 @@ class MigratorAppState:
 
         if kind == "video_file":
             if force_frame:
-                fb = desc.get("fallback_image")
-                if isinstance(fb, Path) and fb.is_file():
-                    return {"file": fb, "mime": "image/png", "label": fb.name}
                 if ctx.ffmpeg:
                     ckey = (str(path.resolve()), int(st.st_mtime_ns), int(st.st_size), "frame")
                     with self.lock:
@@ -2878,6 +2875,9 @@ class MigratorAppState:
                                 self._preview_cache.pop(next(iter(self._preview_cache)))
                             self._preview_cache[ckey] = (frame_png, "image/png")
                         return {"bytes": frame_png, "mime": "image/png", "label": path.name}
+                fb = desc.get("fallback_image")
+                if isinstance(fb, Path) and fb.is_file():
+                    return {"file": fb, "mime": "image/png", "label": fb.name}
                 return None
             return {"file": path, "mime": str(desc["mime"]), "label": str(desc.get("label") or path.name)}
         return None

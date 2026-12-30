@@ -505,7 +505,18 @@ def _compute_table_fingerprint(
                     fd_p = sub_p / fd_name
                     try:
                         if fd_p.is_dir():
-                            ctrl.append([fd_name.casefold(), int(fd_p.stat().st_mtime_ns)])
+                            fd_files: list[list[Any]] = []
+                            with os.scandir(fd_p) as fit:
+                                for fe in fit:
+                                    if not fe.is_file():
+                                        continue
+                                    try:
+                                        fst = fe.stat()
+                                        fd_files.append([fe.name.casefold(), int(fst.st_size), int(fst.st_mtime_ns)])
+                                    except OSError:
+                                        continue
+                            fd_files.sort(key=lambda r: r[0])
+                            ctrl.append([fd_name.casefold(), int(fd_p.stat().st_mtime_ns), fd_files])
                     except OSError:
                         pass
                 pup_fp.append([sub_ci, sub_mt, ctrl])
@@ -3628,17 +3639,24 @@ def _resolve_pup_media_file(pup_dir: Path, playlist: str, playfile: str) -> Path
 
 def _find_pup_scoreview_bg_file(pup_dir: Path) -> Path | None:
     """Locate the primary ScoreView background image/video inside a 10.9 PuP-Pack folder."""
-    # 1. Prefer migrator FullDMD_VPX109 or generated FullDMD folder
+    # 1. Prefer migrator FullDMD_VPX109 or generated FullDMD folder (bg.* first)
     for sub_name in ("FullDMD_VPX109", "FullDMD"):
         fd = _find_child_ci(pup_dir, sub_name, want_dir=True)
         if fd is not None:
             try:
-                files = sorted((p for p in fd.iterdir() if p.is_file()), key=lambda p: p.name.casefold())
+                files = sorted(
+                    (
+                        p
+                        for p in fd.iterdir()
+                        if p.is_file()
+                        and (p.suffix.lower() in NIX_IMAGE_EXT or p.suffix.lower() in NIX_VIDEO_EXT)
+                    ),
+                    key=lambda p: (0 if p.stem.casefold() == "bg" else 1, p.name.casefold()),
+                )
             except OSError:
                 files = []
-            for p in files:
-                if p.suffix.lower() in NIX_IMAGE_EXT or p.suffix.lower() in NIX_VIDEO_EXT:
-                    return p
+            if files:
+                return files[0]
 
     # 2. Inspect screens.pup for active ScoreView screen (5, 1, or active child targeting 5/1)
     screens_path = _find_child_ci(pup_dir, "screens.pup", want_dir=False)
