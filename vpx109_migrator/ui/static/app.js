@@ -8100,17 +8100,17 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
       ).join(' ');
       return `
         <div class="inst-rel-card" style="${isSel ? 'border-color:var(--accent);' : ''}">
-          <div class="row" style="justify-content:space-between; gap:6px;">
+          <div class="inst-rel-main">
             <div>
               <strong>${esc(authors)}</strong> &middot; <strong>${esc(ver)}</strong> <span class="muted">(${esc(dt)})</span>
               ${fmtTag} ${patchTag} ${feats}
             </div>
-            <div class="row" style="gap:5px;">
-              ${linksHtml}
-              <button type="button" class="btn-sm ${isSel ? 'btn-ok' : 'btn-primary'} btn-inst-stage-rel" data-fid="${esc(fid)}">${isSel ? 'Staged ✓' : 'Select &amp; Stage'}</button>
-            </div>
+            ${f.comment ? `<div class="muted" style="font-size:11.5px;">${esc(f.comment)}</div>` : ''}
           </div>
-          ${f.comment ? `<div class="muted" style="font-size:11.5px;">${esc(f.comment)}</div>` : ''}
+          <div class="inst-rel-actions">
+            ${linksHtml}
+            <button type="button" class="btn-sm ${isSel ? 'btn-ok' : 'btn-primary'} btn-inst-stage-rel" data-fid="${esc(fid)}">${isSel ? 'Staged ✓' : 'Select &amp; Stage'}</button>
+          </div>
         </div>
       `;
     }).join('') : '<div class="muted" style="font-size:12px;">No table files listed for this entry.</div>';
@@ -8141,13 +8141,13 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
     }).join('') : '<div class="muted" style="font-size:12px; padding:4px;">None listed in VPS-DB.</div>';
 
     box.innerHTML = `
-      <div class="row" style="justify-content:space-between; align-items:flex-start; gap:8px;">
-        <div>
+      <div class="row" style="justify-content:space-between; align-items:flex-start; gap:10px; flex-wrap:nowrap;">
+        <div style="flex:1 1 auto; min-width:0; overflow-wrap:anywhere;">
           <strong style="font-size:14px;">${esc(g.name || g.id)}</strong>
           ${mfrYr ? `<span class="muted"> (${esc(mfrYr)})</span>` : ''}
           ${ipdbLink ? ` &middot; ${ipdbLink}` : ''}
         </div>
-        ${vpsLink}
+        <div style="flex:0 0 auto; white-space:nowrap;">${vpsLink}</div>
       </div>
       <div style="font-weight:600; font-size:12px; color:var(--muted); text-transform:uppercase;">Table Releases</div>
       <div style="display:flex; flex-direction:column; gap:6px; max-height:220px; overflow-y:auto;">${relHtml}</div>
