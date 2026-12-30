@@ -89,6 +89,13 @@ class MigratorAppState:
         self._dof_api_url: str = core.DOF_CONFIGTOOL_API_URL
         self._dof_version_url: str | None = None
         self._dof_sync_state_path_override: Path | None = None
+        self._vpxmedia_api_key: str = ""  # In-memory only; persisted to INI only when save_vpxmedia_api_key=True
+        self._vpxmedia_api_key_source: str = ""
+        self._vpxmedia_user: str = ""
+        self._vpxmedia_key_error: str = ""
+        self._vpxmedia_standard_types: list[str] = list(core.VPXMEDIA_DEFAULT_TYPES)
+        self._vpxmedia_subtags: list[dict[str, Any]] = []
+        self._vpxmedia_base_url: str = core.VPXMEDIA_BASE_URL
 
         self.last_plans: list[core.TablePlan] = []
         self.last_cabinet: core.Cabinet | None = None
@@ -285,6 +292,7 @@ class MigratorAppState:
             )
             resolved_exe, resolved_exe_src = self._resolved_vpx109_exe(dest_path)
             eff_dof_key, eff_dof_src = self._effective_dof_api_key()
+            eff_vxm_key, eff_vxm_src = self._effective_vpxmedia_api_key()
             return {
                 "paths": dict(self.paths),
                 "path_meta": _describe_paths(self.paths, self.provenance),
@@ -296,6 +304,10 @@ class MigratorAppState:
                 "pac_key_source": resolved_pk_src,
                 "has_dof_api_key": bool(eff_dof_key),
                 "dof_api_key_source": eff_dof_src,
+                "has_vpxmedia_api_key": bool(eff_vxm_key),
+                "vpxmedia_api_key_source": eff_vxm_src,
+                "vpxmedia_user": self._vpxmedia_user,
+                "vpxmedia_key_error": self._vpxmedia_key_error,
                 "vpx109_exe": str(resolved_exe) if resolved_exe else "",
                 "vpx109_exe_source": resolved_exe_src,
                 "media_hardlink_issue": self._media_hardlink_issue(),
@@ -319,6 +331,7 @@ class MigratorAppState:
             self.paths["dof_config_dir"] = loaded.paths.get("dof_config_dir", "")
             self.options = _merge_options(_default_options(), loaded.options)
             self.options.pop("dof_api_key", None)
+            self.options.pop("vpxmedia_api_key", None)
             # Never auto-enable destructive display overwrite when loading saved INI in Web UI
             self.options["force_dmd_ini"] = False
             cfg_pk = str(loaded.options.get("pac_key") or "").strip()
@@ -344,6 +357,24 @@ class MigratorAppState:
                 self._dof_api_key_source = ""
                 self._dof_key_verified = False
                 self._dof_key_error = ""
+            cfg_vxm_key = str(loaded.options.get("vpxmedia_api_key") or "").strip()
+            if cfg_vxm_key:
+                try:
+                    self._vpxmedia_api_key = core.validate_vpxmedia_api_key(cfg_vxm_key)
+                    self._vpxmedia_api_key_source = "config"
+                    self._vpxmedia_key_error = ""
+                except ValueError as exc:
+                    self._vpxmedia_api_key = ""
+                    self._vpxmedia_api_key_source = ""
+                    self._vpxmedia_user = ""
+                    self._vpxmedia_key_error = (
+                        f"Saved vpxmedia_api_key in {cfg_path.name} is invalid: {exc}"
+                    )
+            elif self._vpxmedia_api_key_source == "config":
+                self._vpxmedia_api_key = ""
+                self._vpxmedia_api_key_source = ""
+                self._vpxmedia_user = ""
+                self._vpxmedia_key_error = ""
             self.exclude = set(loaded.exclude)
             self.exclude_entries = list(loaded.exclude_entries)
             self.rom_overrides = dict(loaded.rom_overrides)
@@ -378,11 +409,17 @@ class MigratorAppState:
                 self.paths["dof_config_dir"] = (paths.get("dof_config_dir") or "").strip()
             self.options = _merge_options(self.options, options)
             self.options.pop("dof_api_key", None)
+            self.options.pop("vpxmedia_api_key", None)
             save_dof_key = bool(self.options.get("save_dof_api_key", False))
             if save_dof_key and self._dof_api_key:
                 self._dof_api_key_source = "config"
             elif not save_dof_key and self._dof_api_key_source == "config":
                 self._dof_api_key_source = "session" if self._dof_api_key else ""
+            save_vxm_key = bool(self.options.get("save_vpxmedia_api_key", False))
+            if save_vxm_key and self._vpxmedia_api_key:
+                self._vpxmedia_api_key_source = "config"
+            elif not save_vxm_key and self._vpxmedia_api_key_source == "config":
+                self._vpxmedia_api_key_source = "session" if self._vpxmedia_api_key else ""
 
             discovered: dict[str, core.DiscoveredPath] = {}
             for key, _lbl, kind in core.PATH_CONFIG_KEYS:
@@ -446,6 +483,12 @@ class MigratorAppState:
                 ),
                 save_dof_api_key=save_dof_key,
                 dof_api_key=(self._dof_api_key if save_dof_key else ""),
+                save_vpxmedia_api_key=save_vxm_key,
+                vpxmedia_api_key=(self._vpxmedia_api_key if save_vxm_key else ""),
+                vpxmedia_mirror_popper=bool(self.options.get("vpxmedia_mirror_popper", True)),
+                vpxmedia_convert_for_popper=bool(
+                    self.options.get("vpxmedia_convert_for_popper", True)
+                ),
                 exclude=self.exclude_entries or sorted(self.exclude),
                 rom_overrides=self.rom_overrides,
                 pup_overrides=self.pup_overrides,
@@ -869,6 +912,7 @@ class MigratorAppState:
                 Path(dest_raw) if dest_raw else None
             )
             eff_dof_key, eff_dof_src = self._effective_dof_api_key()
+            eff_vxm_key, eff_vxm_src = self._effective_vpxmedia_api_key()
             payload: dict[str, Any] = {
                 "config_path": self.config_path,
                 "config_exists": config_exists,
@@ -886,6 +930,10 @@ class MigratorAppState:
                 "pac_key_source": resolved_pk_src,
                 "has_dof_api_key": bool(eff_dof_key),
                 "dof_api_key_source": eff_dof_src,
+                "has_vpxmedia_api_key": bool(eff_vxm_key),
+                "vpxmedia_api_key_source": eff_vxm_src,
+                "vpxmedia_user": self._vpxmedia_user,
+                "vpxmedia_key_error": self._vpxmedia_key_error,
                 "vpx109_exe": str(resolved_exe) if resolved_exe else "",
                 "vpx109_exe_source": resolved_exe_src,
                 "media_hardlink_issue": self._media_hardlink_issue(),
@@ -6380,6 +6428,480 @@ class MigratorAppState:
             "installed_changed_count": len(matched_labels),
             "status": self.dof_status(dof_config_dir=dof_config_dir),
         }
+
+    def _effective_vpxmedia_api_key(self, override_key: str | None = None) -> tuple[str, str]:
+        with self.lock:
+            if override_key is not None and str(override_key).strip():
+                return str(override_key).strip(), "session"
+            if self._vpxmedia_api_key:
+                return self._vpxmedia_api_key, (self._vpxmedia_api_key_source or "session")
+        return "", ""
+
+    def _require_vpxmedia_api_key(self) -> str:
+        eff_key, _eff_src = self._effective_vpxmedia_api_key()
+        if not eff_key:
+            raise ValueError("Enter your VPinPlay Media API key first.")
+        return core.validate_vpxmedia_api_key(eff_key)
+
+    def _vpxmedia_has_ffmpeg(self, pop_media: Path | None, dest: Path | None) -> bool:
+        ff_kwargs: dict[str, Any] = {}
+        if pop_media is not None:
+            ff_kwargs["media_root"] = pop_media
+        if dest is not None:
+            ff_kwargs["vpx_root"] = dest.parent
+        return core.find_ffmpeg(**ff_kwargs) is not None
+
+    def _record_vpxmedia_key_error_if_auth(self, exc: Exception) -> None:
+        msg = str(exc)
+        low = msg.casefold()
+        if (
+            "rejected your api key" in low
+            or "http 401" in low
+            or "http 403" in low
+            or "invalid api key" in low
+        ):
+            with self.lock:
+                self._vpxmedia_key_error = msg
+
+    def _resolve_vpxmedia_install_env(
+        self,
+        *,
+        mirror_to_popper: bool | None = None,
+        convert_for_popper: bool | None = None,
+    ) -> dict[str, Any]:
+        dest = self._require_dest_tables()
+        pop_media = self._resolved_popper_media()
+        pop_db = self._resolved_manage109_popper_db()
+        with self.lock:
+            hardlink_media = bool(self.options.get("hardlink_media", False))
+            eff_mirror = (
+                bool(mirror_to_popper)
+                if mirror_to_popper is not None
+                else bool(self.options.get("vpxmedia_mirror_popper", True))
+            )
+            eff_convert = (
+                bool(convert_for_popper)
+                if convert_for_popper is not None
+                else bool(self.options.get("vpxmedia_convert_for_popper", True))
+            )
+            base_url = self._vpxmedia_base_url
+        return {
+            "dest": dest,
+            "pop_media": pop_media,
+            "pop_db": pop_db,
+            "hardlink_media": hardlink_media,
+            "mirror_to_popper": eff_mirror,
+            "convert_for_popper": eff_convert,
+            "base_url": base_url,
+        }
+
+    def _collect_vpxmedia_tables(
+        self, dest: Path, stems: Sequence[str] | None = None
+    ) -> list[dict[str, Any]]:
+        tables: list[dict[str, Any]] = []
+        with self.lock:
+            ctx = self.manage109_ctx
+            cached_tables = list(self.manage109_tables)
+
+        use_cached = bool(cached_tables) and (
+            ctx is None or Path(ctx.dest_tables).resolve() == dest.resolve()
+        )
+        if use_cached:
+            mig_state = ctx.migration_state if ctx is not None else {}
+            for t in cached_tables:
+                folder_name = (t.folder_name or t.stem).strip()
+                stem = (t.stem or folder_name).strip()
+                st_rec = (
+                    mig_state.get(folder_name.casefold())
+                    or mig_state.get(stem.casefold())
+                    or {}
+                )
+                info_meta = t.info_meta or {}
+                raw_vps = str(
+                    (t.vps_status or {}).get("vps_id")
+                    or info_meta.get("vps_id")
+                    or st_rec.get("vps_id")
+                    or ""
+                ).strip()
+                vps_id, _ = _vps.parse_vps_ref(raw_vps)
+                title = str(
+                    info_meta.get("title")
+                    or (t.vps_status or {}).get("game_name")
+                    or t.vpx_info.get("TableName")
+                    or folder_name
+                ).strip()
+                tables.append(
+                    {
+                        "folder_name": folder_name,
+                        "stem": stem,
+                        "vps_id": vps_id,
+                        "vpx_name": t.vpx.name if t.vpx else "",
+                        "title": title or folder_name,
+                    }
+                )
+        else:
+            mig_state = core.load_migration_state(dest)
+            try:
+                entries = sorted(dest.iterdir(), key=lambda p: p.name.casefold())
+            except OSError:
+                entries = []
+            for table_dir in entries:
+                if (
+                    table_dir.name.startswith(".")
+                    or table_dir.name == core.VPXMEDIA_BACKUP_DIRNAME
+                    or not table_dir.is_dir()
+                ):
+                    continue
+                folder_name = table_dir.name
+                try:
+                    children = sorted(table_dir.iterdir(), key=lambda p: p.name.casefold())
+                except OSError:
+                    children = []
+                vpx_files = [
+                    c for c in children if c.is_file() and c.suffix.casefold() == ".vpx"
+                ]
+                primary_vpx = vpx_files[0] if vpx_files else None
+                stem = primary_vpx.stem if primary_vpx is not None else folder_name
+                vpx_name = primary_vpx.name if primary_vpx is not None else ""
+
+                info_files = [
+                    c for c in children if c.is_file() and c.suffix.casefold() == ".info"
+                ]
+                info_path: Path | None = None
+                for target_stem in (stem.casefold(), folder_name.casefold()):
+                    match = next(
+                        (f for f in info_files if f.stem.casefold() == target_stem), None
+                    )
+                    if match is not None:
+                        info_path = match
+                        break
+                if info_path is None and info_files:
+                    info_path = info_files[0]
+
+                info_meta = (
+                    _vps.read_info_vps_fields(info_path) if info_path is not None else {}
+                )
+                st_rec = (
+                    mig_state.get(folder_name.casefold())
+                    or mig_state.get(stem.casefold())
+                    or {}
+                )
+                raw_vps = str(
+                    info_meta.get("vps_id") or st_rec.get("vps_id") or ""
+                ).strip()
+                vps_id, _ = _vps.parse_vps_ref(raw_vps)
+                title = str(info_meta.get("title") or folder_name).strip()
+                tables.append(
+                    {
+                        "folder_name": folder_name,
+                        "stem": stem,
+                        "vps_id": vps_id,
+                        "vpx_name": vpx_name,
+                        "title": title or folder_name,
+                    }
+                )
+
+        if stems is not None:
+            wanted = {str(s).strip().casefold() for s in stems if str(s).strip()}
+            tables = [
+                row
+                for row in tables
+                if row["folder_name"].casefold() in wanted
+                or row["stem"].casefold() in wanted
+            ]
+        return tables
+
+    def vpxmedia_status(self) -> dict[str, Any]:
+        """Return VPinPlay Media key, option, ffmpeg, Popper, and library cache status."""
+        dest = self._configured_dest_tables()
+        pop_media = self._resolved_popper_media()
+        lib_cache = core.load_vpxmedia_library_cache(dest) if dest is not None else {}
+        eff_key, eff_src = self._effective_vpxmedia_api_key()
+        has_ffmpeg = self._vpxmedia_has_ffmpeg(pop_media, dest)
+        with self.lock:
+            return {
+                "has_vpxmedia_api_key": bool(eff_key),
+                "vpxmedia_api_key_source": eff_src,
+                "save_vpxmedia_api_key": bool(
+                    self.options.get("save_vpxmedia_api_key", False)
+                ),
+                "vpxmedia_user": self._vpxmedia_user,
+                "vpxmedia_key_error": self._vpxmedia_key_error,
+                "vpxmedia_mirror_popper": bool(
+                    self.options.get("vpxmedia_mirror_popper", True)
+                ),
+                "vpxmedia_convert_for_popper": bool(
+                    self.options.get("vpxmedia_convert_for_popper", True)
+                ),
+                "has_ffmpeg": has_ffmpeg,
+                "has_popper_media": bool(pop_media is not None and pop_media.is_dir()),
+                "popper_media_dir": str(pop_media) if pop_media is not None else "",
+                "standard_types": list(
+                    self._vpxmedia_standard_types or core.VPXMEDIA_DEFAULT_TYPES
+                ),
+                "bulk_default_types": list(core.VPXMEDIA_BULK_DEFAULT_TYPES),
+                "subtags": list(self._vpxmedia_subtags),
+                "library_cache_tables": len(lib_cache.get("tables_by_folder") or {}),
+                "library_cache_fetched_at": str(
+                    lib_cache.get("fetched_at") or lib_cache.get("updated_at") or ""
+                ),
+            }
+
+    def vpxmedia_set_api_key(
+        self,
+        api_key: str | None = None,
+        *,
+        save_to_config: bool | None = None,
+        clear: bool = False,
+    ) -> dict[str, Any]:
+        """Verify, store, or clear the VPinPlay Media API key in session and optionally INI."""
+        if clear:
+            with self.lock:
+                cfg_raw = (self.config_path or "").strip()
+                cfg_path = Path(cfg_raw) if cfg_raw else None
+                self._vpxmedia_api_key = ""
+                self._vpxmedia_api_key_source = ""
+                self._vpxmedia_user = ""
+                self._vpxmedia_key_error = ""
+                self._vpxmedia_standard_types = list(core.VPXMEDIA_DEFAULT_TYPES)
+                self._vpxmedia_subtags = []
+                self.options["save_vpxmedia_api_key"] = False
+                if cfg_path is not None and cfg_path.is_file():
+                    self.save_config(cfg_path, dict(self.paths), dict(self.options))
+            return self.vpxmedia_status()
+
+        raw_key = "" if api_key is None else str(api_key)
+        setting_new_key = bool(raw_key.strip() or (api_key is not None and save_to_config is None))
+        if api_key is None and save_to_config is None:
+            setting_new_key = True
+
+        cleaned = ""
+        v_res: dict[str, Any] | None = None
+        if setting_new_key:
+            cleaned = core.validate_vpxmedia_api_key(raw_key)
+            with self.lock:
+                base_url = self._vpxmedia_base_url
+            try:
+                v_res = core.verify_vpxmedia_api_key(cleaned, base_url=base_url)
+            except (ValueError, RuntimeError, OSError) as exc:
+                msg = str(exc)
+                if cleaned and cleaned in msg:
+                    msg = msg.replace(cleaned, "[REDACTED]")
+                with self.lock:
+                    self._vpxmedia_key_error = msg
+                raise ValueError(msg) from None
+
+        with self.lock:
+            cfg_raw = (self.config_path or "").strip()
+            cfg_path = Path(cfg_raw) if cfg_raw else None
+            if setting_new_key and v_res is not None:
+                self._vpxmedia_api_key = cleaned
+                self._vpxmedia_api_key_source = "session"
+                self._vpxmedia_user = str(v_res.get("user") or "")
+                self._vpxmedia_key_error = ""
+                raw_types = v_res.get("standard_types")
+                if isinstance(raw_types, list) and raw_types:
+                    cleaned_types = [str(t) for t in raw_types if str(t).strip()]
+                    if cleaned_types:
+                        self._vpxmedia_standard_types = cleaned_types
+                raw_subtags = v_res.get("subtags")
+                if isinstance(raw_subtags, list):
+                    self._vpxmedia_subtags = list(raw_subtags)
+
+            if save_to_config is not None:
+                self.options["save_vpxmedia_api_key"] = bool(save_to_config)
+                if save_to_config:
+                    if self._vpxmedia_api_key:
+                        self._vpxmedia_api_key_source = "config"
+                        if cfg_path is not None:
+                            self.save_config(cfg_path, dict(self.paths), dict(self.options))
+                else:
+                    if self._vpxmedia_api_key_source == "config":
+                        self._vpxmedia_api_key_source = (
+                            "session" if self._vpxmedia_api_key else ""
+                        )
+                    if cfg_path is not None and cfg_path.is_file():
+                        self.save_config(cfg_path, dict(self.paths), dict(self.options))
+            elif (
+                setting_new_key
+                and bool(self.options.get("save_vpxmedia_api_key", False))
+                and self._vpxmedia_api_key
+                and cfg_path is not None
+            ):
+                self._vpxmedia_api_key_source = "config"
+                self.save_config(cfg_path, dict(self.paths), dict(self.options))
+
+        return self.vpxmedia_status()
+
+    def vpxmedia_table_search(
+        self,
+        folder_name: str,
+        *,
+        vps_id: str = "",
+        query: str = "",
+        media_types: Sequence[str] = (),
+    ) -> dict[str, Any]:
+        """Search VPinPlay Media choices for one table and annotate local install status."""
+        dest = self._require_dest_tables()
+        eff_key = self._require_vpxmedia_api_key()
+        pop_media = self._resolved_popper_media()
+        has_ffmpeg = self._vpxmedia_has_ffmpeg(pop_media, dest)
+        with self.lock:
+            base_url = self._vpxmedia_base_url
+            mirror_opt = bool(self.options.get("vpxmedia_mirror_popper", True))
+            convert_opt = bool(self.options.get("vpxmedia_convert_for_popper", True))
+
+        try:
+            choices = core.get_table_vpxmedia_choices(
+                eff_key,
+                dest,
+                folder_name,
+                vps_id=vps_id,
+                query=query,
+                media_types=media_types,
+                base_url=base_url,
+            )
+        except ValueError as exc:
+            self._record_vpxmedia_key_error_if_auth(exc)
+            raise
+
+        with self.lock:
+            self._vpxmedia_key_error = ""
+
+        return {
+            **choices,
+            "has_ffmpeg": has_ffmpeg,
+            "has_popper_media": bool(pop_media is not None and pop_media.is_dir()),
+            "vpxmedia_mirror_popper": mirror_opt,
+            "vpxmedia_convert_for_popper": convert_opt,
+        }
+
+    def vpxmedia_install_item(
+        self,
+        folder_name: str,
+        *,
+        media_type: str,
+        url: str,
+        size: int = 0,
+        sha1: str = "",
+        source_name: str = "",
+        mirror_to_popper: bool | None = None,
+        convert_for_popper: bool | None = None,
+    ) -> dict[str, Any]:
+        """Download, verify, optionally convert, and install one VPinPlay Media file."""
+        env = self._resolve_vpxmedia_install_env(
+            mirror_to_popper=mirror_to_popper,
+            convert_for_popper=convert_for_popper,
+        )
+        res = core.install_vpxmedia_item(
+            env["dest"],
+            folder_name,
+            media_type,
+            url,
+            size=size,
+            sha1=sha1,
+            source_name=source_name,
+            base_url=env["base_url"],
+            convert_for_popper=env["convert_for_popper"],
+            mirror_to_popper=env["mirror_to_popper"],
+            hardlink_media=env["hardlink_media"],
+            popper_media=env["pop_media"],
+            popper_db=env["pop_db"],
+        )
+        return {"ok": True, "item": res}
+
+    def vpxmedia_bulk_plan(
+        self,
+        *,
+        stems: Sequence[str] | None = None,
+        media_types: Sequence[str] | None = None,
+        animated_policy: str = "any",
+        refresh_library: bool = True,
+        update_previously_synced: bool = False,
+        mirror_to_popper: bool | None = None,
+        convert_for_popper: bool | None = None,
+    ) -> dict[str, Any]:
+        """Sync the VPinPlay library cache if requested and plan bulk fill-missing/update items."""
+        env = self._resolve_vpxmedia_install_env(
+            mirror_to_popper=mirror_to_popper,
+            convert_for_popper=convert_for_popper,
+        )
+        eff_key = self._require_vpxmedia_api_key()
+        dest: Path = env["dest"]
+
+        lib_cache = core.load_vpxmedia_library_cache(dest)
+        cache_empty = not bool(lib_cache.get("tables_by_folder"))
+        not_modified = True
+        if refresh_library or cache_empty:
+            try:
+                sync_res = core.sync_vpxmedia_library_cache(
+                    eff_key,
+                    dest,
+                    base_url=env["base_url"],
+                )
+            except ValueError as exc:
+                self._record_vpxmedia_key_error_if_auth(exc)
+                raise
+            with self.lock:
+                self._vpxmedia_key_error = ""
+            lib_cache = sync_res.get("cache") or core.load_vpxmedia_library_cache(dest)
+            not_modified = bool(sync_res.get("not_modified", False))
+
+        tables = self._collect_vpxmedia_tables(dest, stems=stems)
+        eff_types = (
+            list(media_types)
+            if media_types is not None and len(media_types) > 0
+            else list(core.VPXMEDIA_BULK_DEFAULT_TYPES)
+        )
+        plan = core.plan_vpxmedia_bulk_fill(
+            dest,
+            lib_cache,
+            tables,
+            media_types=eff_types,
+            animated_policy=animated_policy,
+            update_previously_synced=bool(update_previously_synced),
+            convert_for_popper=env["convert_for_popper"],
+            mirror_to_popper=env["mirror_to_popper"],
+            popper_media=env["pop_media"],
+            popper_db=env["pop_db"],
+        )
+        fetched_at = str(
+            lib_cache.get("fetched_at") or lib_cache.get("updated_at") or ""
+        )
+        tables_in_library = len(lib_cache.get("tables_by_folder") or {})
+        return {
+            **plan,
+            "ok": True,
+            "library_sync": {
+                "not_modified": not_modified,
+                "tables_in_library": tables_in_library,
+                "fetched_at": fetched_at,
+            },
+        }
+
+    def vpxmedia_bulk_execute(
+        self,
+        *,
+        items: Sequence[dict[str, Any]],
+        mirror_to_popper: bool | None = None,
+        convert_for_popper: bool | None = None,
+    ) -> dict[str, Any]:
+        """Execute a planned VPinPlay Media bulk fill batch."""
+        env = self._resolve_vpxmedia_install_env(
+            mirror_to_popper=mirror_to_popper,
+            convert_for_popper=convert_for_popper,
+        )
+        res = core.execute_vpxmedia_bulk_fill(
+            env["dest"],
+            items,
+            base_url=env["base_url"],
+            mirror_to_popper=env["mirror_to_popper"],
+            convert_for_popper=env["convert_for_popper"],
+            hardlink_media=env["hardlink_media"],
+            popper_media=env["pop_media"],
+            popper_db=env["pop_db"],
+        )
+        return {"ok": True, **res}
 
 
 def _spawn_win32_vpx_focus_helper(

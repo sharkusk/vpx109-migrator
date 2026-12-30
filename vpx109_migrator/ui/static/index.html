@@ -413,6 +413,7 @@
                 <div class="m109-menu-hdr">Files &amp; Assets</div>
                 <button type="button" class="m109-bulk-item" data-bulk="bulk-rename-tables" role="menuitem">Bulk Rename / Normalize Folders&hellip;</button>
                 <button type="button" class="m109-bulk-item" data-bulk="sync-media" role="menuitem">Sync Popper Media &amp; .info (1-Way)&hellip;</button>
+                <button type="button" class="m109-bulk-item" data-bulk="vpxmedia-bulk-fill" role="menuitem">Fill Missing from VPinPlay&hellip;</button>
                 <button type="button" class="m109-bulk-item" id="btn-m109-convert-pac" data-bulk="convert-pac" role="menuitem">Convert Encrypted .pac&hellip; <span class="muted" id="m109-bulk-cnt-pac"></span></button>
               </div>
             </div>
@@ -833,8 +834,9 @@
     </div>
 
     <div class="sv-subbox" id="settings-dof-box" style="margin-top:12px;">
-      <div class="row" style="gap:8px; flex-wrap:wrap; margin-bottom:8px;">
+      <div class="row" style="gap:8px; flex-wrap:wrap; align-items:center; margin-bottom:8px;">
         <strong style="font-size:13px;">DirectOutput (DOF) Config Tool</strong>
+        <a href="https://configtool.vpuniverse.com/" target="_blank" rel="noopener noreferrer" style="font-size:12px;">configtool.vpuniverse.com &#8599;</a>
         <span id="settings-dof-status" class="badge b-empty">Not configured</span>
       </div>
 
@@ -874,7 +876,45 @@
       </div>
 
       <div class="muted" id="settings-dof-hint" style="font-size:11.5px;">
-        Configures your cabinet&rsquo;s <code>configtool.vpuniverse.com</code> API key and folder. Run <strong>Update DOF</strong> from the <strong>Manage 10.9</strong> tab (existing configs backed up to <code>_dof_backup/</code>).
+        Get your API key from <a href="https://configtool.vpuniverse.com/" target="_blank" rel="noopener noreferrer">configtool.vpuniverse.com</a> &rarr; <strong>Cabinets</strong>. Run <strong>Update DOF</strong> from the <strong>Manage 10.9</strong> tab (existing configs backed up to <code>_dof_backup/</code>).
+      </div>
+    </div>
+
+    <div class="sv-subbox" id="settings-vpxmedia-box" style="margin-top:12px;">
+      <div class="row" style="gap:8px; flex-wrap:wrap; align-items:center; margin-bottom:8px;">
+        <strong style="font-size:13px;">VPinPlay Media</strong>
+        <a href="https://media.vpinplay.com/" target="_blank" rel="noopener noreferrer" style="font-size:12px;">media.vpinplay.com &#8599;</a>
+        <span id="settings-vpxmedia-status" class="badge b-empty">Not configured</span>
+      </div>
+
+      <div class="row" style="gap:8px; flex-wrap:wrap; align-items:center; margin-bottom:8px;">
+        <span id="vpxmedia-key-badge" class="badge b-ok" style="display:none;"></span>
+        <button id="btn-vpxmedia-key-change" type="button" class="btn-sm" style="display:none;">Change Key</button>
+        <button id="btn-vpxmedia-key-clear" type="button" class="btn-sm" style="display:none;">Clear Key</button>
+        <div id="vpxmedia-key-input-row" class="input-row" style="flex:1; min-width:260px;">
+          <input id="opt-vpxmedia_api_key" type="password" autocomplete="off" spellcheck="false" placeholder="API key (vpxm_... from media.vpinplay.com -&gt; API key)">
+          <button id="btn-vpxmedia-key-apply" type="button" class="btn-sm">Set Key</button>
+          <button id="btn-vpxmedia-key-cancel" type="button" class="btn-sm" style="display:none;">Cancel</button>
+        </div>
+      </div>
+
+      <div class="row" style="gap:12px; flex-wrap:wrap; margin-bottom:8px;">
+        <label class="toggle" style="font-size:12px;" title="Stores your VPinPlay Media API key in migrate_vpx109.ini for automatic reuse across sessions">
+          <input id="opt-save_vpxmedia_api_key" type="checkbox">
+          <span>Save API key to <code>migrate_vpx109.ini</code></span>
+        </label>
+        <label class="toggle" style="font-size:12px;" title="Automatically mirrors downloaded media to PinUP Popper POPMedia">
+          <input id="opt-vpxmedia_mirror_popper" type="checkbox" checked>
+          <span>Also mirror downloaded media to PinUP Popper <code>POPMedia</code></span>
+        </label>
+        <label class="toggle" style="font-size:12px;" title="Converts .webp images and .webm videos for PinUP Popper compatibility via FFmpeg (hardlinked, keeps Media Sync clean)">
+          <input id="opt-vpxmedia_convert_for_popper" type="checkbox" checked>
+          <span>Convert <code>.webp</code> / <code>.webm</code> for PinUP Popper via FFmpeg (hardlinked, keeps Media Sync clean)</span>
+        </label>
+      </div>
+
+      <div class="muted" id="settings-vpxmedia-hint" style="font-size:11.5px;">
+        Get your API key from <a href="https://media.vpinplay.com/" target="_blank" rel="noopener noreferrer">media.vpinplay.com</a> &rarr; <strong>API key</strong>. Use <strong>VPinPlay Media&hellip;</strong> in the table Inspector or <strong>More &#9662; &rarr; Fill Missing from VPinPlay&hellip;</strong> on the <strong>Manage 10.9</strong> tab.
       </div>
     </div>
 
@@ -1728,6 +1768,151 @@
       <button id="btn-update-recheck" type="button">Re-check</button>
       <button id="btn-update-close" type="button">Close</button>
       <button id="btn-update-apply" type="button" class="btn-ok" disabled>Install Update &amp; Restart</button>
+    </div>
+  </div>
+</div>
+
+<div id="vpxmedia-picker-modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="vpxmedia-picker-title">
+  <div class="modal modal-wide vxm-modal" style="max-width:980px;">
+    <div class="row" style="justify-content:space-between; align-items:flex-start; gap:10px; flex-wrap:wrap;">
+      <div>
+        <h3 id="vpxmedia-picker-title" style="margin:0;">VPinPlay Media Picker</h3>
+        <div id="vpxmedia-picker-sub" class="muted" style="font-size:12.5px; margin-top:4px;"></div>
+      </div>
+      <div id="vpxmedia-picker-badges" class="row" style="gap:6px; flex-wrap:wrap;"></div>
+    </div>
+
+    <div id="vpxmedia-picker-nokey" class="vxm-nokey-box" style="display:none;">
+      <div>
+        <strong>VPinPlay Media API key not configured.</strong>
+        <div class="muted" style="font-size:12px; margin-top:2px;">Add your <code>vpxm_...</code> API key from <code>media.vpinplay.com</code> in Settings to browse and download table media.</div>
+      </div>
+      <button id="btn-vpxmedia-picker-goto-settings" type="button" class="btn-primary btn-sm">Settings &rarr; VPinPlay Media</button>
+    </div>
+
+    <div id="vpxmedia-picker-controls" class="sv-subbox" style="margin-top:10px;">
+      <div class="vxm-search-row">
+        <input id="vpxmedia-picker-query" type="search" placeholder="Search VPinPlay Media library by table name or VPS ID...">
+        <button id="btn-vpxmedia-picker-search" type="button" class="btn-primary btn-sm">Search</button>
+      </div>
+      <div class="row" style="gap:12px; flex-wrap:wrap; margin-top:8px;">
+        <label class="toggle" style="font-size:12px;">
+          <input id="vpxmedia-picker-mirror" type="checkbox" checked>
+          <span>Also mirror to PinUP Popper <code>POPMedia</code></span>
+        </label>
+        <label class="toggle" style="font-size:12px;">
+          <input id="vpxmedia-picker-convert" type="checkbox" checked>
+          <span>Convert <code>.webp</code> / <code>.webm</code> for Popper via FFmpeg</span>
+        </label>
+        <span id="vpxmedia-picker-env-note" class="muted" style="font-size:11.5px;"></span>
+      </div>
+    </div>
+
+    <div id="vpxmedia-picker-status" class="vxm-status-banner" style="display:none;"></div>
+    <div id="vpxmedia-picker-matches" class="vxm-match-pills" style="display:none;"></div>
+    <div id="vpxmedia-picker-body" class="vxm-picker-body"></div>
+
+    <div class="modal-actions">
+      <button id="btn-vpxmedia-picker-close" type="button">Close</button>
+    </div>
+  </div>
+</div>
+
+<div id="vpxmedia-bulk-modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="vpxmedia-bulk-title">
+  <div class="modal modal-wide vxm-modal" style="max-width:960px;">
+    <div class="row" style="justify-content:space-between; align-items:flex-start; gap:10px; flex-wrap:wrap;">
+      <div>
+        <h3 id="vpxmedia-bulk-title" style="margin:0;">Fill Missing Media from VPinPlay</h3>
+        <div id="vpxmedia-bulk-sub" class="muted" style="font-size:12.5px; margin-top:4px;"></div>
+      </div>
+      <span id="vpxmedia-bulk-lib-badge" class="badge b-empty" style="display:none;"></span>
+    </div>
+
+    <div id="vpxmedia-bulk-nokey" class="vxm-nokey-box" style="display:none;">
+      <div>
+        <strong>VPinPlay Media API key not configured.</strong>
+        <div class="muted" style="font-size:12px; margin-top:2px;">Add your <code>vpxm_...</code> API key from <code>media.vpinplay.com</code> in Settings to scan and download missing media.</div>
+      </div>
+      <button id="btn-vpxmedia-bulk-goto-settings" type="button" class="btn-primary btn-sm">Settings &rarr; VPinPlay Media</button>
+    </div>
+
+    <div id="vpxmedia-bulk-controls" class="sv-subbox" style="margin-top:10px;">
+      <div class="row" style="justify-content:space-between; align-items:center; gap:8px; margin-bottom:6px;">
+        <span class="muted" style="font-size:12px; font-weight:600;">Media Types to Fill</span>
+        <div class="row" style="gap:6px;">
+          <button id="btn-vpxmedia-bulk-types-default" type="button" class="btn-sm m109-mini-btn">Defaults</button>
+          <button id="btn-vpxmedia-bulk-types-all" type="button" class="btn-sm m109-mini-btn">All</button>
+          <button id="btn-vpxmedia-bulk-types-none" type="button" class="btn-sm m109-mini-btn">None</button>
+        </div>
+      </div>
+      <div id="vpxmedia-bulk-types" class="vxm-type-grid"></div>
+
+      <div class="vxm-bulk-opts-row">
+        <div class="field" style="min-width:200px;">
+          <label for="vpxmedia-bulk-animated"><span>Animated Preference</span></label>
+          <select id="vpxmedia-bulk-animated">
+            <option value="any" selected>Any</option>
+            <option value="prefer_static">Prefer Static</option>
+            <option value="prefer_animated">Prefer Animated</option>
+            <option value="only_static">Only Static</option>
+            <option value="only_animated">Only Animated</option>
+          </select>
+        </div>
+        <div class="vxm-bulk-toggles">
+          <label class="toggle" style="font-size:12px;">
+            <input id="vpxmedia-bulk-mirror" type="checkbox" checked>
+            <span>Also mirror to PinUP Popper <code>POPMedia</code></span>
+          </label>
+          <label class="toggle" style="font-size:12px;">
+            <input id="vpxmedia-bulk-convert" type="checkbox" checked>
+            <span>Convert <code>.webp</code> / <code>.webm</code> via FFmpeg</span>
+          </label>
+          <label class="toggle" style="font-size:12px;">
+            <input id="vpxmedia-bulk-update-synced" type="checkbox">
+            <span>Update previously VPinPlay-synced files if upstream changed</span>
+          </label>
+          <label class="toggle" style="font-size:12px;">
+            <input id="vpxmedia-bulk-refresh-lib" type="checkbox">
+            <span>Refresh library index from server</span>
+          </label>
+        </div>
+        <div style="display:flex; align-items:flex-end;">
+          <button id="btn-vpxmedia-bulk-plan" type="button" class="btn-primary btn-sm">Preview Plan</button>
+        </div>
+      </div>
+    </div>
+
+    <div id="vpxmedia-bulk-status" class="vxm-status-banner" style="display:none;"></div>
+    <div id="vpxmedia-bulk-summary" class="msync-summary" style="margin-top:10px;"></div>
+
+    <div id="vpxmedia-bulk-list-bar" class="row" style="justify-content:space-between; align-items:center; gap:8px; margin-bottom:6px; display:none;">
+      <div class="row" style="gap:6px;">
+        <button id="btn-vpxmedia-bulk-sel-all" type="button" class="btn-sm m109-mini-btn">Select All</button>
+        <button id="btn-vpxmedia-bulk-sel-clear" type="button" class="btn-sm m109-mini-btn">Clear</button>
+      </div>
+      <span id="vpxmedia-bulk-sel-count" class="muted" style="font-size:12px;"></span>
+    </div>
+
+    <div id="vpxmedia-bulk-list-wrap" class="table-wrap" style="max-height:38vh; overflow-y:auto;">
+      <table>
+        <thead>
+          <tr>
+            <th class="chk-col"><input id="vpxmedia-bulk-chk-all" type="checkbox" title="Toggle all planned items"></th>
+            <th>Table</th>
+            <th>Slot</th>
+            <th>File &amp; Flags</th>
+            <th class="size-col">Size</th>
+          </tr>
+        </thead>
+        <tbody id="vpxmedia-bulk-tbody">
+          <tr><td colspan="5" class="muted" style="text-align:center; padding:18px;">Choose media types and options above, then click Preview Plan.</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="modal-actions">
+      <button id="btn-vpxmedia-bulk-close" type="button">Close</button>
+      <button id="btn-vpxmedia-bulk-execute" type="button" class="btn-ok" disabled>Download &amp; Install Selected (0)</button>
     </div>
   </div>
 </div>

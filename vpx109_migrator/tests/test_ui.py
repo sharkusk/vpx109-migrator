@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import gzip
 import hashlib
 import json
 import os
@@ -15,7 +16,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import zipfile
-from http.server import ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 from unittest import mock
@@ -2111,6 +2112,359 @@ def run_ui_self_test() -> int:
                 state.options["save_dof_api_key"] = orig_dof_save_opt
                 state.options["dof_sync_secondary"] = orig_dof_sync_sec_opt
                 state.options["check_dof_updates_on_startup"] = orig_dof_chk_startup_opt
+
+            # 9k. VPinPlay Media (media.vpinplay.com) HTTP API (/api/vpxmedia/*)
+            orig_vxm_config_path = state.config_path
+            orig_vxm_last_popper_db = state.last_popper_db
+            orig_vxm_paths = dict(state.paths)
+            orig_vxm_options = dict(state.options)
+            orig_vxm_m109_ctx = state.manage109_ctx
+            orig_vxm_m109_tables = list(state.manage109_tables)
+            orig_vxm_base_url = state._vpxmedia_base_url
+            orig_vxm_api_key = state._vpxmedia_api_key
+            orig_vxm_api_key_src = state._vpxmedia_api_key_source
+            orig_vxm_user = state._vpxmedia_user
+            orig_vxm_key_err = state._vpxmedia_key_error
+            orig_vxm_types = list(state._vpxmedia_standard_types)
+            orig_vxm_subtags = list(state._vpxmedia_subtags)
+
+            vxm_ui_root = root / "vpxmedia_ui_test"
+            vxm_dest = vxm_ui_root / "VP109" / "Tables"
+            vxm_pop_media = vxm_ui_root / "POPMedia" / "Visual Pinball X"
+            (vxm_pop_media / "Wheel").mkdir(parents=True, exist_ok=True)
+            vxm_ini_path = vxm_ui_root / "migrate_vpx109.ini"
+
+            afm_folder_9k = "Attack from Mars (Bally 1995)"
+            afm_vpx_stem_9k = "Attack from Mars (Bally 1995)"
+            (vxm_dest / afm_folder_9k / "medias").mkdir(parents=True, exist_ok=True)
+            (vxm_dest / afm_folder_9k / f"{afm_vpx_stem_9k}.vpx").write_bytes(b"VPX-AFM-9K")
+            (vxm_dest / afm_folder_9k / f"{afm_vpx_stem_9k}.info").write_text(
+                json.dumps({"Info": {"Title": "Attack from Mars", "VPSId": "S8s42gK5"}}),
+                encoding="utf-8",
+            )
+
+            mm_folder_9k = "Medieval Madness (Williams 1997)"
+            mm_vpx_stem_9k = "Medieval Madness v2"
+            (vxm_dest / mm_folder_9k / "medias").mkdir(parents=True, exist_ok=True)
+            (vxm_dest / mm_folder_9k / f"{mm_vpx_stem_9k}.vpx").write_bytes(b"VPX-MM-9K")
+            (vxm_dest / mm_folder_9k / f"{mm_vpx_stem_9k}.info").write_text(
+                json.dumps({"Info": {"Title": "Medieval Madness", "VPSId": "mm1997"}}),
+                encoding="utf-8",
+            )
+
+            afm_png_bytes = b"\x89PNG\r\n\x1a\nafm-wheel-9k"
+            afm_png_sha1 = hashlib.sha1(afm_png_bytes).hexdigest()
+            mm_png_bytes = b"\x89PNG\r\n\x1a\nmm-wheel-9k"
+            mm_png_sha1 = hashlib.sha1(mm_png_bytes).hexdigest()
+            vxm_valid_key_9k = "VXM_UI_SECRET_KEY_9K"
+            vxm_bad_key_9k = "BAD_VXM_KEY_SHOULD_NOT_ECHO"
+            mock_vxm_holder: list[ThreadingHTTPServer] = []
+            mock_media_auth_headers: list[str | None] = []
+            mock_lib_if_none_match: list[str | None] = []
+
+            class _MockVpxMediaHandler(BaseHTTPRequestHandler):
+                def log_message(self, format: str, *args: object) -> None:
+                    return
+
+                def do_GET(self) -> None:
+                    parsed = urllib.parse.urlsplit(self.path)
+                    qs = urllib.parse.parse_qs(parsed.query)
+                    auth = self.headers.get("Authorization")
+                    base_here = f"http://127.0.0.1:{mock_vxm_holder[0].server_address[1]}"
+
+                    if parsed.path == "/api/v1/me":
+                        if auth != f"Bearer {vxm_valid_key_9k}":
+                            body = json.dumps({"error": "Invalid API key"}).encode("utf-8")
+                            self.send_response(401)
+                            self.send_header("Content-Type", "application/json")
+                            self.send_header("Content-Length", str(len(body)))
+                            self.end_headers()
+                            self.wfile.write(body)
+                            return
+                        body = gzip.compress(
+                            json.dumps(
+                                {
+                                    "user": "cabuser",
+                                    "role": "member",
+                                    "server_version": "2.4.0",
+                                    "spec_version": "2.4",
+                                    "standard_types": ["Wheel", "Logo", "GameInfo", "Topper"],
+                                    "subtags": [{"id": "vpw", "name": "VPW"}],
+                                }
+                            ).encode("utf-8")
+                        )
+                        self.send_response(200)
+                        self.send_header("Content-Type", "application/json")
+                        self.send_header("Content-Encoding", "gzip")
+                        self.send_header("Content-Length", str(len(body)))
+                        self.end_headers()
+                        self.wfile.write(body)
+                        return
+
+                    if parsed.path == "/api/v1/media":
+                        if auth != f"Bearer {vxm_valid_key_9k}":
+                            self.send_response(401)
+                            self.end_headers()
+                            return
+                        assert qs.get("vps_id") == ["S8s42gK5"], qs
+                        body = gzip.compress(
+                            json.dumps(
+                                {
+                                    "tables": [
+                                        {
+                                            "folder": afm_folder_9k,
+                                            "vps_id": "S8s42gK5",
+                                            "media": {
+                                                "Wheel": [
+                                                    {
+                                                        "name": "afm_wheel.png",
+                                                        "url": f"{base_here}/media/afm_wheel.png",
+                                                        "sha1": afm_png_sha1,
+                                                        "size": len(afm_png_bytes),
+                                                        "main": True,
+                                                        "tags": [],
+                                                    }
+                                                ]
+                                            },
+                                        }
+                                    ],
+                                    "more": False,
+                                }
+                            ).encode("utf-8")
+                        )
+                        self.send_response(200)
+                        self.send_header("Content-Type", "application/json")
+                        self.send_header("Content-Encoding", "gzip")
+                        self.send_header("Content-Length", str(len(body)))
+                        self.end_headers()
+                        self.wfile.write(body)
+                        return
+
+                    if parsed.path == "/api/v1/library":
+                        if auth != f"Bearer {vxm_valid_key_9k}":
+                            self.send_response(401)
+                            self.end_headers()
+                            return
+                        inm = self.headers.get("If-None-Match")
+                        mock_lib_if_none_match.append(inm)
+                        if inm == '"c-ui-1"':
+                            self.send_response(304)
+                            self.send_header("ETag", '"c-ui-1"')
+                            self.end_headers()
+                            return
+                        body = gzip.compress(
+                            json.dumps(
+                                {
+                                    "full": True,
+                                    "cursor": "c-ui-1",
+                                    "tables": [
+                                        {
+                                            "folder": afm_folder_9k,
+                                            "vps_id": "S8s42gK5",
+                                            "media": {
+                                                "Wheel": [
+                                                    {
+                                                        "name": "afm_wheel.png",
+                                                        "url": f"{base_here}/media/afm_wheel.png",
+                                                        "sha1": afm_png_sha1,
+                                                        "size": len(afm_png_bytes),
+                                                        "main": True,
+                                                        "tags": [],
+                                                    }
+                                                ]
+                                            },
+                                        },
+                                        {
+                                            "folder": mm_folder_9k,
+                                            "vps_id": "mm1997",
+                                            "media": {
+                                                "Wheel": [
+                                                    {
+                                                        "name": "mm_wheel.png",
+                                                        "url": f"{base_here}/media/mm_wheel.png",
+                                                        "sha1": mm_png_sha1,
+                                                        "size": len(mm_png_bytes),
+                                                        "main": True,
+                                                        "tags": [],
+                                                    }
+                                                ]
+                                            },
+                                        },
+                                    ],
+                                }
+                            ).encode("utf-8")
+                        )
+                        self.send_response(200)
+                        self.send_header("Content-Type", "application/json")
+                        self.send_header("Content-Encoding", "gzip")
+                        self.send_header("ETag", '"c-ui-1"')
+                        self.send_header("Content-Length", str(len(body)))
+                        self.end_headers()
+                        self.wfile.write(body)
+                        return
+
+                    if parsed.path in {"/media/afm_wheel.png", "/media/mm_wheel.png"}:
+                        mock_media_auth_headers.append(auth)
+                        blob = afm_png_bytes if parsed.path.endswith("afm_wheel.png") else mm_png_bytes
+                        self.send_response(200)
+                        self.send_header("Content-Type", "image/png")
+                        self.send_header("Content-Length", str(len(blob)))
+                        self.end_headers()
+                        self.wfile.write(blob)
+                        return
+
+                    self.send_response(404)
+                    self.end_headers()
+
+            mock_vxm_httpd = ThreadingHTTPServer(("127.0.0.1", 0), _MockVpxMediaHandler)
+            mock_vxm_holder.append(mock_vxm_httpd)
+            mock_vxm_base = f"http://127.0.0.1:{mock_vxm_httpd.server_address[1]}"
+            mock_vxm_thread = threading.Thread(target=mock_vxm_httpd.serve_forever, daemon=True)
+            mock_vxm_thread.start()
+
+            try:
+                state.config_path = str(vxm_ini_path)
+                state.last_popper_db = None
+                state.paths["dest_tables"] = str(vxm_dest)
+                state.paths["popper_media"] = str(vxm_pop_media)
+                state.paths["source_popper_media"] = str(vxm_pop_media)
+                state.paths["popper_db"] = ""
+                state.paths["source_popper_db"] = ""
+                state.manage109_ctx = None
+                state.manage109_tables = []
+                state._vpxmedia_base_url = mock_vxm_base
+                state._vpxmedia_api_key = ""
+                state._vpxmedia_api_key_source = ""
+                state._vpxmedia_user = ""
+                state._vpxmedia_key_error = ""
+                state.options["save_vpxmedia_api_key"] = False
+                state.options["vpxmedia_mirror_popper"] = True
+                state.options["vpxmedia_convert_for_popper"] = True
+
+                with urllib.request.urlopen(base + "/api/vpxmedia/status") as r:
+                    vxm_st0 = json.loads(r.read().decode("utf-8"))
+                assert vxm_st0["has_vpxmedia_api_key"] is False, vxm_st0
+                assert vxm_st0["vpxmedia_user"] == "", vxm_st0
+                assert vxm_st0["has_popper_media"] is True, vxm_st0
+
+                # Bad key -> HTTP 400, not echoed, not saved
+                try:
+                    post_json(
+                        "/api/vpxmedia/api-key",
+                        {"api_key": vxm_bad_key_9k, "save_to_config": True},
+                    )
+                    raise AssertionError("Expected HTTP 400 for invalid vpxmedia API key")
+                except urllib.error.HTTPError as exc:
+                    assert exc.code == 400, exc.code
+                    err_body = exc.read().decode("utf-8", errors="replace")
+                    assert vxm_bad_key_9k not in err_body
+                with urllib.request.urlopen(base + "/api/vpxmedia/status") as r:
+                    vxm_st_bad = json.loads(r.read().decode("utf-8"))
+                assert vxm_st_bad["has_vpxmedia_api_key"] is False, vxm_st_bad
+                assert not vxm_ini_path.exists()
+
+                # Valid key + save_to_config=True -> 200, persisted in INI, never leaked in /status or /state
+                vxm_key_res = post_json(
+                    "/api/vpxmedia/api-key",
+                    {"api_key": vxm_valid_key_9k, "save_to_config": True},
+                )
+                assert vxm_key_res["has_vpxmedia_api_key"] is True, vxm_key_res
+                assert vxm_key_res["vpxmedia_user"] == "cabuser", vxm_key_res
+                assert vxm_key_res["vpxmedia_api_key_source"] == "config", vxm_key_res
+
+                with urllib.request.urlopen(base + "/api/vpxmedia/status") as r:
+                    vxm_st_raw = r.read().decode("utf-8")
+                assert vxm_valid_key_9k not in vxm_st_raw
+                with urllib.request.urlopen(base + "/api/state") as r:
+                    vxm_state_raw = r.read().decode("utf-8")
+                assert vxm_valid_key_9k not in vxm_state_raw
+                vxm_ini_txt = vxm_ini_path.read_text(encoding="utf-8")
+                assert "save_vpxmedia_api_key = true" in vxm_ini_txt
+                assert f"vpxmedia_api_key = {vxm_valid_key_9k}" in vxm_ini_txt
+
+                # Table search -> annotated media list (installed=False)
+                vxm_srch = post_json(
+                    "/api/vpxmedia/table-search",
+                    {"folder_name": afm_folder_9k, "vps_id": "S8s42gK5"},
+                )
+                assert vxm_srch["tables"][0]["media"]["Wheel"][0]["installed"] is False, vxm_srch
+
+                # Install item -> downloads (no Authorization!), verifies SHA-1, writes medias/ + POPMedia/Wheel/
+                vxm_inst = post_json(
+                    "/api/vpxmedia/install-item",
+                    {
+                        "folder_name": afm_folder_9k,
+                        "media_type": "Wheel",
+                        "url": f"{mock_vxm_base}/media/afm_wheel.png",
+                        "size": len(afm_png_bytes),
+                        "sha1": afm_png_sha1,
+                        "source_name": "afm_wheel.png",
+                    },
+                )
+                assert vxm_inst["ok"] is True and vxm_inst["item"]["mirrored_popper"] is True, vxm_inst
+                assert (vxm_dest / afm_folder_9k / "medias" / f"(Wheel) {afm_folder_9k}.png").read_bytes() == afm_png_bytes
+                assert (vxm_pop_media / "Wheel" / f"{afm_vpx_stem_9k}.png").read_bytes() == afm_png_bytes
+                assert mock_media_auth_headers == [None], mock_media_auth_headers
+
+                vxm_srch2 = post_json(
+                    "/api/vpxmedia/table-search",
+                    {"folder_name": afm_folder_9k, "vps_id": "S8s42gK5"},
+                )
+                assert vxm_srch2["tables"][0]["media"]["Wheel"][0]["installed"] is True, vxm_srch2
+
+                # Bulk plan + execute -> plans missing Medieval Madness Wheel (skips AFM), installs to medias/ + POPMedia
+                vxm_plan = post_json(
+                    "/api/vpxmedia/bulk-plan",
+                    {"media_types": ["Wheel"], "refresh_library": True},
+                )
+                assert vxm_plan["ok"] is True, vxm_plan
+                assert vxm_plan["library_sync"]["not_modified"] is False, vxm_plan["library_sync"]
+                assert vxm_plan["summary"]["add_count"] == 1, vxm_plan["summary"]
+                assert vxm_plan["summary"]["skipped_existing"] == 1, vxm_plan["summary"]
+                assert vxm_plan["items"][0]["folder_name"] == mm_folder_9k, vxm_plan["items"]
+
+                vxm_exec = post_json(
+                    "/api/vpxmedia/bulk-execute",
+                    {"items": vxm_plan["items"]},
+                )
+                assert vxm_exec["ok"] is True and vxm_exec["installed"] == 1 and vxm_exec["failed"] == 0, vxm_exec
+                assert (vxm_dest / mm_folder_9k / "medias" / f"(Wheel) {mm_folder_9k}.png").read_bytes() == mm_png_bytes
+                assert (vxm_pop_media / "Wheel" / f"{mm_vpx_stem_9k}.png").read_bytes() == mm_png_bytes
+                assert mock_media_auth_headers == [None, None], mock_media_auth_headers
+
+                # Second bulk-plan sends If-None-Match and receives 304 Not Modified
+                vxm_plan2 = post_json(
+                    "/api/vpxmedia/bulk-plan",
+                    {"media_types": ["Wheel"], "refresh_library": True},
+                )
+                assert vxm_plan2["library_sync"]["not_modified"] is True, vxm_plan2["library_sync"]
+                assert vxm_plan2["summary"]["add_count"] == 0, vxm_plan2["summary"]
+                assert mock_lib_if_none_match == [None, '"c-ui-1"'], mock_lib_if_none_match
+
+                # Clear key -> removes from memory & INI
+                vxm_clr = post_json("/api/vpxmedia/api-key", {"clear": True})
+                assert vxm_clr["has_vpxmedia_api_key"] is False, vxm_clr
+                assert vxm_clr["vpxmedia_user"] == "", vxm_clr
+                assert vxm_valid_key_9k not in vxm_ini_path.read_text(encoding="utf-8")
+            finally:
+                mock_vxm_httpd.shutdown()
+                mock_vxm_httpd.server_close()
+                mock_vxm_thread.join(timeout=2)
+                state.config_path = orig_vxm_config_path
+                state.last_popper_db = orig_vxm_last_popper_db
+                state.paths.clear()
+                state.paths.update(orig_vxm_paths)
+                state.options.clear()
+                state.options.update(orig_vxm_options)
+                state.manage109_ctx = orig_vxm_m109_ctx
+                state.manage109_tables = orig_vxm_m109_tables
+                state._vpxmedia_base_url = orig_vxm_base_url
+                state._vpxmedia_api_key = orig_vxm_api_key
+                state._vpxmedia_api_key_source = orig_vxm_api_key_src
+                state._vpxmedia_user = orig_vxm_user
+                state._vpxmedia_key_error = orig_vxm_key_err
+                state._vpxmedia_standard_types = orig_vxm_types
+                state._vpxmedia_subtags = orig_vxm_subtags
         finally:
             httpd.shutdown()
             httpd.server_close()

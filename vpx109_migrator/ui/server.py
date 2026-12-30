@@ -383,6 +383,9 @@ def make_handler(state: MigratorAppState, shutdown_fn: Any) -> type[BaseHTTPRequ
                 dof_dir_ov = (qs.get("dof_config_dir") or [""])[0].strip() or None
                 self._send_json(state.dof_status(dof_config_dir=dof_dir_ov))
                 return
+            if path == "/api/vpxmedia/status":
+                self._send_json(state.vpxmedia_status())
+                return
             self._send_json({"error": "Not found"}, HTTPStatus.NOT_FOUND)
 
         def do_POST(self) -> None:
@@ -1446,6 +1449,125 @@ def make_handler(state: MigratorAppState, shutdown_fn: Any) -> type[BaseHTTPRequ
                             sync_secondary=(
                                 bool(body["sync_secondary"])
                                 if "sync_secondary" in body and body["sync_secondary"] is not None
+                                else None
+                            ),
+                        )
+                    except (ValueError, RuntimeError, FileNotFoundError, OSError) as exc:
+                        self._send_json({"error": str(exc)}, HTTPStatus.BAD_REQUEST)
+                        return
+                    self._send_json(res)
+                    return
+                if path == "/api/vpxmedia/api-key":
+                    try:
+                        res = state.vpxmedia_set_api_key(
+                            api_key=(
+                                str(body["api_key"])
+                                if "api_key" in body and body["api_key"] is not None
+                                else None
+                            ),
+                            save_to_config=(
+                                bool(body["save_to_config"])
+                                if "save_to_config" in body and body["save_to_config"] is not None
+                                else None
+                            ),
+                            clear=bool(body.get("clear", False)),
+                        )
+                    except (ValueError, RuntimeError, OSError) as exc:
+                        self._send_json({"error": str(exc)}, HTTPStatus.BAD_REQUEST)
+                        return
+                    self._send_json(res)
+                    return
+                if path == "/api/vpxmedia/table-search":
+                    mtypes_arg = body.get("media_types")
+                    if mtypes_arg is not None and not isinstance(mtypes_arg, list):
+                        raise ValueError("media_types must be a list.")
+                    try:
+                        res = state.vpxmedia_table_search(
+                            folder_name=str(body.get("folder_name") or ""),
+                            vps_id=str(body.get("vps_id") or ""),
+                            query=str(body.get("query") or ""),
+                            media_types=[str(t) for t in mtypes_arg] if mtypes_arg is not None else (),
+                        )
+                    except (ValueError, RuntimeError, OSError) as exc:
+                        self._send_json({"error": str(exc)}, HTTPStatus.BAD_REQUEST)
+                        return
+                    self._send_json(res)
+                    return
+                if path == "/api/vpxmedia/install-item":
+                    raw_size = body.get("size")
+                    try:
+                        size_val = int(raw_size) if raw_size is not None and raw_size != "" else 0
+                    except (TypeError, ValueError):
+                        raise ValueError("size must be an integer.")
+                    try:
+                        res = state.vpxmedia_install_item(
+                            folder_name=str(body.get("folder_name") or ""),
+                            media_type=str(body.get("media_type") or ""),
+                            url=str(body.get("url") or ""),
+                            size=size_val,
+                            sha1=str(body.get("sha1") or ""),
+                            source_name=str(body.get("source_name") or ""),
+                            mirror_to_popper=(
+                                bool(body["mirror_to_popper"])
+                                if "mirror_to_popper" in body and body["mirror_to_popper"] is not None
+                                else None
+                            ),
+                            convert_for_popper=(
+                                bool(body["convert_for_popper"])
+                                if "convert_for_popper" in body and body["convert_for_popper"] is not None
+                                else None
+                            ),
+                        )
+                    except (ValueError, RuntimeError, FileNotFoundError, OSError) as exc:
+                        self._send_json({"error": str(exc)}, HTTPStatus.BAD_REQUEST)
+                        return
+                    self._send_json(res)
+                    return
+                if path == "/api/vpxmedia/bulk-plan":
+                    stems_arg = body.get("stems")
+                    if stems_arg is not None and not isinstance(stems_arg, list):
+                        raise ValueError("stems must be a list.")
+                    mtypes_arg = body.get("media_types")
+                    if mtypes_arg is not None and not isinstance(mtypes_arg, list):
+                        raise ValueError("media_types must be a list.")
+                    try:
+                        res = state.vpxmedia_bulk_plan(
+                            stems=[str(s) for s in stems_arg] if stems_arg is not None else None,
+                            media_types=[str(t) for t in mtypes_arg] if mtypes_arg is not None else None,
+                            animated_policy=str(body.get("animated_policy") or "any"),
+                            refresh_library=bool(body.get("refresh_library", True)),
+                            update_previously_synced=bool(body.get("update_previously_synced", False)),
+                            mirror_to_popper=(
+                                bool(body["mirror_to_popper"])
+                                if "mirror_to_popper" in body and body["mirror_to_popper"] is not None
+                                else None
+                            ),
+                            convert_for_popper=(
+                                bool(body["convert_for_popper"])
+                                if "convert_for_popper" in body and body["convert_for_popper"] is not None
+                                else None
+                            ),
+                        )
+                    except (ValueError, RuntimeError, FileNotFoundError, OSError) as exc:
+                        self._send_json({"error": str(exc)}, HTTPStatus.BAD_REQUEST)
+                        return
+                    self._send_json(res)
+                    return
+                if path == "/api/vpxmedia/bulk-execute":
+                    items_arg = body.get("items")
+                    if not isinstance(items_arg, list):
+                        raise ValueError("items must be a list.")
+                    try:
+                        res = state.vpxmedia_bulk_execute(
+                            items=items_arg,
+                            mirror_to_popper=(
+                                bool(body["mirror_to_popper"])
+                                if "mirror_to_popper" in body and body["mirror_to_popper"] is not None
+                                else None
+                            ),
+                            convert_for_popper=(
+                                bool(body["convert_for_popper"])
+                                if "convert_for_popper" in body and body["convert_for_popper"] is not None
                                 else None
                             ),
                         )

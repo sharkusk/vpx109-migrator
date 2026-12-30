@@ -19,6 +19,10 @@
   let dofEditingKey = false;
   let dofBusy = false;
   let dofLastSilent = true;
+  let vpxMediaStatus = null;
+  let vpxMediaEditingKey = false;
+  let vpxMediaBusy = false;
+  let vpxMediaLastSilent = true;
   const SECTION1_PATH_KEYS = new Set([
     'dest_tables',
     'vpx109_exe',
@@ -457,6 +461,9 @@
       save_dof_api_key: Boolean((document.getElementById('opt-save_dof_api_key') || {}).checked),
       dof_sync_secondary: Boolean((document.getElementById('opt-dof_sync_secondary') || {}).checked ?? true),
       check_dof_updates_on_startup: Boolean((document.getElementById('opt-check_dof_updates_on_startup') || {}).checked ?? true),
+      save_vpxmedia_api_key: Boolean((document.getElementById('opt-save_vpxmedia_api_key') || {}).checked),
+      vpxmedia_mirror_popper: Boolean((document.getElementById('opt-vpxmedia_mirror_popper') || {}).checked ?? true),
+      vpxmedia_convert_for_popper: Boolean((document.getElementById('opt-vpxmedia_convert_for_popper') || {}).checked ?? true),
     };
   }
 
@@ -476,7 +483,7 @@
       const card = r.closest('.mode-card');
       if (card) card.classList.toggle('active', r.checked);
     });
-    for (const k of ['copy_media', 'update_media', 'skip_menu_media', 'recursive', 'include_tests', 'split_parents', 'empty_vpreg', 'migrate_dmd_positions', 'force_dmd_ini', 'pup_off_fallback', 'save_vni_key', 'remove_pac', 'hardlink_media', 'html_report', 'update_include_prereleases', 'check_updates_on_startup', 'save_dof_api_key', 'dof_sync_secondary', 'check_dof_updates_on_startup']) {
+    for (const k of ['copy_media', 'update_media', 'skip_menu_media', 'recursive', 'include_tests', 'split_parents', 'empty_vpreg', 'migrate_dmd_positions', 'force_dmd_ini', 'pup_off_fallback', 'save_vni_key', 'remove_pac', 'hardlink_media', 'html_report', 'update_include_prereleases', 'check_updates_on_startup', 'save_dof_api_key', 'dof_sync_secondary', 'check_dof_updates_on_startup', 'save_vpxmedia_api_key', 'vpxmedia_mirror_popper', 'vpxmedia_convert_for_popper']) {
       const el = document.getElementById('opt-' + k);
       if (el) {
         if (k === 'update_include_prereleases' && !(k in o) && ('update_stable_only' in o)) {
@@ -1914,6 +1921,7 @@
         checkDofUpdates({ auto: true, silent: true }).catch(() => {});
       }
     }).catch(() => {});
+    loadVpxMediaStatus({ silent: true }).catch(() => {});
   }
 
   async function unlockForRescan() {
@@ -2017,7 +2025,7 @@
         refreshTabSummaries();
         return;
       }
-      if (t.id === 'opt-dof_api_key') {
+      if (t.id === 'opt-dof_api_key' || t.id === 'opt-vpxmedia_api_key') {
         return;
       }
       markSettingsDirty(true);
@@ -2032,7 +2040,7 @@
         refreshTabSummaries();
         return;
       }
-      if (t.id === 'opt-dof_api_key') {
+      if (t.id === 'opt-dof_api_key' || t.id === 'opt-vpxmedia_api_key') {
         return;
       }
       markSettingsDirty(true);
@@ -2041,6 +2049,9 @@
       }
       if (t.id === 'path-dof_config_dir' || t.id === 'opt-dof_sync_secondary') {
         syncSettingsToServer({ force: true }).then(() => loadDofStatus({ silent: true })).catch(() => {});
+      }
+      if (t.id === 'opt-vpxmedia_mirror_popper' || t.id === 'opt-vpxmedia_convert_for_popper' || t.id === 'set-source_popper_media') {
+        syncSettingsToServer({ force: true }).then(() => loadVpxMediaStatus({ silent: true })).catch(() => {});
       }
       if (t.closest('#settings-shared-paths-panel') || t.closest('#settings-108-details')) {
         refreshPathStatuses();
@@ -2087,6 +2098,7 @@
       renderMediaHardlinkIssue(res);
       markSettingsDirty(true);
       loadDofStatus({ silent: true }).catch(() => {});
+      loadVpxMediaStatus({ silent: true }).catch(() => {});
       showBanner(successMsg || 'Auto-detection complete. Review paths below and click Save Settings.', 'ok');
     } catch (err) {
       showBanner(err.message, 'err');
@@ -2123,6 +2135,7 @@
       }
       markSettingsDirty(false);
       loadDofStatus({ silent: true }).catch(() => {});
+      loadVpxMediaStatus({ silent: true }).catch(() => {});
       showBanner('Loaded settings from ' + (res.config_path || cfgPath), 'ok');
     } catch (err) {
       showBanner(err.message, 'err');
@@ -2158,6 +2171,7 @@
       renderMediaHardlinkIssue(appState);
       markSettingsDirty(false);
       loadDofStatus({ silent: true }).catch(() => {});
+      loadVpxMediaStatus({ silent: true }).catch(() => {});
       showBanner('Saved settings to ' + (res.saved || cfgPath), 'ok');
     } catch (err) {
       showBanner(err.message, 'err');
@@ -2859,6 +2873,12 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
       }
       if (document.getElementById('dof-confirm-modal')?.classList.contains('open')) {
         closeDofConfirmModal();
+      }
+      if (document.getElementById('vpxmedia-picker-modal')?.classList.contains('open')) {
+        closeVpxMediaPickerModal();
+      }
+      if (document.getElementById('vpxmedia-bulk-modal')?.classList.contains('open')) {
+        closeVpxMediaBulkModal();
       }
       const dmdModal = document.getElementById('m109-dmd-pos-modal');
       if (dmdModal && dmdModal.classList.contains('open')) {
@@ -3736,7 +3756,7 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
     Object.entries(bgP).forEach(([k, v]) => prioBits.push(`BG.${k}=${v}`));
     const prioText = prioBits.length ? prioBits.join(' · ') : 'Inherits global VPinballX.ini priorities';
 
-    let quickBtns = `<button type="button" class="btn-sm" id="insp-btn-metadata">Metadata&hellip;</button> <button type="button" class="btn-sm" id="insp-btn-rename-folder">Rename Folder&hellip;</button> <button type="button" class="btn-sm" id="insp-btn-sync-media">Sync Media&hellip;</button>`;
+    let quickBtns = `<button type="button" class="btn-sm" id="insp-btn-metadata">Metadata&hellip;</button> <button type="button" class="btn-sm" id="insp-btn-rename-folder">Rename Folder&hellip;</button> <button type="button" class="btn-sm" id="insp-btn-sync-media">Sync Media&hellip;</button> <button type="button" class="btn-sm" id="insp-btn-vpxmedia">VPinPlay Media&hellip;</button>`;
     if (tbl.b2s_overlay_state === 'active') {
       quickBtns += ` <button type="button" class="btn-sm" id="insp-btn-b2s-rm">Remove B2S Overlay&hellip;</button>`;
     } else if (tbl.b2s_overlay_state === 'eligible' || tbl.b2s_overlay_state === 'needs_reapply') {
@@ -4141,6 +4161,9 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
     });
     panel.querySelector('#insp-btn-sync-media')?.addEventListener('click', () => {
       openMediaSyncModal([tbl.stem]);
+    });
+    panel.querySelector('#insp-btn-vpxmedia')?.addEventListener('click', () => {
+      openVpxMediaPickerModal(tbl);
     });
     panel.querySelector('#insp-btn-delete-table')?.addEventListener('click', () => {
       openDelete109Modal([tbl.folder_name || tbl.stem]);
@@ -4797,6 +4820,10 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
         const stems = targets.map((t) => t.stem);
         if (!stems.length) return;
         openM109Preview('Sync Popper Media & .info Files', `Target: ${stems.length} 10.9 table(s).`, '/api/manage109/sync-media', { stems, update_media: true, skip_menu_media: false, title_sort_style: getTitleSortStyle(), hardlink_media: Boolean(collectOptions().hardlink_media) }, false);
+      } else if (act === 'vpxmedia-bulk-fill') {
+        const stems = targets.map((t) => t.folder_name || t.stem);
+        if (!stems.length) { showBanner('No tables targeted for VPinPlay Media bulk fill.', 'info'); return; }
+        openVpxMediaBulkModal(stems);
       } else if (act === 'bulk-rename-tables') {
         const stems = targets.map((t) => t.folder_name || t.stem);
         if (!stems.length) { showBanner('No tables targeted for rename.', 'info'); return; }
@@ -12413,6 +12440,1061 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
     renderDofUI(dofStatus);
   });
   document.getElementById('btn-dof-key-clear')?.addEventListener('click', clearDofKey);
+
+  // ---- VPinPlay Media (media.vpinplay.com) Settings, Per-Table Picker & Bulk Fill ----
+  const VPXMEDIA_DEFAULT_STD_TYPES = [
+    'Wheel', 'Logo', 'GameInfo', 'GameHelp',
+    'Audio', 'AudioLaunch', 'Loading', 'Topper',
+    'RealDMD', 'RealColorDMD', 'Other',
+  ];
+  const VPXMEDIA_DEFAULT_BULK_TYPES = [
+    'Wheel', 'Logo', 'GameInfo', 'GameHelp',
+    'Audio', 'AudioLaunch', 'Loading',
+  ];
+
+  function getVpxMediaApiKey() {
+    const el = document.getElementById('opt-vpxmedia_api_key');
+    return el ? el.value.trim() : '';
+  }
+
+  function clearVpxMediaApiKeyInput() {
+    const el = document.getElementById('opt-vpxmedia_api_key');
+    if (el) el.value = '';
+  }
+
+  function fmtVpxMediaUser(userVal) {
+    if (!userVal) return '';
+    let raw = '';
+    if (typeof userVal === 'string') {
+      raw = userVal.trim();
+    } else if (typeof userVal === 'object') {
+      raw = String(userVal.username || userVal.handle || userVal.name || userVal.user || '').trim();
+    }
+    if (!raw) return '';
+    return raw.startsWith('@') ? raw : `@${raw}`;
+  }
+
+  function focusSettingsVpxMediaBox(opts = {}) {
+    switchTab('settings');
+    const box = document.getElementById('settings-vpxmedia-box');
+    if (box) {
+      box.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      box.classList.add('dof-box-highlight');
+      setTimeout(() => box.classList.remove('dof-box-highlight'), 2000);
+    }
+    if (opts.bannerText) {
+      showBanner(opts.bannerText, opts.bannerKind || 'info');
+    }
+    setTimeout(() => {
+      if (opts.focusKey) {
+        const keyInput = document.getElementById('opt-vpxmedia_api_key');
+        const keyRow = document.getElementById('vpxmedia-key-input-row');
+        if (keyInput && keyRow && keyRow.style.display !== 'none') {
+          keyInput.focus();
+        }
+      }
+    }, 220);
+  }
+
+  function renderVpxMediaUI(status, opts = {}) {
+    const st = status || vpxMediaStatus || {};
+    const isVerifying = Boolean(opts.verifying);
+    const isClearing = Boolean(opts.clearing);
+    const silent = ('silent' in opts) ? Boolean(opts.silent) : vpxMediaLastSilent;
+
+    const statusBadge = document.getElementById('settings-vpxmedia-status');
+    const keyBadge = document.getElementById('vpxmedia-key-badge');
+    const changeBtn = document.getElementById('btn-vpxmedia-key-change');
+    const clearBtn = document.getElementById('btn-vpxmedia-key-clear');
+    const inputRow = document.getElementById('vpxmedia-key-input-row');
+    const applyBtn = document.getElementById('btn-vpxmedia-key-apply');
+    const cancelBtn = document.getElementById('btn-vpxmedia-key-cancel');
+    const hintEl = document.getElementById('settings-vpxmedia-hint');
+
+    const hasKey = Boolean(st.has_vpxmedia_api_key);
+    const showInput = !hasKey || vpxMediaEditingKey;
+    const userHandle = fmtVpxMediaUser(st.vpxmedia_user);
+
+    if (inputRow) {
+      inputRow.style.display = showInput ? '' : 'none';
+    }
+    if (keyBadge) {
+      if (!showInput) {
+        const src = String(st.vpxmedia_api_key_source || '').toLowerCase();
+        const hasKeyErr = Boolean(st.vpxmedia_key_error);
+        const userTag = userHandle ? ` (${userHandle})` : '';
+        if (hasKeyErr) {
+          keyBadge.className = 'badge b-warn';
+          keyBadge.textContent = src === 'config'
+            ? 'Saved API key failed verification'
+            : (src === 'env' ? 'VPXMEDIA_API_KEY env key failed verification' : 'API key failed verification');
+        } else {
+          keyBadge.className = 'badge b-ok';
+          if (src === 'config') {
+            keyBadge.textContent = `API key saved in migrate_vpx109.ini${userTag}`;
+          } else if (src === 'env') {
+            keyBadge.textContent = `API key from VPXMEDIA_API_KEY env${userTag}`;
+          } else {
+            keyBadge.textContent = `API key set (session)${userTag}`;
+          }
+        }
+        keyBadge.style.display = 'inline-block';
+      } else {
+        keyBadge.style.display = 'none';
+      }
+    }
+    if (changeBtn) {
+      changeBtn.style.display = (!showInput) ? '' : 'none';
+      changeBtn.disabled = vpxMediaBusy;
+    }
+    if (clearBtn) {
+      clearBtn.style.display = (!showInput) ? '' : 'none';
+      clearBtn.disabled = vpxMediaBusy;
+    }
+    if (cancelBtn) {
+      cancelBtn.style.display = (hasKey && vpxMediaEditingKey) ? '' : 'none';
+      cancelBtn.disabled = vpxMediaBusy;
+    }
+    if (applyBtn) {
+      applyBtn.disabled = vpxMediaBusy || isVerifying;
+      applyBtn.textContent = isVerifying ? 'Verifying\u2026' : 'Set Key';
+    }
+
+    if (statusBadge) {
+      if (isVerifying) {
+        statusBadge.className = 'badge b-empty';
+        statusBadge.textContent = 'Verifying key\u2026';
+      } else if (isClearing) {
+        statusBadge.className = 'badge b-empty';
+        statusBadge.textContent = 'Clearing\u2026';
+      } else if (st.vpxmedia_key_error) {
+        statusBadge.className = 'badge b-warn';
+        statusBadge.textContent = 'Key error';
+      } else if (hasKey && userHandle) {
+        statusBadge.className = 'badge b-ok';
+        statusBadge.textContent = `Verified (${userHandle})`;
+      } else if (hasKey) {
+        statusBadge.className = 'badge b-ok';
+        statusBadge.textContent = 'Configured';
+      } else {
+        statusBadge.className = 'badge b-empty';
+        statusBadge.textContent = 'Not configured';
+      }
+    }
+
+    if (hintEl) {
+      hintEl.classList.remove('is-err');
+      if (isVerifying) {
+        hintEl.textContent = 'Verifying API key against media.vpinplay.com\u2026';
+      } else if (isClearing) {
+        hintEl.textContent = 'Clearing VPinPlay Media API key\u2026';
+      } else if (st.vpxmedia_key_error && (!silent || hasKey)) {
+        hintEl.classList.add('is-err');
+        hintEl.textContent = `VPinPlay Media API key error: ${st.vpxmedia_key_error}`;
+      } else {
+        const parts = [];
+        if (st.has_popper_media && st.popper_media_dir) {
+          parts.push(`Popper POPMedia: <code>${esc(st.popper_media_dir)}</code>`);
+        } else if ('has_popper_media' in st && !st.has_popper_media) {
+          parts.push('Popper POPMedia: <span class="muted">not configured</span>');
+        }
+        if ('has_ffmpeg' in st) {
+          parts.push(st.has_ffmpeg ? 'FFmpeg: ready' : 'FFmpeg: <span class="muted">not found (.webp/.webm conversion unavailable)</span>');
+        }
+        const cacheTables = Number(st.library_cache_tables || 0);
+        if (cacheTables > 0) {
+          const fetchedStr = fmtDofTimestamp(st.library_cache_fetched_at);
+          parts.push(`Cached library: ${cacheTables} table${cacheTables === 1 ? '' : 's'}${fetchedStr ? ` (${esc(fetchedStr)})` : ''}`);
+        }
+        parts.push('Use <strong>VPinPlay Media&hellip;</strong> in the table Inspector or <strong>More &#9662; &rarr; Fill Missing from VPinPlay&hellip;</strong> on the <strong>Manage 10.9</strong> tab.');
+        hintEl.innerHTML = parts.join(' &middot; ');
+      }
+    }
+  }
+
+  async function loadVpxMediaStatus(opts = {}) {
+    const silent = opts.silent !== false;
+    try {
+      const st = await api('/api/vpxmedia/status');
+      vpxMediaStatus = st;
+      const savedOpts = (appState && appState.options) || {};
+      if (!('save_vpxmedia_api_key' in savedOpts) && 'save_vpxmedia_api_key' in st) {
+        const el = document.getElementById('opt-save_vpxmedia_api_key');
+        if (el) el.checked = Boolean(st.save_vpxmedia_api_key);
+      }
+      if (!('vpxmedia_mirror_popper' in savedOpts) && 'vpxmedia_mirror_popper' in st) {
+        const el = document.getElementById('opt-vpxmedia_mirror_popper');
+        if (el) el.checked = Boolean(st.vpxmedia_mirror_popper);
+      }
+      if (!('vpxmedia_convert_for_popper' in savedOpts) && 'vpxmedia_convert_for_popper' in st) {
+        const el = document.getElementById('opt-vpxmedia_convert_for_popper');
+        if (el) el.checked = Boolean(st.vpxmedia_convert_for_popper);
+      }
+      renderVpxMediaUI(st, { silent });
+      return st;
+    } catch (_err) {
+      if (!silent) {
+        renderVpxMediaUI(vpxMediaStatus, { silent: false });
+      }
+      return null;
+    }
+  }
+
+  async function applyVpxMediaKey() {
+    if (vpxMediaBusy) return;
+    const key = getVpxMediaApiKey();
+    if (!key) {
+      showBanner('Enter your VPinPlay Media API key first.', 'warn');
+      document.getElementById('opt-vpxmedia_api_key')?.focus();
+      return;
+    }
+    vpxMediaBusy = true;
+    vpxMediaLastSilent = false;
+    renderVpxMediaUI(vpxMediaStatus, { verifying: true, silent: false });
+    const saveToConfig = Boolean((document.getElementById('opt-save_vpxmedia_api_key') || {}).checked);
+    try {
+      const res = await api('/api/vpxmedia/api-key', {
+        method: 'POST',
+        body: JSON.stringify({ api_key: key, save_to_config: saveToConfig, clear: false }),
+      });
+      clearVpxMediaApiKeyInput();
+      vpxMediaEditingKey = false;
+      vpxMediaStatus = res;
+      vpxMediaBusy = false;
+      renderVpxMediaUI(res, { verifying: false, silent: false });
+      const userHandle = fmtVpxMediaUser(res && res.vpxmedia_user);
+      const userNote = userHandle ? ` (${userHandle})` : '';
+      if (res && res.vpxmedia_api_key_source === 'config') {
+        showBanner(`VPinPlay Media API key verified${userNote} and saved to migrate_vpx109.ini.`, 'ok');
+      } else {
+        showBanner(`VPinPlay Media API key verified${userNote} and set for this session.`, 'ok');
+      }
+    } catch (err) {
+      vpxMediaBusy = false;
+      vpxMediaEditingKey = true;
+      renderVpxMediaUI(Object.assign({}, vpxMediaStatus || {}, { vpxmedia_key_error: err.message }), { verifying: false, silent: false });
+      showBanner(`VPinPlay Media API key verification failed: ${err.message}`, 'err');
+    }
+  }
+
+  async function clearVpxMediaKey() {
+    if (vpxMediaBusy) return;
+    clearVpxMediaApiKeyInput();
+    vpxMediaEditingKey = false;
+    vpxMediaBusy = true;
+    vpxMediaLastSilent = false;
+    renderVpxMediaUI(vpxMediaStatus, { clearing: true, silent: false });
+    const saveToConfig = Boolean((document.getElementById('opt-save_vpxmedia_api_key') || {}).checked);
+    try {
+      const res = await api('/api/vpxmedia/api-key', {
+        method: 'POST',
+        body: JSON.stringify({ api_key: '', save_to_config: saveToConfig, clear: true }),
+      });
+      vpxMediaStatus = res;
+      vpxMediaBusy = false;
+      renderVpxMediaUI(res, { clearing: false, silent: false });
+      showBanner('VPinPlay Media API key cleared.', 'info');
+    } catch (err) {
+      vpxMediaBusy = false;
+      renderVpxMediaUI(Object.assign({}, vpxMediaStatus || {}, { vpxmedia_key_error: err.message }), { clearing: false, silent: false });
+      showBanner(`Failed to clear VPinPlay Media API key: ${err.message}`, 'err');
+    }
+  }
+
+  document.getElementById('btn-vpxmedia-key-apply')?.addEventListener('click', applyVpxMediaKey);
+  document.getElementById('opt-vpxmedia_api_key')?.addEventListener('keydown', (ev) => {
+    if (ev.key === 'Enter') {
+      ev.preventDefault();
+      applyVpxMediaKey();
+    }
+  });
+  document.getElementById('btn-vpxmedia-key-change')?.addEventListener('click', () => {
+    vpxMediaEditingKey = true;
+    clearVpxMediaApiKeyInput();
+    renderVpxMediaUI(vpxMediaStatus);
+    document.getElementById('opt-vpxmedia_api_key')?.focus();
+  });
+  document.getElementById('btn-vpxmedia-key-cancel')?.addEventListener('click', () => {
+    vpxMediaEditingKey = false;
+    clearVpxMediaApiKeyInput();
+    renderVpxMediaUI(vpxMediaStatus);
+  });
+  document.getElementById('btn-vpxmedia-key-clear')?.addEventListener('click', clearVpxMediaKey);
+
+  async function refreshM109ScanSilent() {
+    const dest = getSettingPath('dest_tables');
+    if (!dest) return;
+    try {
+      const res = await api('/api/manage109/scan', {
+        method: 'POST',
+        body: JSON.stringify({
+          dest_tables: dest,
+          popper_media: getSettingPath('source_popper_media'),
+          popper_db: getSettingPath('source_popper_db'),
+          dmd_origin: ((document.getElementById('opt-dmd_origin') || {}).value || '').trim(),
+          cabinet_profile: getCabinetProfile(),
+          force_full: false,
+          async: false,
+        }),
+      });
+      if (res && Array.isArray(res.tables)) {
+        renderM109Table(res);
+      }
+    } catch (_err) {
+      // Non-fatal background refresh
+    }
+  }
+
+  // ---- Per-Table VPinPlay Media Picker Modal ----
+  let vxmPickerCtx = {
+    tbl: null,
+    folderName: '',
+    vpsId: '',
+    tables: [],
+    activeIdx: 0,
+    more: false,
+    localByType: {},
+    hasFfmpeg: true,
+    hasPopperMedia: true,
+    loading: false,
+    installing: false,
+  };
+
+  function setVxmStatusBanner(elId, msg, kind) {
+    const el = document.getElementById(elId);
+    if (!el) return;
+    if (!msg) {
+      el.style.display = 'none';
+      el.textContent = '';
+      el.className = 'vxm-status-banner';
+      return;
+    }
+    el.className = `vxm-status-banner is-${kind || 'info'}`;
+    el.textContent = msg;
+    el.style.display = 'block';
+  }
+
+  function pauseVxmMediaPreviews() {
+    const modal = document.getElementById('vpxmedia-picker-modal');
+    if (!modal) return;
+    modal.querySelectorAll('video, audio').forEach((m) => {
+      try { m.pause(); } catch (_e) {}
+    });
+  }
+
+  function closeVpxMediaPickerModal() {
+    if (vxmPickerCtx.installing) return;
+    pauseVxmMediaPreviews();
+    document.getElementById('vpxmedia-picker-modal')?.classList.remove('open');
+  }
+
+  function vxmHasLocalSlot(localByType, mediaType) {
+    if (!localByType || typeof localByType !== 'object') return false;
+    const val = localByType[mediaType];
+    if (Array.isArray(val)) return val.length > 0;
+    if (typeof val === 'number') return val > 0;
+    return Boolean(val);
+  }
+
+  function renderVpxMediaPickerBody() {
+    const matchesEl = document.getElementById('vpxmedia-picker-matches');
+    const bodyEl = document.getElementById('vpxmedia-picker-body');
+    if (!bodyEl) return;
+
+    pauseVxmMediaPreviews();
+
+    const list = vxmPickerCtx.tables || [];
+    if (!list.length) {
+      if (matchesEl) {
+        matchesEl.style.display = 'none';
+        matchesEl.innerHTML = '';
+      }
+      bodyEl.innerHTML = '<div class="muted" style="padding:20px; text-align:center;">No matching VPinPlay Media tables found. Try a custom search above (e.g. table title or VPS ID).</div>';
+      return;
+    }
+
+    if (vxmPickerCtx.activeIdx < 0 || vxmPickerCtx.activeIdx >= list.length) {
+      vxmPickerCtx.activeIdx = 0;
+    }
+
+    if (matchesEl) {
+      if (list.length > 1 || vxmPickerCtx.more) {
+        const pillsHtml = list.map((t, idx) => {
+          const mediaMap = (t && t.media) || {};
+          const cnt = Object.values(mediaMap).reduce((acc, arr) => acc + (Array.isArray(arr) ? arr.length : 0), 0);
+          const vpsPart = t.vps_id ? ` [${t.vps_id}]` : '';
+          return `<button type="button" class="pill ${idx === vxmPickerCtx.activeIdx ? 'active' : ''}" data-vxm-match-idx="${idx}">${esc(t.name || t.folder || `Match ${idx + 1}`)}${esc(vpsPart)} (${cnt})</button>`;
+        }).join('');
+        const moreNote = vxmPickerCtx.more
+          ? '<span class="muted" style="font-size:11.5px;">Showing top matches &mdash; refine search for more</span>'
+          : '';
+        matchesEl.innerHTML = pillsHtml + moreNote;
+        matchesEl.style.display = 'flex';
+        matchesEl.querySelectorAll('[data-vxm-match-idx]').forEach((btn) => {
+          btn.addEventListener('click', () => {
+            vxmPickerCtx.activeIdx = Number(btn.dataset.vxmMatchIdx) || 0;
+            renderVpxMediaPickerBody();
+          });
+        });
+      } else {
+        matchesEl.style.display = 'none';
+        matchesEl.innerHTML = '';
+      }
+    }
+
+    const activeTbl = list[vxmPickerCtx.activeIdx];
+    const mediaMap = (activeTbl && activeTbl.media && typeof activeTbl.media === 'object') ? activeTbl.media : {};
+    const stdOrder = (vpxMediaStatus && Array.isArray(vpxMediaStatus.standard_types) && vpxMediaStatus.standard_types.length)
+      ? vpxMediaStatus.standard_types
+      : VPXMEDIA_DEFAULT_STD_TYPES;
+    const orderedTypes = [];
+    for (const st of stdOrder) {
+      if (Array.isArray(mediaMap[st]) && mediaMap[st].length) orderedTypes.push(st);
+    }
+    for (const k of Object.keys(mediaMap)) {
+      if (!orderedTypes.includes(k) && Array.isArray(mediaMap[k]) && mediaMap[k].length) {
+        orderedTypes.push(k);
+      }
+    }
+
+    if (!orderedTypes.length) {
+      bodyEl.innerHTML = `<div class="muted" style="padding:20px; text-align:center;">Matched library entry <strong>${esc(activeTbl.name || activeTbl.folder || '')}</strong> has no media files listed.</div>`;
+      return;
+    }
+
+    const matchHdr = `
+      <div class="row" style="justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap; padding:0 2px;">
+        <div style="font-size:12.5px;">
+          <strong>${esc(activeTbl.name || activeTbl.folder || '')}</strong>
+          ${activeTbl.vps_id ? ` <span class="badge b-popper">VPS: ${esc(activeTbl.vps_id)}</span>` : ''}
+          ${activeTbl.folder && activeTbl.folder !== activeTbl.name ? ` <span class="muted">(${esc(activeTbl.folder)})</span>` : ''}
+        </div>
+        <span class="muted" style="font-size:11.5px;">${orderedTypes.length} media type${orderedTypes.length === 1 ? '' : 's'}</span>
+      </div>
+    `;
+
+    const sectionsHtml = orderedTypes.map((mType) => {
+      const items = mediaMap[mType] || [];
+      const hasLocal = vxmHasLocalSlot(vxmPickerCtx.localByType, mType);
+      const hasInstalled = items.some((it) => Boolean(it && it.installed));
+      const slotHasExisting = hasLocal || hasInstalled;
+      const localBadge = hasLocal
+        ? '<span class="badge b-empty">Local file present</span>'
+        : '<span class="muted" style="font-size:11.5px;">Empty slot</span>';
+
+      const cardsHtml = items.map((item, itemIdx) => {
+        const kind = String(item.kind || '').toLowerCase();
+        let previewHtml = '';
+        if (kind === 'image') {
+          previewHtml = `<div class="vxm-preview"><img src="${esc(item.url || '')}" alt="${esc(item.name || mType)}" loading="lazy"></div>`;
+        } else if (kind === 'video') {
+          previewHtml = `<div class="vxm-preview"><video src="${esc(item.url || '')}" muted loop playsinline controls preload="metadata"></video></div>`;
+        } else if (kind === 'audio') {
+          previewHtml = `<div class="vxm-preview is-audio"><audio src="${esc(item.url || '')}" controls preload="none"></audio></div>`;
+        } else {
+          previewHtml = `<div class="vxm-preview"><div class="vxm-preview-empty">${esc(item.kind || 'File')}</div></div>`;
+        }
+
+        const badges = [];
+        if (item.main) {
+          badges.push('<span class="badge b-popper">Main</span>');
+        } else if (item.alt) {
+          const altLbl = (typeof item.alt === 'number' || /^\d+$/.test(String(item.alt))) ? `ALT-${item.alt}` : 'ALT';
+          badges.push(`<span class="badge b-empty">${esc(altLbl)}</span>`);
+        }
+        const tags = Array.isArray(item.tags) ? item.tags : [];
+        if (tags.some((tg) => String(tg).toLowerCase() === 'animated')) {
+          badges.push('<span class="badge b-warn">Animated</span>');
+        }
+        if (item.installed) {
+          badges.push('<span class="badge b-ok">Installed</span>');
+        }
+
+        const btnLabel = item.installed
+          ? 'Reinstall'
+          : (slotHasExisting ? 'Replace' : 'Install');
+        const btnCls = item.installed ? 'btn-sm' : 'btn-primary btn-sm';
+        const sizeText = item.size ? fmtBytes(item.size) : '';
+
+        return `
+          <div class="vxm-card ${item.installed ? 'is-installed' : ''}">
+            ${previewHtml}
+            <div class="vxm-card-body">
+              <div class="vxm-card-badges">${badges.join('')}</div>
+              <div class="vxm-card-name" title="${esc(item.name || '')}">${esc(item.name || mType)}</div>
+              <div class="vxm-card-foot">
+                <span class="vxm-card-size">${esc(sizeText)}</span>
+                <button type="button" class="${btnCls} vxm-install-btn" data-vxm-type="${esc(mType)}" data-vxm-idx="${itemIdx}" ${vxmPickerCtx.installing ? 'disabled' : ''}>${esc(btnLabel)}</button>
+              </div>
+            </div>
+          </div>
+        `;
+      }).join('');
+
+      return `
+        <section class="vxm-type-section">
+          <div class="vxm-type-hdr">
+            <h4>${esc(mType)} <span class="muted" style="font-weight:400;">(${items.length})</span></h4>
+            ${localBadge}
+          </div>
+          <div class="vxm-grid">${cardsHtml}</div>
+        </section>
+      `;
+    }).join('');
+
+    bodyEl.innerHTML = matchHdr + sectionsHtml;
+    bodyEl.querySelectorAll('.vxm-install-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const mType = btn.dataset.vxmType;
+        const idx = Number(btn.dataset.vxmIdx);
+        installVpxMediaPickerItem(mType, idx, btn);
+      });
+    });
+  }
+
+  async function installVpxMediaPickerItem(mediaType, itemIdx, btnEl) {
+    if (vxmPickerCtx.installing) return;
+    const list = vxmPickerCtx.tables || [];
+    const activeTbl = list[vxmPickerCtx.activeIdx];
+    const items = activeTbl && activeTbl.media && activeTbl.media[mediaType];
+    const item = Array.isArray(items) ? items[itemIdx] : null;
+    if (!item) return;
+
+    const mirrorToPopper = Boolean(document.getElementById('vpxmedia-picker-mirror')?.checked);
+    const convertForPopper = Boolean(document.getElementById('vpxmedia-picker-convert')?.checked);
+
+    vxmPickerCtx.installing = true;
+    const origText = btnEl ? btnEl.textContent : 'Install';
+    document.querySelectorAll('#vpxmedia-picker-body .vxm-install-btn').forEach((b) => { b.disabled = true; });
+    if (btnEl) btnEl.textContent = 'Installing\u2026';
+    setVxmStatusBanner('vpxmedia-picker-status', `Downloading & installing ${mediaType} (${item.name || 'file'})\u2026`, 'info');
+
+    try {
+      const res = await api('/api/vpxmedia/install-item', {
+        method: 'POST',
+        body: JSON.stringify({
+          folder_name: vxmPickerCtx.folderName,
+          media_type: mediaType,
+          url: item.url,
+          size: item.size,
+          sha1: item.sha1,
+          source_name: item.name,
+          mirror_to_popper: mirrorToPopper,
+          convert_for_popper: convertForPopper,
+        }),
+      });
+      const itRes = (res && res.item) || {};
+      item.installed = true;
+      if (!vxmHasLocalSlot(vxmPickerCtx.localByType, mediaType)) {
+        vxmPickerCtx.localByType = Object.assign({}, vxmPickerCtx.localByType || {}, {
+          [mediaType]: [itRes.dest_path || item.name || mediaType],
+        });
+      }
+      const notes = [];
+      if (itRes.converted && itRes.converted_from && itRes.final_ext) {
+        notes.push(`converted ${itRes.converted_from} -> ${itRes.final_ext} for Popper`);
+      } else if (itRes.converted) {
+        notes.push('converted for Popper');
+      }
+      if (itRes.popper_path) notes.push('mirrored to POPMedia');
+      if (itRes.backed_up) notes.push('previous file backed up');
+      const noteStr = notes.length ? ` (${notes.join(', ')})` : '';
+      setVxmStatusBanner('vpxmedia-picker-status', `Installed ${mediaType}: ${item.name || ''}${noteStr}.`, 'ok');
+      vxmPickerCtx.installing = false;
+      renderVpxMediaPickerBody();
+      refreshM109ScanSilent();
+    } catch (err) {
+      vxmPickerCtx.installing = false;
+      document.querySelectorAll('#vpxmedia-picker-body .vxm-install-btn').forEach((b) => { b.disabled = false; });
+      if (btnEl) btnEl.textContent = origText;
+      setVxmStatusBanner('vpxmedia-picker-status', `Install failed: ${err.message}`, 'err');
+    }
+  }
+
+  async function runVpxMediaTableSearch(queryStr) {
+    if (vxmPickerCtx.loading) return;
+    const bodyEl = document.getElementById('vpxmedia-picker-body');
+    const matchesEl = document.getElementById('vpxmedia-picker-matches');
+    const searchBtn = document.getElementById('btn-vpxmedia-picker-search');
+    const envNoteEl = document.getElementById('vpxmedia-picker-env-note');
+
+    vxmPickerCtx.loading = true;
+    if (searchBtn) { searchBtn.disabled = true; searchBtn.textContent = 'Searching\u2026'; }
+    if (matchesEl) { matchesEl.style.display = 'none'; matchesEl.innerHTML = ''; }
+    if (bodyEl) bodyEl.innerHTML = '<div class="muted" style="padding:20px; text-align:center;">Searching VPinPlay Media library&hellip;</div>';
+    setVxmStatusBanner('vpxmedia-picker-status', '', 'info');
+
+    try {
+      const res = await api('/api/vpxmedia/table-search', {
+        method: 'POST',
+        body: JSON.stringify({
+          folder_name: vxmPickerCtx.folderName,
+          vps_id: vxmPickerCtx.vpsId,
+          query: queryStr || '',
+        }),
+      });
+      vxmPickerCtx.tables = Array.isArray(res.tables) ? res.tables : [];
+      vxmPickerCtx.activeIdx = 0;
+      vxmPickerCtx.more = Boolean(res.more);
+      vxmPickerCtx.localByType = res.local_by_type || {};
+      if ('has_ffmpeg' in res) vxmPickerCtx.hasFfmpeg = Boolean(res.has_ffmpeg);
+      if ('has_popper_media' in res) vxmPickerCtx.hasPopperMedia = Boolean(res.has_popper_media);
+
+      if (envNoteEl) {
+        const notes = [];
+        if (!vxmPickerCtx.hasPopperMedia) notes.push('Popper POPMedia not configured');
+        if (!vxmPickerCtx.hasFfmpeg) notes.push('FFmpeg not found (conversion skipped)');
+        envNoteEl.textContent = notes.join(' \u00B7 ');
+      }
+      renderVpxMediaPickerBody();
+    } catch (err) {
+      if (bodyEl) bodyEl.innerHTML = '';
+      setVxmStatusBanner('vpxmedia-picker-status', `Search failed: ${err.message}`, 'err');
+    } finally {
+      vxmPickerCtx.loading = false;
+      if (searchBtn) { searchBtn.disabled = false; searchBtn.textContent = 'Search'; }
+    }
+  }
+
+  async function openVpxMediaPickerModal(tbl) {
+    if (!tbl) return;
+    if (!vpxMediaStatus) {
+      await loadVpxMediaStatus({ silent: true });
+    }
+    const st = vpxMediaStatus || {};
+    const folderName = tbl.folder_name || tbl.stem || '';
+    const vs = tbl.vps_status || {};
+    const vpsId = (vs.vps_id || '').trim();
+    const dispName = m109DisplayName(tbl);
+
+    vxmPickerCtx = {
+      tbl,
+      folderName,
+      vpsId,
+      tables: [],
+      activeIdx: 0,
+      more: false,
+      localByType: {},
+      hasFfmpeg: ('has_ffmpeg' in st) ? Boolean(st.has_ffmpeg) : true,
+      hasPopperMedia: ('has_popper_media' in st) ? Boolean(st.has_popper_media) : true,
+      loading: false,
+      installing: false,
+    };
+
+    const subEl = document.getElementById('vpxmedia-picker-sub');
+    const badgesEl = document.getElementById('vpxmedia-picker-badges');
+    const nokeyEl = document.getElementById('vpxmedia-picker-nokey');
+    const controlsEl = document.getElementById('vpxmedia-picker-controls');
+    const matchesEl = document.getElementById('vpxmedia-picker-matches');
+    const bodyEl = document.getElementById('vpxmedia-picker-body');
+    const qEl = document.getElementById('vpxmedia-picker-query');
+    const mirrorChk = document.getElementById('vpxmedia-picker-mirror');
+    const convertChk = document.getElementById('vpxmedia-picker-convert');
+    const envNoteEl = document.getElementById('vpxmedia-picker-env-note');
+
+    if (subEl) subEl.textContent = `Table folder: ${folderName}`;
+    if (badgesEl) {
+      badgesEl.innerHTML = vpsId
+        ? `<span class="badge b-popper">VPS: ${esc(vpsId)}</span>`
+        : '<span class="badge b-warn">Unlinked (no VPS ID)</span>';
+    }
+
+    const optMirror = document.getElementById('opt-vpxmedia_mirror_popper');
+    const optConvert = document.getElementById('opt-vpxmedia_convert_for_popper');
+    if (mirrorChk) mirrorChk.checked = optMirror ? Boolean(optMirror.checked) : Boolean(st.vpxmedia_mirror_popper ?? true);
+    if (convertChk) convertChk.checked = optConvert ? Boolean(optConvert.checked) : Boolean(st.vpxmedia_convert_for_popper ?? true);
+    if (qEl) {
+      qEl.value = '';
+      qEl.placeholder = `Search VPinPlay Media library (e.g. ${vs.game_name || dispName || folderName})...`;
+    }
+    if (envNoteEl) {
+      const notes = [];
+      if (!vxmPickerCtx.hasPopperMedia) notes.push('Popper POPMedia not configured');
+      if (!vxmPickerCtx.hasFfmpeg) notes.push('FFmpeg not found (conversion skipped)');
+      envNoteEl.textContent = notes.join(' \u00B7 ');
+    }
+
+    setVxmStatusBanner('vpxmedia-picker-status', '', 'info');
+    if (matchesEl) { matchesEl.style.display = 'none'; matchesEl.innerHTML = ''; }
+    if (bodyEl) bodyEl.innerHTML = '';
+
+    const hasKey = Boolean(st.has_vpxmedia_api_key);
+    if (nokeyEl) nokeyEl.style.display = hasKey ? 'none' : 'flex';
+    if (controlsEl) controlsEl.style.display = hasKey ? '' : 'none';
+
+    document.getElementById('vpxmedia-picker-modal')?.classList.add('open');
+
+    if (hasKey) {
+      runVpxMediaTableSearch('');
+    }
+  }
+
+  document.getElementById('btn-vpxmedia-picker-close')?.addEventListener('click', closeVpxMediaPickerModal);
+  document.getElementById('vpxmedia-picker-modal')?.addEventListener('click', (ev) => {
+    if (ev.target && ev.target.id === 'vpxmedia-picker-modal') closeVpxMediaPickerModal();
+  });
+  document.getElementById('btn-vpxmedia-picker-goto-settings')?.addEventListener('click', () => {
+    closeVpxMediaPickerModal();
+    focusSettingsVpxMediaBox({ focusKey: true });
+  });
+  document.getElementById('btn-vpxmedia-picker-search')?.addEventListener('click', () => {
+    const q = (document.getElementById('vpxmedia-picker-query')?.value || '').trim();
+    runVpxMediaTableSearch(q);
+  });
+  document.getElementById('vpxmedia-picker-query')?.addEventListener('keydown', (ev) => {
+    if (ev.key === 'Enter') {
+      ev.preventDefault();
+      const q = (ev.currentTarget.value || '').trim();
+      runVpxMediaTableSearch(q);
+    }
+  });
+
+  // ---- Bulk Fill Missing from VPinPlay Modal ----
+  let vxmBulkCtx = {
+    stems: [],
+    plan: null,
+    selectedIds: new Set(),
+    planning: false,
+    executing: false,
+  };
+
+  function closeVpxMediaBulkModal() {
+    if (vxmBulkCtx.executing) return;
+    document.getElementById('vpxmedia-bulk-modal')?.classList.remove('open');
+  }
+
+  function renderVpxMediaBulkTypeCheckboxes(checkedSet) {
+    const container = document.getElementById('vpxmedia-bulk-types');
+    if (!container) return;
+    const st = vpxMediaStatus || {};
+    const stdTypes = (Array.isArray(st.standard_types) && st.standard_types.length)
+      ? st.standard_types
+      : VPXMEDIA_DEFAULT_STD_TYPES;
+    const defTypes = new Set(
+      (Array.isArray(st.bulk_default_types) && st.bulk_default_types.length)
+        ? st.bulk_default_types
+        : VPXMEDIA_DEFAULT_BULK_TYPES
+    );
+    const activeSet = checkedSet || defTypes;
+    container.innerHTML = stdTypes.map((t) => {
+      const checked = activeSet.has(t) ? 'checked' : '';
+      return `<label class="vxm-type-chk"><input type="checkbox" class="vxm-bulk-type-cb" value="${esc(t)}" ${checked}><span>${esc(t)}</span></label>`;
+    }).join('');
+  }
+
+  function updateVpxMediaBulkExecButton() {
+    const btn = document.getElementById('btn-vpxmedia-bulk-execute');
+    const cntEl = document.getElementById('vpxmedia-bulk-sel-count');
+    const chkAll = document.getElementById('vpxmedia-bulk-chk-all');
+    const items = (vxmBulkCtx.plan && Array.isArray(vxmBulkCtx.plan.items)) ? vxmBulkCtx.plan.items : [];
+    const selCount = items.filter((it) => vxmBulkCtx.selectedIds.has(it.id)).length;
+    if (btn) {
+      btn.disabled = vxmBulkCtx.executing || vxmBulkCtx.planning || selCount === 0;
+      btn.textContent = vxmBulkCtx.executing
+        ? 'Installing\u2026'
+        : `Download & Install Selected (${selCount})`;
+    }
+    if (cntEl) {
+      cntEl.textContent = items.length ? `${selCount} of ${items.length} selected` : '';
+    }
+    if (chkAll) {
+      chkAll.checked = items.length > 0 && selCount === items.length;
+      chkAll.indeterminate = selCount > 0 && selCount < items.length;
+    }
+  }
+
+  function renderVpxMediaBulkPlan(plan) {
+    vxmBulkCtx.plan = plan || null;
+    const items = (plan && Array.isArray(plan.items)) ? plan.items : [];
+    vxmBulkCtx.selectedIds = new Set(items.map((it) => it.id));
+
+    const sumEl = document.getElementById('vpxmedia-bulk-summary');
+    const libBadge = document.getElementById('vpxmedia-bulk-lib-badge');
+    const listBar = document.getElementById('vpxmedia-bulk-list-bar');
+    const tbody = document.getElementById('vpxmedia-bulk-tbody');
+
+    const s = (plan && plan.summary) || {};
+    if (libBadge && plan && plan.library_sync) {
+      const ls = plan.library_sync;
+      const cnt = Number(ls.tables_in_library || 0);
+      libBadge.className = 'badge b-popper';
+      libBadge.textContent = ls.not_modified
+        ? `Library cached (${cnt} tables)`
+        : `Library synced (${cnt} tables)`;
+      libBadge.style.display = 'inline-block';
+    }
+
+    if (sumEl) {
+      sumEl.innerHTML = [
+        `<span class="badge b-empty">Matched: ${Number(s.tables_matched || 0)} / ${Number(s.tables_scanned || 0)}</span>`,
+        `<span class="badge ${Number(s.tables_unlinked || 0) > 0 ? 'b-warn' : 'b-empty'}">Unlinked: ${Number(s.tables_unlinked || 0)}</span>`,
+        `<span class="badge b-ok">Add: ${Number(s.add_count || 0)}</span>`,
+        `<span class="badge b-popper">Update: ${Number(s.update_count || 0)}</span>`,
+        `<span class="badge b-empty">Skipped existing: ${Number(s.skipped_existing || 0)}</span>`,
+        `<span class="badge b-empty">Skipped custom: ${Number(s.skipped_custom || 0)}</span>`,
+        `<span class="badge b-empty">Total: ${esc(fmtBytes(s.total_bytes || 0))}</span>`,
+      ].join('');
+    }
+
+    if (listBar) listBar.style.display = items.length ? 'flex' : 'none';
+    if (tbody) {
+      if (!items.length) {
+        tbody.innerHTML = '<tr><td colspan="5" class="muted" style="text-align:center; padding:18px;">No missing or updatable media items found for the selected tables and types.</td></tr>';
+      } else {
+        tbody.innerHTML = items.map((it) => {
+          const actLbl = String(it.action || 'add').toLowerCase() === 'update' ? 'Update' : 'Add';
+          const actCls = actLbl === 'Update' ? 'b-popper' : 'b-ok';
+          const flags = [];
+          flags.push(`<span class="badge ${actCls}">${esc(actLbl)}</span>`);
+          if (it.main) {
+            flags.push('<span class="badge b-popper">Main</span>');
+          } else if (it.alt) {
+            const altLbl = (typeof it.alt === 'number' || /^\d+$/.test(String(it.alt))) ? `ALT-${it.alt}` : 'ALT';
+            flags.push(`<span class="badge b-empty">${esc(altLbl)}</span>`);
+          }
+          const tags = Array.isArray(it.tags) ? it.tags : [];
+          if (tags.some((tg) => String(tg).toLowerCase() === 'animated')) {
+            flags.push('<span class="badge b-warn">Animated</span>');
+          }
+          if (it.will_convert) {
+            flags.push('<span class="badge b-warn">Convert for Popper</span>');
+          }
+          if (it.will_mirror_popper) {
+            flags.push('<span class="badge b-popper">Mirror Popper</span>');
+          }
+          return `
+            <tr>
+              <td class="chk-col"><input type="checkbox" class="vxm-bulk-row-chk" data-vxm-item-id="${esc(it.id)}" checked></td>
+              <td>
+                <div><strong>${esc(it.title || it.folder_name || '')}</strong></div>
+                <div class="sub">${esc(it.folder_name || '')}${it.vps_id ? ` &middot; <code>${esc(it.vps_id)}</code>` : ''}</div>
+              </td>
+              <td><span class="badge b-empty">${esc(it.media_type || '')}</span></td>
+              <td>
+                <div class="row" style="gap:4px; flex-wrap:wrap; margin-bottom:3px;">${flags.join('')}</div>
+                <div class="muted" style="font-size:11.5px;"><code>${esc(it.source_name || '')}</code></div>
+              </td>
+              <td class="size-col">${esc(fmtBytes(it.size || 0))}</td>
+            </tr>
+          `;
+        }).join('');
+        tbody.querySelectorAll('.vxm-bulk-row-chk').forEach((chk) => {
+          chk.addEventListener('change', () => {
+            const id = chk.dataset.vxmItemId;
+            if (chk.checked) vxmBulkCtx.selectedIds.add(id);
+            else vxmBulkCtx.selectedIds.delete(id);
+            updateVpxMediaBulkExecButton();
+          });
+        });
+      }
+    }
+    updateVpxMediaBulkExecButton();
+  }
+
+  async function runVpxMediaBulkPlan() {
+    if (vxmBulkCtx.planning || vxmBulkCtx.executing) return;
+    const mediaTypes = Array.from(document.querySelectorAll('#vpxmedia-bulk-types .vxm-bulk-type-cb:checked')).map((el) => el.value);
+    if (!mediaTypes.length) {
+      setVxmStatusBanner('vpxmedia-bulk-status', 'Select at least one media type to fill.', 'warn');
+      return;
+    }
+
+    const animatedPolicy = document.getElementById('vpxmedia-bulk-animated')?.value || 'any';
+    const mirrorToPopper = Boolean(document.getElementById('vpxmedia-bulk-mirror')?.checked);
+    const convertForPopper = Boolean(document.getElementById('vpxmedia-bulk-convert')?.checked);
+    const updateSynced = Boolean(document.getElementById('vpxmedia-bulk-update-synced')?.checked);
+    const refreshLib = Boolean(document.getElementById('vpxmedia-bulk-refresh-lib')?.checked);
+
+    const planBtn = document.getElementById('btn-vpxmedia-bulk-plan');
+    const tbody = document.getElementById('vpxmedia-bulk-tbody');
+    const sumEl = document.getElementById('vpxmedia-bulk-summary');
+    const listBar = document.getElementById('vpxmedia-bulk-list-bar');
+
+    vxmBulkCtx.planning = true;
+    vxmBulkCtx.plan = null;
+    vxmBulkCtx.selectedIds = new Set();
+    if (planBtn) { planBtn.disabled = true; planBtn.textContent = 'Planning\u2026'; }
+    if (listBar) listBar.style.display = 'none';
+    if (sumEl) sumEl.innerHTML = '';
+    if (tbody) tbody.innerHTML = '<tr><td colspan="5" class="muted" style="text-align:center; padding:18px;">Scanning tables against VPinPlay Media library&hellip;</td></tr>';
+    setVxmStatusBanner('vpxmedia-bulk-status', '', 'info');
+    updateVpxMediaBulkExecButton();
+
+    try {
+      const res = await api('/api/vpxmedia/bulk-plan', {
+        method: 'POST',
+        body: JSON.stringify({
+          stems: vxmBulkCtx.stems,
+          media_types: mediaTypes,
+          animated_policy: animatedPolicy,
+          refresh_library: refreshLib,
+          update_previously_synced: updateSynced,
+          mirror_to_popper: mirrorToPopper,
+          convert_for_popper: convertForPopper,
+        }),
+      });
+      renderVpxMediaBulkPlan(res);
+      if (res && res.has_ffmpeg === false && convertForPopper) {
+        setVxmStatusBanner('vpxmedia-bulk-status', 'FFmpeg was not detected — .webp / .webm files will not be converted for Popper.', 'warn');
+      }
+    } catch (err) {
+      if (tbody) tbody.innerHTML = `<tr><td colspan="5" style="color:var(--err); padding:14px;">${esc(err.message)}</td></tr>`;
+      setVxmStatusBanner('vpxmedia-bulk-status', `Preview failed: ${err.message}`, 'err');
+    } finally {
+      vxmBulkCtx.planning = false;
+      if (planBtn) { planBtn.disabled = false; planBtn.textContent = 'Preview Plan'; }
+      updateVpxMediaBulkExecButton();
+    }
+  }
+
+  async function executeVpxMediaBulk() {
+    if (vxmBulkCtx.executing || vxmBulkCtx.planning) return;
+    const allItems = (vxmBulkCtx.plan && Array.isArray(vxmBulkCtx.plan.items)) ? vxmBulkCtx.plan.items : [];
+    const chosen = allItems.filter((it) => vxmBulkCtx.selectedIds.has(it.id));
+    if (!chosen.length) return;
+
+    const mirrorToPopper = Boolean(document.getElementById('vpxmedia-bulk-mirror')?.checked);
+    const convertForPopper = Boolean(document.getElementById('vpxmedia-bulk-convert')?.checked);
+    const planBtn = document.getElementById('btn-vpxmedia-bulk-plan');
+
+    vxmBulkCtx.executing = true;
+    if (planBtn) planBtn.disabled = true;
+    updateVpxMediaBulkExecButton();
+    setVxmStatusBanner('vpxmedia-bulk-status', `Downloading & installing ${chosen.length} media item(s)\u2026`, 'info');
+
+    try {
+      const res = await api('/api/vpxmedia/bulk-execute', {
+        method: 'POST',
+        body: JSON.stringify({
+          items: chosen,
+          mirror_to_popper: mirrorToPopper,
+          convert_for_popper: convertForPopper,
+        }),
+      });
+      const installed = Number(res.installed || 0);
+      const converted = Number(res.converted || 0);
+      const mirrored = Number(res.mirrored_popper || 0);
+      const failed = Number(res.failed || 0);
+      const summaryMsg = `VPinPlay Media complete — installed: ${installed}, converted: ${converted}, mirrored to Popper: ${mirrored}, failed: ${failed}.`;
+      setVxmStatusBanner('vpxmedia-bulk-status', summaryMsg, failed > 0 ? 'warn' : 'ok');
+      showBanner(summaryMsg, failed > 0 ? 'warn' : 'ok');
+      vxmBulkCtx.selectedIds.clear();
+      document.querySelectorAll('#vpxmedia-bulk-tbody .vxm-bulk-row-chk').forEach((c) => { c.checked = false; });
+      refreshM109ScanSilent();
+    } catch (err) {
+      setVxmStatusBanner('vpxmedia-bulk-status', `Bulk install failed: ${err.message}`, 'err');
+      showBanner(`VPinPlay Media bulk install failed: ${err.message}`, 'err');
+    } finally {
+      vxmBulkCtx.executing = false;
+      if (planBtn) planBtn.disabled = false;
+      updateVpxMediaBulkExecButton();
+    }
+  }
+
+  async function openVpxMediaBulkModal(stems) {
+    if (!vpxMediaStatus) {
+      await loadVpxMediaStatus({ silent: true });
+    }
+    const st = vpxMediaStatus || {};
+    vxmBulkCtx = {
+      stems: Array.isArray(stems) ? stems : [],
+      plan: null,
+      selectedIds: new Set(),
+      planning: false,
+      executing: false,
+    };
+
+    const subEl = document.getElementById('vpxmedia-bulk-sub');
+    const libBadge = document.getElementById('vpxmedia-bulk-lib-badge');
+    const nokeyEl = document.getElementById('vpxmedia-bulk-nokey');
+    const controlsEl = document.getElementById('vpxmedia-bulk-controls');
+    const listBar = document.getElementById('vpxmedia-bulk-list-bar');
+    const listWrap = document.getElementById('vpxmedia-bulk-list-wrap');
+    const sumEl = document.getElementById('vpxmedia-bulk-summary');
+    const tbody = document.getElementById('vpxmedia-bulk-tbody');
+    const mirrorChk = document.getElementById('vpxmedia-bulk-mirror');
+    const convertChk = document.getElementById('vpxmedia-bulk-convert');
+    const updateSyncedChk = document.getElementById('vpxmedia-bulk-update-synced');
+    const refreshLibChk = document.getElementById('vpxmedia-bulk-refresh-lib');
+
+    if (subEl) {
+      subEl.textContent = vxmBulkCtx.stems.length === 1
+        ? `Target: "${vxmBulkCtx.stems[0]}"`
+        : `Target: ${vxmBulkCtx.stems.length} selected/visible 10.9 table(s)`;
+    }
+    if (libBadge) {
+      const cacheTables = Number(st.library_cache_tables || 0);
+      if (cacheTables > 0) {
+        libBadge.className = 'badge b-empty';
+        libBadge.textContent = `Cached library: ${cacheTables} tables`;
+        libBadge.style.display = 'inline-block';
+      } else {
+        libBadge.style.display = 'none';
+      }
+    }
+
+    renderVpxMediaBulkTypeCheckboxes();
+    const optMirror = document.getElementById('opt-vpxmedia_mirror_popper');
+    const optConvert = document.getElementById('opt-vpxmedia_convert_for_popper');
+    if (mirrorChk) mirrorChk.checked = optMirror ? Boolean(optMirror.checked) : Boolean(st.vpxmedia_mirror_popper ?? true);
+    if (convertChk) convertChk.checked = optConvert ? Boolean(optConvert.checked) : Boolean(st.vpxmedia_convert_for_popper ?? true);
+    if (updateSyncedChk) updateSyncedChk.checked = false;
+    if (refreshLibChk) refreshLibChk.checked = false;
+
+    setVxmStatusBanner('vpxmedia-bulk-status', '', 'info');
+    if (sumEl) sumEl.innerHTML = '';
+    if (listBar) listBar.style.display = 'none';
+    if (tbody) {
+      tbody.innerHTML = '<tr><td colspan="5" class="muted" style="text-align:center; padding:18px;">Choose media types and options above, then click Preview Plan.</td></tr>';
+    }
+
+    const hasKey = Boolean(st.has_vpxmedia_api_key);
+    if (nokeyEl) nokeyEl.style.display = hasKey ? 'none' : 'flex';
+    if (controlsEl) controlsEl.style.display = hasKey ? '' : 'none';
+    if (listWrap) listWrap.style.display = hasKey ? '' : 'none';
+    updateVpxMediaBulkExecButton();
+
+    document.getElementById('vpxmedia-bulk-modal')?.classList.add('open');
+  }
+
+  document.getElementById('btn-vpxmedia-bulk-close')?.addEventListener('click', closeVpxMediaBulkModal);
+  document.getElementById('vpxmedia-bulk-modal')?.addEventListener('click', (ev) => {
+    if (ev.target && ev.target.id === 'vpxmedia-bulk-modal') closeVpxMediaBulkModal();
+  });
+  document.getElementById('btn-vpxmedia-bulk-goto-settings')?.addEventListener('click', () => {
+    closeVpxMediaBulkModal();
+    focusSettingsVpxMediaBox({ focusKey: true });
+  });
+  document.getElementById('btn-vpxmedia-bulk-types-default')?.addEventListener('click', () => {
+    renderVpxMediaBulkTypeCheckboxes();
+  });
+  document.getElementById('btn-vpxmedia-bulk-types-all')?.addEventListener('click', () => {
+    document.querySelectorAll('#vpxmedia-bulk-types .vxm-bulk-type-cb').forEach((c) => { c.checked = true; });
+  });
+  document.getElementById('btn-vpxmedia-bulk-types-none')?.addEventListener('click', () => {
+    document.querySelectorAll('#vpxmedia-bulk-types .vxm-bulk-type-cb').forEach((c) => { c.checked = false; });
+  });
+  document.getElementById('btn-vpxmedia-bulk-plan')?.addEventListener('click', runVpxMediaBulkPlan);
+  document.getElementById('btn-vpxmedia-bulk-execute')?.addEventListener('click', executeVpxMediaBulk);
+  document.getElementById('btn-vpxmedia-bulk-sel-all')?.addEventListener('click', () => {
+    const items = (vxmBulkCtx.plan && Array.isArray(vxmBulkCtx.plan.items)) ? vxmBulkCtx.plan.items : [];
+    items.forEach((it) => vxmBulkCtx.selectedIds.add(it.id));
+    document.querySelectorAll('#vpxmedia-bulk-tbody .vxm-bulk-row-chk').forEach((c) => { c.checked = true; });
+    updateVpxMediaBulkExecButton();
+  });
+  document.getElementById('btn-vpxmedia-bulk-sel-clear')?.addEventListener('click', () => {
+    vxmBulkCtx.selectedIds.clear();
+    document.querySelectorAll('#vpxmedia-bulk-tbody .vxm-bulk-row-chk').forEach((c) => { c.checked = false; });
+    updateVpxMediaBulkExecButton();
+  });
+  document.getElementById('vpxmedia-bulk-chk-all')?.addEventListener('change', (ev) => {
+    const checked = Boolean(ev.target.checked);
+    const items = (vxmBulkCtx.plan && Array.isArray(vxmBulkCtx.plan.items)) ? vxmBulkCtx.plan.items : [];
+    if (checked) items.forEach((it) => vxmBulkCtx.selectedIds.add(it.id));
+    else vxmBulkCtx.selectedIds.clear();
+    document.querySelectorAll('#vpxmedia-bulk-tbody .vxm-bulk-row-chk').forEach((c) => { c.checked = checked; });
+    updateVpxMediaBulkExecButton();
+  });
 
   document.getElementById('btn-quit').addEventListener('click', async () => {
     try {

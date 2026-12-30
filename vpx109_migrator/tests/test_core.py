@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import argparse
 import base64
+import gzip
 import hashlib
+import io
 import json
 import os
 import sqlite3
@@ -13,8 +15,12 @@ import subprocess
 import sys
 import tempfile
 import time
+import urllib.error
+import urllib.parse
+import urllib.request
 import zipfile
 from pathlib import Path
+from unittest import mock
 
 from ..cfb import (
     CompoundFileReader,
@@ -291,6 +297,31 @@ from ..updater import (
     download_and_stage_update,
     is_newer_version,
     select_latest_release,
+)
+from ..vpxmedia import (
+    MAX_VPXMEDIA_API_KEY_LEN,
+    VPXMEDIA_BACKUP_DIRNAME,
+    VPXMEDIA_BASE_URL,
+    VPXMEDIA_BULK_DEFAULT_TYPES,
+    VPXMEDIA_DEFAULT_TYPES,
+    VPXMEDIA_INSTALLED_MANIFEST_FILE,
+    VPXMEDIA_LIBRARY_CACHE_FILE,
+    execute_vpxmedia_bulk_fill,
+    get_table_vpxmedia_choices,
+    index_library_by_vps_id,
+    install_vpxmedia_item,
+    load_vpxmedia_installed_manifest,
+    load_vpxmedia_library_cache,
+    pick_vpxmedia_file_for_policy,
+    plan_vpxmedia_bulk_fill,
+    save_vpxmedia_installed_manifest,
+    save_vpxmedia_library_cache,
+    search_vpxmedia,
+    sync_vpxmedia_library_cache,
+    validate_vpxmedia_api_key,
+    verify_vpxmedia_api_key,
+    vpxmedia_installed_manifest_path,
+    vpxmedia_library_cache_path,
 )
 
 def run_self_test() -> int:
@@ -9106,6 +9137,677 @@ def run_self_test() -> int:
         # Idempotent re-plan returns 0 actionable items
         rep_after = plan_repair_popper_109_gamenames(pg_db, pg_dest, popper_media=pg_media)
         assert rep_after["total_actionable"] == 0, rep_after
+
+        # 47. VPinPlay Media (media.vpinplay.com) client, cache, safe install, convert-once & bulk fill
+        # 47a. Key validation & INI secrets hygiene
+        assert validate_vpxmedia_api_key("  vxm_Key-123_abc  ") == "vxm_Key-123_abc"
+        for bad_vxm_key, bad_frag in [
+            ("", ""),
+            ("   \t  ", ""),
+            ("vxm key space", "vxm key space"),
+            ("vxm_secret\nnewline", "vxm_secret"),
+            ("vxm_secret\rcarriage", "vxm_secret"),
+            ("vxm_secret\x00nul", "vxm_secret"),
+            ("vxm_secret\x7fdel", "vxm_secret"),
+            ("K" * (MAX_VPXMEDIA_API_KEY_LEN + 1), "KKKK"),
+        ]:
+            try:
+                validate_vpxmedia_api_key(bad_vxm_key)
+                raise AssertionError(f"Expected ValueError for invalid vpxmedia key: {bad_vxm_key!r}")
+            except ValueError as exc:
+                if bad_frag:
+                    assert bad_frag not in str(exc), f"Error leaked vpxmedia key fragment: {exc}"
+
+        vxm_ini_save = u_root / "vxm_save_key.ini"
+        vxm_ini_save_txt = render_config_ini(
+            {},
+            str(u_root / "VP109" / "Tables"),
+            save_vpxmedia_api_key=True,
+            vpxmedia_api_key="vxm_secret_roundtrip_key",
+            vpxmedia_mirror_popper=False,
+            vpxmedia_convert_for_popper=True,
+        )
+        assert "save_vpxmedia_api_key = true" in vxm_ini_save_txt
+        assert "vpxmedia_api_key = vxm_secret_roundtrip_key" in vxm_ini_save_txt
+        assert "vpxmedia_mirror_popper = false" in vxm_ini_save_txt
+        assert "vpxmedia_convert_for_popper = true" in vxm_ini_save_txt
+        vxm_ini_save.write_text(vxm_ini_save_txt, encoding="utf-8")
+        vxm_cfg_save = load_config_ini(vxm_ini_save)
+        assert vxm_cfg_save.options.get("save_vpxmedia_api_key") is True, vxm_cfg_save.options
+        assert vxm_cfg_save.options.get("vpxmedia_api_key") == "vxm_secret_roundtrip_key", vxm_cfg_save.options
+        assert vxm_cfg_save.options.get("vpxmedia_mirror_popper") is False, vxm_cfg_save.options
+        assert vxm_cfg_save.options.get("vpxmedia_convert_for_popper") is True, vxm_cfg_save.options
+
+        vxm_ini_nosave = u_root / "vxm_nosave_key.ini"
+        vxm_ini_nosave_txt = render_config_ini(
+            {},
+            str(u_root / "VP109" / "Tables"),
+            save_vpxmedia_api_key=False,
+            vpxmedia_api_key="vxm_secret_roundtrip_key",
+            vpxmedia_mirror_popper=True,
+            vpxmedia_convert_for_popper=False,
+        )
+        assert "vxm_secret_roundtrip_key" not in vxm_ini_nosave_txt
+        assert "save_vpxmedia_api_key = false" in vxm_ini_nosave_txt
+        assert "vpxmedia_mirror_popper = true" in vxm_ini_nosave_txt
+        assert "vpxmedia_convert_for_popper = false" in vxm_ini_nosave_txt
+        assert not any(
+            ln.strip().startswith("vpxmedia_api_key") for ln in vxm_ini_nosave_txt.splitlines()
+        ), vxm_ini_nosave_txt
+        vxm_ini_nosave.write_text(vxm_ini_nosave_txt, encoding="utf-8")
+        vxm_cfg_nosave = load_config_ini(vxm_ini_nosave)
+        assert vxm_cfg_nosave.options.get("save_vpxmedia_api_key") is False, vxm_cfg_nosave.options
+        assert "vpxmedia_api_key" not in vxm_cfg_nosave.options, vxm_cfg_nosave.options
+        assert vxm_cfg_nosave.options.get("vpxmedia_mirror_popper") is True, vxm_cfg_nosave.options
+        assert vxm_cfg_nosave.options.get("vpxmedia_convert_for_popper") is False, vxm_cfg_nosave.options
+
+        # 47b. Mocked API calls (zero sockets via mocked urllib.request.build_opener)
+        class _FakeHeaders:
+            def __init__(self, data: dict[str, str] | None = None) -> None:
+                self._map = {k.casefold(): v for k, v in (data or {}).items()}
+                self._raw = dict(data or {})
+
+            def get(self, key: str, default: str | None = None) -> str | None:
+                return self._map.get(key.casefold(), default)
+
+            def items(self) -> list[tuple[str, str]]:
+                return list(self._raw.items())
+
+        class _FakeResp:
+            def __init__(self, body: bytes, status: int = 200, headers: dict[str, str] | None = None) -> None:
+                self.status = status
+                self.headers = _FakeHeaders(headers)
+                self._buf = io.BytesIO(body)
+
+            def read(self, n: int = -1) -> bytes:
+                return self._buf.read(n)
+
+            def __enter__(self) -> "_FakeResp":
+                return self
+
+            def __exit__(self, *_args: object) -> None:
+                return None
+
+        class _FakeOpener:
+            def __init__(self, handler: Any) -> None:
+                self._handler = handler
+                self.calls: list[dict[str, Any]] = []
+
+            def open(self, req: urllib.request.Request, timeout: float = 0.0) -> _FakeResp:
+                hdrs = {k.casefold(): v for k, v in req.header_items()}
+                self.calls.append({"url": req.full_url, "headers": hdrs, "timeout": timeout})
+                return self._handler(req.full_url, hdrs)
+
+        vxm_cache_root = u_root / "vxm_47b_cache" / "Tables"
+        vxm_cache_root.mkdir(parents=True)
+        vxm_valid_key = "vxm_live_token_47b"
+        vxm_bad_key = "vxm_secret_bad_key_47b"
+        lib_sync_stage = {"step": 0}
+
+        def _fake_api_47b(url: str, hdrs: dict[str, str]) -> _FakeResp:
+            parsed = urllib.parse.urlsplit(url)
+            qs = urllib.parse.parse_qs(parsed.query)
+            auth = hdrs.get("authorization", "")
+            if parsed.path == "/api/v1/me":
+                if auth != f"Bearer {vxm_valid_key}":
+                    raise urllib.error.HTTPError(
+                        url, 401, "Unauthorized", _FakeHeaders({}), io.BytesIO(b'{"error":"bad key"}')
+                    )
+                payload = json.dumps(
+                    {
+                        "user": "cab_owner",
+                        "role": "pro",
+                        "server_version": "2.4.1",
+                        "spec_version": "2.4",
+                        "standard_types": ["Wheel", "Logo", "Topper"],
+                        "subtags": [{"id": "vpw", "name": "VPW"}],
+                    }
+                ).encode("utf-8")
+                return _FakeResp(gzip.compress(payload), 200, {"Content-Encoding": "gzip"})
+
+            if parsed.path == "/api/v1/media":
+                assert auth == f"Bearer {vxm_valid_key}"
+                assert "gzip" in hdrs.get("accept-encoding", "")
+                if qs.get("vps_id") == ["S8s42gK5"]:
+                    assert qs.get("type") == ["Wheel,Logo"]
+                    body = {
+                        "tables": [
+                            {
+                                "folder": "Attack from Mars (Bally 1995)",
+                                "vps_id": "S8s42gK5",
+                                "also": ["afm_alias_1"],
+                                "media": {"Wheel": [{"name": "afm.webp", "url": f"{VPXMEDIA_BASE_URL}/media/afm.webp", "sha1": "a" * 40, "size": 123, "main": True, "tags": []}]},
+                            }
+                        ],
+                        "more": False,
+                    }
+                elif qs.get("q") == ["medieval"]:
+                    body = {
+                        "tables": [{"folder": "Medieval Madness (Williams 1997)", "vps_id": "mm1997", "media": {}}],
+                        "more": True,
+                    }
+                else:
+                    raise AssertionError(f"Unexpected /api/v1/media query: {qs}")
+                return _FakeResp(
+                    gzip.compress(json.dumps(body).encode("utf-8")),
+                    200,
+                    {"Content-Encoding": "gzip"},
+                )
+
+            if parsed.path == "/api/v1/library":
+                step = lib_sync_stage["step"]
+                if step == 1:
+                    body = {
+                        "full": True,
+                        "cursor": "cur-100",
+                        "tables": [
+                            {"folder": "Attack from Mars (Bally 1995)", "vps_id": "S8s42gK5", "also": ["afm_alt_99"], "media": {}},
+                            {"folder": "Old Removed Table (1990)", "vps_id": "old90", "media": {}},
+                        ],
+                    }
+                    return _FakeResp(
+                        gzip.compress(json.dumps(body).encode("utf-8")),
+                        200,
+                        {"Content-Encoding": "gzip", "ETag": '"cur-100"'},
+                    )
+                if step == 2:
+                    assert qs.get("since") == ["cur-100"], qs
+                    assert hdrs.get("if-none-match") == '"cur-100"', hdrs
+                    raise urllib.error.HTTPError(url, 304, "Not Modified", _FakeHeaders({"ETag": '"cur-100"'}), None)
+                if step == 3:
+                    assert qs.get("since") == ["cur-100"], qs
+                    assert hdrs.get("if-none-match") == '"cur-100"', hdrs
+                    body = {
+                        "full": False,
+                        "cursor": "cur-101",
+                        "tables": [
+                            {"folder": "Medieval Madness (Williams 1997)", "vps_id": "mm1997", "also": ["mm_alias_2"], "media": {}},
+                        ],
+                        "removed": ["Old Removed Table (1990)"],
+                    }
+                    return _FakeResp(
+                        gzip.compress(json.dumps(body).encode("utf-8")),
+                        200,
+                        {"Content-Encoding": "gzip", "ETag": '"cur-101"'},
+                    )
+            raise AssertionError(f"Unexpected URL in 47b mock: {url}")
+
+        opener_47b = _FakeOpener(_fake_api_47b)
+        with mock.patch("urllib.request.build_opener", return_value=opener_47b):
+            me_ok = verify_vpxmedia_api_key(vxm_valid_key)
+            assert me_ok["ok"] is True and me_ok["verified"] is True, me_ok
+            assert me_ok["user"] == "cab_owner" and me_ok["spec_version"] == "2.4", me_ok
+            assert me_ok["standard_types"] == ["Wheel", "Logo", "Topper"], me_ok
+            assert me_ok["subtags"] == [{"id": "vpw", "name": "VPW"}], me_ok
+            assert opener_47b.calls[0]["headers"].get("authorization") == f"Bearer {vxm_valid_key}"
+            assert "gzip" in opener_47b.calls[0]["headers"].get("accept-encoding", "")
+
+            try:
+                verify_vpxmedia_api_key(vxm_bad_key)
+                raise AssertionError("Expected ValueError on HTTP 401 from /me")
+            except ValueError as exc:
+                assert vxm_bad_key not in str(exc), f"401 error leaked key: {exc}"
+
+            srch_vps = search_vpxmedia(vxm_valid_key, vps_id="S8s42gK5", media_types=["Wheel", "Logo", "Wheel"])
+            assert len(srch_vps["tables"]) == 1 and srch_vps["more"] is False, srch_vps
+            srch_q = search_vpxmedia(vxm_valid_key, query="medieval")
+            assert srch_q["tables"][0]["vps_id"] == "mm1997" and srch_q["more"] is True, srch_q
+
+            lib_sync_stage["step"] = 1
+            sync1 = sync_vpxmedia_library_cache(vxm_valid_key, vxm_cache_root)
+            assert sync1["ok"] is True and sync1["not_modified"] is False and sync1["full"] is True, sync1
+            assert sync1["table_count"] == 2 and sync1["cursor"] == "cur-100", sync1
+            cache_file_47b = vpxmedia_library_cache_path(vxm_cache_root)
+            assert cache_file_47b.is_file()
+            cache_txt_47b = cache_file_47b.read_text(encoding="utf-8")
+            assert vxm_valid_key not in cache_txt_47b, "API key must never be stored in library cache"
+
+            lib_sync_stage["step"] = 2
+            sync2 = sync_vpxmedia_library_cache(vxm_valid_key, vxm_cache_root)
+            assert sync2["ok"] is True and sync2["not_modified"] is True and sync2["table_count"] == 2, sync2
+
+            lib_sync_stage["step"] = 3
+            sync3 = sync_vpxmedia_library_cache(vxm_valid_key, vxm_cache_root)
+            assert sync3["ok"] is True and sync3["not_modified"] is False and sync3["full"] is False, sync3
+            assert sync3["updated_count"] == 1 and sync3["removed_count"] == 1, sync3
+            assert sync3["table_count"] == 2, sync3
+            assert "Old Removed Table (1990)" not in sync3["cache"]["tables_by_folder"]
+            assert "Medieval Madness (Williams 1997)" in sync3["cache"]["tables_by_folder"]
+
+            idx_47b = index_library_by_vps_id(load_vpxmedia_library_cache(vxm_cache_root))
+            assert idx_47b["s8s42gk5"]["folder"] == "Attack from Mars (Bally 1995)"
+            assert idx_47b["afm_alt_99"]["folder"] == "Attack from Mars (Bally 1995)"
+            assert idx_47b["mm_alias_2"]["folder"] == "Medieval Madness (Williams 1997)"
+
+        # 47c. Safe install, SHA-1/size verification, host/path safety, convert-once + Popper hardlink + Media Sync in_sync
+        vxm_47c_root = u_root / "vxm_47c"
+        vxm_47c_dest = vxm_47c_root / "VP109" / "Tables"
+        vxm_47c_pop_media = vxm_47c_root / "POPMedia" / "Visual Pinball X"
+        for sub in ("Wheel", "Topper", "Logo"):
+            (vxm_47c_pop_media / sub).mkdir(parents=True, exist_ok=True)
+        afm_folder_47c = "Attack from Mars (Bally 1995)"
+        afm_vpx_stem_47c = "Attack from Mars v1.2"
+        afm_tbl_47c = vxm_47c_dest / afm_folder_47c
+        (afm_tbl_47c / "medias").mkdir(parents=True, exist_ok=True)
+        (afm_tbl_47c / f"{afm_vpx_stem_47c}.vpx").write_bytes(b"VPX-47C")
+        (afm_tbl_47c / "medias" / f"(Wheel) {afm_folder_47c}.png").write_bytes(b"old-wheel-medias")
+        (vxm_47c_pop_media / "Wheel" / f"{afm_vpx_stem_47c}.png").write_bytes(b"old-wheel-popper")
+
+        webp_wheel_bytes = b"RIFF0000WEBPVP8 wheel-bytes-47c"
+        webp_wheel_sha1 = hashlib.sha1(webp_wheel_bytes).hexdigest()
+        png_conv_bytes = b"\x89PNG\r\n\x1a\nconverted-wheel-47c"
+        png_conv_sha1 = hashlib.sha1(png_conv_bytes).hexdigest()
+
+        webm_wheel_bytes = b"\x1aE\xdf\xa3webm-wheel-bytes-47c"
+        webm_wheel_sha1 = hashlib.sha1(webm_wheel_bytes).hexdigest()
+        apng_conv_bytes = b"\x89PNG\r\n\x1a\nconverted-apng-47c"
+
+        webm_topper_bytes = b"\x1aE\xdf\xa3webm-topper-bytes-47c"
+        webm_topper_sha1 = hashlib.sha1(webm_topper_bytes).hexdigest()
+        mp4_conv_bytes = b"\x00\x00\x00\x18ftypmp42converted-topper-47c"
+
+        fake_ffmpeg_47c = vxm_47c_root / "ffmpeg"
+        fake_ffmpeg_47c.write_text("#!/bin/sh\n", encoding="utf-8")
+
+        media_blobs_47c = {
+            "/media/afm_wheel.webp": webp_wheel_bytes,
+            "/media/afm_wheel_anim.webm": webm_wheel_bytes,
+            "/media/afm_topper.webm": webm_topper_bytes,
+            "/media/tampered.webp": b"tampered-payload",
+        }
+
+        def _fake_47c_http(url: str, hdrs: dict[str, str]) -> _FakeResp:
+            parsed = urllib.parse.urlsplit(url)
+            if parsed.path in media_blobs_47c:
+                assert "authorization" not in hdrs, f"Public media download must NOT send Authorization: {hdrs}"
+                return _FakeResp(media_blobs_47c[parsed.path], 200, {})
+            if parsed.path == "/api/v1/media":
+                body = {
+                    "tables": [
+                        {
+                            "folder": afm_folder_47c,
+                            "vps_id": "S8s42gK5",
+                            "media": {
+                                "Wheel": [
+                                    {
+                                        "name": "afm_wheel.webp",
+                                        "url": f"{VPXMEDIA_BASE_URL}/media/afm_wheel.webp",
+                                        "sha1": webp_wheel_sha1,
+                                        "size": len(webp_wheel_bytes),
+                                        "main": True,
+                                        "tags": [],
+                                    }
+                                ]
+                            },
+                        }
+                    ],
+                    "more": False,
+                }
+                return _FakeResp(json.dumps(body).encode("utf-8"), 200, {})
+            raise AssertionError(f"Unexpected URL in 47c: {url}")
+
+        ffmpeg_cmds_47c: list[list[str]] = []
+
+        def _fake_ffmpeg_run_47c(cmd: list[str], **_kwargs: Any) -> subprocess.CompletedProcess[bytes]:
+            ffmpeg_cmds_47c.append(list(cmd))
+            out_path = Path(cmd[-1])
+            out_suffix = out_path.suffix.casefold()
+            if out_suffix == ".png":
+                out_path.write_bytes(png_conv_bytes)
+            elif out_suffix == ".apng":
+                out_path.write_bytes(apng_conv_bytes)
+            elif out_suffix == ".mp4":
+                out_path.write_bytes(mp4_conv_bytes)
+            else:
+                raise AssertionError(f"Unexpected ffmpeg target suffix: {out_path}")
+            return subprocess.CompletedProcess(cmd, 0, b"", b"")
+
+        opener_47c = _FakeOpener(_fake_47c_http)
+        with mock.patch("urllib.request.build_opener", return_value=opener_47c), mock.patch(
+            "vpx109_migrator.vpxmedia.subprocess.run", side_effect=_fake_ffmpeg_run_47c
+        ):
+            # Tampered SHA-1 fails cleanly and deletes temporary .part file
+            try:
+                install_vpxmedia_item(
+                    vxm_47c_dest,
+                    afm_folder_47c,
+                    "Wheel",
+                    f"{VPXMEDIA_BASE_URL}/media/tampered.webp",
+                    size=len(b"tampered-payload"),
+                    sha1="0" * 40,
+                    source_name="tampered.webp",
+                )
+                raise AssertionError("Expected ValueError on tampered SHA-1")
+            except ValueError as exc:
+                assert "SHA-1" in str(exc), exc
+            assert not list((afm_tbl_47c / "medias").glob(".vpxmedia-*.part"))
+            assert (afm_tbl_47c / "medias" / f"(Wheel) {afm_folder_47c}.png").read_bytes() == b"old-wheel-medias"
+
+            # Mismatched host URL rejected before writing anything
+            try:
+                install_vpxmedia_item(
+                    vxm_47c_dest,
+                    afm_folder_47c,
+                    "Wheel",
+                    "https://evil.example.com/media/afm_wheel.webp",
+                    source_name="afm_wheel.webp",
+                )
+                raise AssertionError("Expected ValueError on mismatched host URL")
+            except ValueError as exc:
+                assert "origin" in str(exc).casefold(), exc
+
+            # Path traversal rejected before writing anything
+            for bad_folder in ("../evil", "sub/folder", ".hidden"):
+                try:
+                    install_vpxmedia_item(
+                        vxm_47c_dest,
+                        bad_folder,
+                        "Wheel",
+                        f"{VPXMEDIA_BASE_URL}/media/afm_wheel.webp",
+                        source_name="afm_wheel.webp",
+                    )
+                    raise AssertionError(f"Expected ValueError for unsafe folder_name: {bad_folder!r}")
+                except ValueError:
+                    pass
+
+            # Install .webp Wheel -> converted to .png, backed up old files, hardlinked to Popper, manifest recorded
+            res_webp = install_vpxmedia_item(
+                vxm_47c_dest,
+                afm_folder_47c,
+                "Wheel",
+                f"{VPXMEDIA_BASE_URL}/media/afm_wheel.webp",
+                size=len(webp_wheel_bytes),
+                sha1=webp_wheel_sha1,
+                source_name="afm_wheel.webp",
+                convert_for_popper=True,
+                mirror_to_popper=True,
+                hardlink_media=True,
+                popper_media=vxm_47c_pop_media,
+                ffmpeg_path=fake_ffmpeg_47c,
+            )
+            assert res_webp["ok"] is True and res_webp["converted"] is True, res_webp
+            assert res_webp["converted_from"] == ".webp", res_webp
+            assert res_webp["mirrored_popper"] is True and res_webp["hardlinked"] is True, res_webp
+            assert res_webp["filename"] == f"(Wheel) {afm_folder_47c}.png", res_webp
+            assert res_webp["vpinplay_sha1"] == webp_wheel_sha1
+            assert res_webp["local_sha1"] == png_conv_sha1
+            assert len(res_webp["backed_up"]) == 2, res_webp
+
+            installed_vpx_wheel = afm_tbl_47c / "medias" / f"(Wheel) {afm_folder_47c}.png"
+            installed_pop_wheel = vxm_47c_pop_media / "Wheel" / f"{afm_vpx_stem_47c}.png"
+            assert installed_vpx_wheel.read_bytes() == png_conv_bytes
+            assert installed_pop_wheel.read_bytes() == png_conv_bytes
+            assert installed_vpx_wheel.stat().st_ino == installed_pop_wheel.stat().st_ino
+            assert not list((afm_tbl_47c / "medias").glob(".vpxmedia-*"))
+
+            manifest_47c = load_vpxmedia_installed_manifest(vxm_47c_dest)
+            wheel_rec = manifest_47c["tables"][afm_folder_47c.casefold()]["wheel"]
+            assert wheel_rec["vpinplay_sha1"] == webp_wheel_sha1
+            assert wheel_rec["local_sha1"] == png_conv_sha1
+            assert wheel_rec["converted_from"] == ".webp"
+
+            # Remote .webp choice is annotated installed=True via manifest even though local file is .png
+            choices_47c = get_table_vpxmedia_choices(
+                "vxm_key_47c", vxm_47c_dest, afm_folder_47c, vps_id="S8s42gK5"
+            )
+            remote_wheel_item = choices_47c["tables"][0]["media"]["Wheel"][0]
+            assert remote_wheel_item["installed"] is True, remote_wheel_item
+
+            # Media Sync sees the hardlinked medias/(Wheel) and POPMedia/Wheel/<vpx_stem>.png as in_sync
+            ms_plan_47c = plan_two_way_media_sync(
+                vxm_47c_dest,
+                vxm_47c_pop_media,
+                table_entries=[
+                    {
+                        "folder_name": afm_folder_47c,
+                        "stem": afm_vpx_stem_47c,
+                        "table_dir": afm_tbl_47c,
+                        "popper_game_name": afm_vpx_stem_47c,
+                    }
+                ],
+                hardlink_media=True,
+                _allow_posix_hardlink=True,
+            )
+            wheel_sync_items = [it for it in ms_plan_47c.items if it.slot == "wheel"]
+            assert len(wheel_sync_items) == 1, wheel_sync_items
+            assert wheel_sync_items[0].action == "in_sync", wheel_sync_items[0]
+            assert ms_plan_47c.conflict_count == 0, ms_plan_47c.items
+
+            # .webm Wheel -> .apng and .webm Topper -> .mp4 conversion target extensions
+            res_apng = install_vpxmedia_item(
+                vxm_47c_dest,
+                afm_folder_47c,
+                "Wheel",
+                f"{VPXMEDIA_BASE_URL}/media/afm_wheel_anim.webm",
+                size=len(webm_wheel_bytes),
+                sha1=webm_wheel_sha1,
+                source_name="afm_wheel_anim.webm",
+                convert_for_popper=True,
+                mirror_to_popper=True,
+                hardlink_media=True,
+                popper_media=vxm_47c_pop_media,
+                ffmpeg_path=fake_ffmpeg_47c,
+            )
+            assert res_apng["converted"] is True and res_apng["converted_from"] == ".webm", res_apng
+            assert res_apng["filename"].endswith(".apng"), res_apng
+            assert Path(res_apng["popper_path"]).name == f"{afm_vpx_stem_47c}.apng", res_apng
+            assert "-f" in ffmpeg_cmds_47c[-1] and "apng" in ffmpeg_cmds_47c[-1], ffmpeg_cmds_47c[-1]
+
+            res_mp4 = install_vpxmedia_item(
+                vxm_47c_dest,
+                afm_folder_47c,
+                "Topper",
+                f"{VPXMEDIA_BASE_URL}/media/afm_topper.webm",
+                size=len(webm_topper_bytes),
+                sha1=webm_topper_sha1,
+                source_name="afm_topper.webm",
+                convert_for_popper=True,
+                mirror_to_popper=True,
+                hardlink_media=True,
+                popper_media=vxm_47c_pop_media,
+                ffmpeg_path=fake_ffmpeg_47c,
+            )
+            assert res_mp4["converted"] is True and res_mp4["converted_from"] == ".webm", res_mp4
+            assert res_mp4["filename"].endswith(".mp4"), res_mp4
+            assert Path(res_mp4["popper_path"]).name == f"{afm_vpx_stem_47c}.mp4", res_mp4
+            assert "libx264" in ffmpeg_cmds_47c[-1], ffmpeg_cmds_47c[-1]
+
+        # 47d. pick_vpxmedia_file_for_policy & plan_vpxmedia_bulk_fill / execute_vpxmedia_bulk_fill
+        f_static_main = {"name": "static.png", "main": True, "tags": []}
+        f_anim_alt = {"name": "anim.webm", "main": False, "tags": ["animated"]}
+        assert pick_vpxmedia_file_for_policy([f_static_main, f_anim_alt], "any") == f_static_main
+        assert pick_vpxmedia_file_for_policy([f_anim_alt, f_static_main], "prefer_static") == f_static_main
+        assert pick_vpxmedia_file_for_policy([f_static_main, f_anim_alt], "prefer_animated") == f_anim_alt
+        assert pick_vpxmedia_file_for_policy([f_static_main, f_anim_alt], "only_static") == f_static_main
+        assert pick_vpxmedia_file_for_policy([f_static_main, f_anim_alt], "only_animated") == f_anim_alt
+        assert pick_vpxmedia_file_for_policy([f_anim_alt], "only_static") is None
+        assert pick_vpxmedia_file_for_policy([f_static_main], "only_animated") is None
+        assert pick_vpxmedia_file_for_policy([f_anim_alt], "prefer_static") == f_anim_alt
+        assert pick_vpxmedia_file_for_policy([f_static_main], "prefer_animated") == f_static_main
+
+        vxm_47d_root = u_root / "vxm_47d"
+        vxm_47d_dest = vxm_47d_root / "VP109" / "Tables"
+        vxm_47d_pop_media = vxm_47d_root / "POPMedia" / "Visual Pinball X"
+        (vxm_47d_pop_media / "Wheel").mkdir(parents=True, exist_ok=True)
+
+        # Table A: missing Wheel (matched via `also` alias) + custom user Logo (must be untouched)
+        tbl_a = "Table Alpha (Bally 1995)"
+        (vxm_47d_dest / tbl_a / "medias").mkdir(parents=True, exist_ok=True)
+        (vxm_47d_dest / tbl_a / "Table Alpha v1.vpx").write_bytes(b"VPX-A")
+        (vxm_47d_dest / tbl_a / "medias" / f"(Logo) {tbl_a}.png").write_bytes(b"user-custom-logo")
+
+        # Table B: previously VPinPlay-synced Wheel whose upstream SHA-1 changed
+        tbl_b = "Table Beta (Williams 1996)"
+        (vxm_47d_dest / tbl_b / "medias").mkdir(parents=True, exist_ok=True)
+        (vxm_47d_dest / tbl_b / "Table Beta v1.vpx").write_bytes(b"VPX-B")
+        old_b_bytes = b"old-beta-wheel-installed"
+        old_b_sha1 = hashlib.sha1(old_b_bytes).hexdigest()
+        (vxm_47d_dest / tbl_b / "medias" / f"(Wheel) {tbl_b}.png").write_bytes(old_b_bytes)
+
+        # Table C: already installed matching Wheel -> skipped_existing
+        tbl_c = "Table Gamma (Stern 2020)"
+        (vxm_47d_dest / tbl_c / "medias").mkdir(parents=True, exist_ok=True)
+        (vxm_47d_dest / tbl_c / "Table Gamma v1.vpx").write_bytes(b"VPX-C")
+        gamma_bytes = b"\x89PNG\r\n\x1a\ngamma-wheel"
+        gamma_sha1 = hashlib.sha1(gamma_bytes).hexdigest()
+        (vxm_47d_dest / tbl_c / "medias" / f"(Wheel) {tbl_c}.png").write_bytes(gamma_bytes)
+
+        save_vpxmedia_installed_manifest(
+            vxm_47d_dest,
+            {
+                "version": 1,
+                "tables": {
+                    tbl_b.casefold(): {
+                        "wheel": {
+                            "vpinplay_sha1": "1" * 40,
+                            "local_sha1": old_b_sha1,
+                            "filename": f"(Wheel) {tbl_b}.png",
+                            "popper_path": "",
+                            "source_name": "beta_v1.png",
+                            "converted_from": "",
+                            "installed_at": "2026-12-01T00:00:00Z",
+                        }
+                    }
+                },
+            },
+        )
+
+        alpha_wheel_bytes = b"\x89PNG\r\n\x1a\nalpha-wheel-47d"
+        alpha_wheel_sha1 = hashlib.sha1(alpha_wheel_bytes).hexdigest()
+        alpha_logo_bytes = b"\x89PNG\r\n\x1a\nalpha-logo-remote"
+        alpha_logo_sha1 = hashlib.sha1(alpha_logo_bytes).hexdigest()
+        beta_new_bytes = b"\x89PNG\r\n\x1a\nbeta-wheel-v2-47d"
+        beta_new_sha1 = hashlib.sha1(beta_new_bytes).hexdigest()
+
+        lib_cache_47d = {
+            "version": 1,
+            "cursor": "cur-47d",
+            "etag": '"cur-47d"',
+            "updated_at": "2026-12-30T00:00:00Z",
+            "tables_by_folder": {
+                "Table Alpha": {
+                    "folder": "Table Alpha",
+                    "vps_id": "alpha_primary",
+                    "also": ["alpha_alias"],
+                    "media": {
+                        "Wheel": [
+                            {
+                                "name": "alpha_wheel.png",
+                                "url": f"{VPXMEDIA_BASE_URL}/media/alpha_wheel.png",
+                                "sha1": alpha_wheel_sha1,
+                                "size": len(alpha_wheel_bytes),
+                                "main": True,
+                                "tags": [],
+                            }
+                        ],
+                        "Logo": [
+                            {
+                                "name": "alpha_logo.png",
+                                "url": f"{VPXMEDIA_BASE_URL}/media/alpha_logo.png",
+                                "sha1": alpha_logo_sha1,
+                                "size": len(alpha_logo_bytes),
+                                "main": True,
+                                "tags": [],
+                            }
+                        ],
+                    },
+                },
+                "Table Beta": {
+                    "folder": "Table Beta",
+                    "vps_id": "beta_vps",
+                    "also": [],
+                    "media": {
+                        "Wheel": [
+                            {
+                                "name": "beta_wheel_v2.png",
+                                "url": f"{VPXMEDIA_BASE_URL}/media/beta_wheel_v2.png",
+                                "sha1": beta_new_sha1,
+                                "size": len(beta_new_bytes),
+                                "main": True,
+                                "tags": [],
+                            }
+                        ]
+                    },
+                },
+                "Table Gamma": {
+                    "folder": "Table Gamma",
+                    "vps_id": "gamma_vps",
+                    "also": [],
+                    "media": {
+                        "Wheel": [
+                            {
+                                "name": "gamma_wheel.png",
+                                "url": f"{VPXMEDIA_BASE_URL}/media/gamma_wheel.png",
+                                "sha1": gamma_sha1,
+                                "size": len(gamma_bytes),
+                                "main": True,
+                                "tags": [],
+                            }
+                        ]
+                    },
+                },
+            },
+        }
+        tables_47d = [
+            {"folder_name": tbl_a, "vps_id": "alpha_alias", "vpx_name": "Table Alpha v1.vpx", "title": "Table Alpha"},
+            {"folder_name": tbl_b, "vps_id": "beta_vps", "vpx_name": "Table Beta v1.vpx", "title": "Table Beta"},
+            {"folder_name": tbl_c, "vps_id": "gamma_vps", "vpx_name": "Table Gamma v1.vpx", "title": "Table Gamma"},
+            {"folder_name": "Unlinked Table", "vps_id": "", "vpx_name": "", "title": "Unlinked"},
+        ]
+
+        plan_no_upd = plan_vpxmedia_bulk_fill(
+            vxm_47d_dest,
+            lib_cache_47d,
+            tables_47d,
+            media_types=["Wheel", "Logo"],
+            animated_policy="any",
+            update_previously_synced=False,
+            popper_media=vxm_47d_pop_media,
+        )
+        assert plan_no_upd["summary"]["tables_matched"] == 3, plan_no_upd["summary"]
+        assert plan_no_upd["summary"]["tables_unlinked"] == 1, plan_no_upd["summary"]
+        assert plan_no_upd["summary"]["add_count"] == 1, plan_no_upd["summary"]
+        assert plan_no_upd["summary"]["update_count"] == 0, plan_no_upd["summary"]
+        assert plan_no_upd["summary"]["skipped_existing"] == 1, plan_no_upd["summary"]
+        assert plan_no_upd["summary"]["skipped_custom"] == 2, plan_no_upd["summary"]
+
+        plan_with_upd = plan_vpxmedia_bulk_fill(
+            vxm_47d_dest,
+            lib_cache_47d,
+            tables_47d,
+            media_types=["Wheel", "Logo"],
+            animated_policy="any",
+            update_previously_synced=True,
+            popper_media=vxm_47d_pop_media,
+        )
+        assert plan_with_upd["summary"]["add_count"] == 1, plan_with_upd["summary"]
+        assert plan_with_upd["summary"]["update_count"] == 1, plan_with_upd["summary"]
+        assert plan_with_upd["summary"]["skipped_existing"] == 1, plan_with_upd["summary"]
+        assert plan_with_upd["summary"]["skipped_custom"] == 1, plan_with_upd["summary"]
+
+        blobs_47d = {
+            "/media/alpha_wheel.png": alpha_wheel_bytes,
+            "/media/beta_wheel_v2.png": beta_new_bytes,
+        }
+        opener_47d = _FakeOpener(
+            lambda url, _hdrs: _FakeResp(blobs_47d[urllib.parse.urlsplit(url).path], 200, {})
+        )
+        with mock.patch("urllib.request.build_opener", return_value=opener_47d):
+            exec_47d = execute_vpxmedia_bulk_fill(
+                vxm_47d_dest,
+                plan_with_upd["items"],
+                mirror_to_popper=True,
+                convert_for_popper=False,
+                hardlink_media=True,
+                popper_media=vxm_47d_pop_media,
+            )
+        assert exec_47d["installed"] == 2 and exec_47d["failed"] == 0, exec_47d
+        assert exec_47d["mirrored_popper"] == 2, exec_47d
+        assert (vxm_47d_dest / tbl_a / "medias" / f"(Wheel) {tbl_a}.png").read_bytes() == alpha_wheel_bytes
+        assert (vxm_47d_pop_media / "Wheel" / "Table Alpha v1.png").read_bytes() == alpha_wheel_bytes
+        assert (vxm_47d_dest / tbl_b / "medias" / f"(Wheel) {tbl_b}.png").read_bytes() == beta_new_bytes
+        assert (vxm_47d_pop_media / "Wheel" / "Table Beta v1.png").read_bytes() == beta_new_bytes
+        assert (vxm_47d_dest / tbl_a / "medias" / f"(Logo) {tbl_a}.png").read_bytes() == b"user-custom-logo"
 
     print("self-test passed")
     return 0

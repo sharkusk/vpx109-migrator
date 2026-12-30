@@ -279,6 +279,9 @@ def _default_options() -> dict[str, Any]:
         "dof_sync_secondary": True,
         "check_dof_updates_on_startup": True,
         "save_dof_api_key": False,
+        "save_vpxmedia_api_key": False,
+        "vpxmedia_mirror_popper": True,
+        "vpxmedia_convert_for_popper": True,
     }
 
 
@@ -324,6 +327,10 @@ def _merge_options(base: dict[str, Any], incoming: dict[str, Any]) -> dict[str, 
     opts["check_dof_updates_on_startup"] = bool(opts.get("check_dof_updates_on_startup", True))
     opts["save_dof_api_key"] = bool(opts.get("save_dof_api_key", False))
     opts.pop("dof_api_key", None)
+    opts["save_vpxmedia_api_key"] = bool(opts.get("save_vpxmedia_api_key", False))
+    opts["vpxmedia_mirror_popper"] = bool(opts.get("vpxmedia_mirror_popper", True))
+    opts["vpxmedia_convert_for_popper"] = bool(opts.get("vpxmedia_convert_for_popper", True))
+    opts.pop("vpxmedia_api_key", None)
     return opts
 
 
