@@ -95,6 +95,7 @@ from .models import (
     check_tree_path_lengths,
     choose_child,
     classify_warning,
+    clean_rom_name,
     eprint,
     existing_dir,
     format_bytes,

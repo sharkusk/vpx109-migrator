@@ -8684,6 +8684,57 @@ def run_self_test() -> int:
         assert pwr_plan["script_rom"] == "acd_170c", pwr_plan
         assert not any("Missing ROM zip" in w for w in pwr_plan["warnings"]), pwr_plan["warnings"]
 
+        # 44h. Upgrading a table with ROM already in existing table's pinmame/roms (including
+        #      case-insensitive PinMAME/ROMs, local pinmame/alias.txt, and sibling 10.9 table fallback)
+        upg_rom_root = u_root / "upgrade_local_rom"
+        upg_tables = upg_rom_root / "VP109" / "Tables"
+        upg_dl = upg_rom_root / "Downloads"
+        upg_existing = upg_tables / "Phantom of the Opera (Data East 1990)"
+        (upg_existing / "PinMAME" / "ROMs").mkdir(parents=True)
+        upg_dl.mkdir(parents=True)
+        (upg_existing / "Phantom of the Opera (Data East 1990).vpx").write_bytes(b"OLD_VPX")
+        (upg_existing / "PinMAME" / "alias.txt").write_text("poto,poto_a32\n", encoding="utf-8")
+        with zipfile.ZipFile(upg_existing / "PinMAME" / "ROMs" / "poto_a32.zip", "w") as zf:
+            zf.writestr("poto.bin", b"POTO_ROM")
+        upg_new_vpx = upg_dl / "Phantom_v2.vpx"
+        upg_new_vpx.write_bytes(
+            build_compound_file(
+                {"GameStg": {"GameData": b'ExecuteGlobal GetTextFile("de.vbs")\r\nConst cGameName = "poto"\r\n'}}
+            )
+        )
+        upg_items, _ = classify_staged_paths([upg_new_vpx], staging_root=upg_rom_root / "stage")
+        upg_plan = plan_table_install(
+            upg_tables,
+            upg_items,
+            existing_folder="Phantom of the Opera (Data East 1990)",
+            vps_meta={"rom": "poto_old", "title": "Phantom of the Opera", "manufacturer": "Data East", "year": 1990},
+            central_rom_dirs=(),
+            preserve_existing_rom=False,
+            update_popper=False,
+        )
+        assert not upg_plan["rom_plan"]["missing"], upg_plan["rom_plan"]
+        assert "poto_a32.zip" in upg_plan["rom_plan"]["found_local"], upg_plan["rom_plan"]
+        assert not any("Missing ROM zip" in w for w in upg_plan["warnings"]), upg_plan["warnings"]
+
+        # Sibling 10.9 table folder fallback when central_rom_dirs is empty
+        sib_vpx = upg_dl / "Phantom_AltMod.vpx"
+        sib_vpx.write_bytes(
+            build_compound_file(
+                {"GameStg": {"GameData": b'ExecuteGlobal GetTextFile("de.vbs")\r\nConst cGameName = "poto_a32"\r\n'}}
+            )
+        )
+        sib_items, _ = classify_staged_paths([sib_vpx], staging_root=upg_rom_root / "stage2")
+        sib_plan = plan_table_install(
+            upg_tables,
+            sib_items,
+            folder_name="Phantom of the Opera (Data East 1990) [Mod]",
+            central_rom_dirs=(),
+            update_popper=False,
+        )
+        assert not sib_plan["rom_plan"]["missing"], sib_plan["rom_plan"]
+        assert any(c["name"] == "poto_a32.zip" for c in sib_plan["rom_plan"]["found_central"]), sib_plan["rom_plan"]
+        assert not any("Missing ROM zip" in w for w in sib_plan["warnings"]), sib_plan["warnings"]
+
         # 45. DirectOutput (DOF) Config Tool Sync & INI Persistence
         # 45a. API key validation (validate_dof_api_key)
         assert validate_dof_api_key("  valid_Key-123  ") == "valid_Key-123"

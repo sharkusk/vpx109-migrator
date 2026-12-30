@@ -4162,23 +4162,27 @@ class MigratorAppState:
                         "manual": True,
                     }
             elif rom_variant_offer is not None and preserve_existing_rom:
-                eff_rom = str(rom_variant_offer["existing_rom"])
+                eff_rom = core.clean_rom_name(str(rom_variant_offer["existing_rom"]))
             else:
                 eff_rom = (
-                    rom_alias_target
-                    or str(vps_meta.get("rom") or "").strip()
-                    or script_rom
-                    or str(existing_info.get("rom") or "").strip()
+                    core.clean_rom_name(rom_alias_target)
+                    or core.clean_rom_name(script_rom)
+                    or core.clean_rom_name(vps_meta.get("rom"))
+                    or core.clean_rom_name(existing_info.get("rom"))
                 )
             if not eff_rom:
                 staged_roms = [it for it in active_items if it.kind == "rom"]
                 if len(staged_roms) == 1:
-                    eff_rom = staged_roms[0].source_path.stem
+                    eff_rom = core.clean_rom_name(staged_roms[0].source_path.stem)
+            src_vpm_raw = (self.paths.get("source_vpinmame") or "").strip()
+            src_vpm_dir = Path(src_vpm_raw) if src_vpm_raw else None
             rom_plan = _installer.resolve_central_roms(
                 eff_rom,
                 central_dirs,
                 table_dir=(dest_dir if (dest_dir is not None and dest_dir.is_dir()) else None),
                 staged_rom_stems=staged_rom_stems,
+                source_vpinmame=src_vpm_dir,
+                sibling_tables_root=dest_tables,
             )
 
         return {

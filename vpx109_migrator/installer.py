@@ -1075,6 +1075,55 @@ def _scan_zip_dir(directory: Path | None) -> dict[str, Path]:
     return found
 
 
+def _find_rom_zip_in_sibling_tables(
+    tables_root: Path | None,
+    stem_cf: str,
+    *,
+    exclude_dir: Path | None = None,
+) -> Path | None:
+    """Search sibling VPX 10.9 table folders under ``tables_root`` for ``pinmame/roms/<stem>.zip``."""
+
+    if tables_root is None or not stem_cf:
+        return None
+    root = Path(tables_root)
+    if not root.is_dir():
+        return None
+    excl_key = ""
+    if exclude_dir is not None:
+        try:
+            excl_key = str(Path(exclude_dir).resolve()).casefold()
+        except OSError:
+            excl_key = str(exclude_dir).casefold()
+    target_zip_name = f"{stem_cf}.zip"
+    try:
+        entries = sorted(root.iterdir(), key=lambda p: p.name.casefold())
+    except OSError:
+        return None
+    for entry in entries:
+        try:
+            if not entry.is_dir():
+                continue
+            if excl_key:
+                try:
+                    if str(entry.resolve()).casefold() == excl_key:
+                        continue
+                except OSError:
+                    if str(entry).casefold() == excl_key:
+                        continue
+            pm_dir = _find_child_ci(entry, "pinmame", want_dir=True)
+            if pm_dir is None:
+                continue
+            roms_dir = _find_child_ci(pm_dir, "roms", want_dir=True)
+            if roms_dir is None:
+                continue
+            cand = _find_child_ci(roms_dir, target_zip_name, want_dir=False)
+            if cand is not None and cand.is_file():
+                return cand
+        except OSError:
+            continue
+    return None
+
+
 def resolve_central_roms(
     rom: str,
     central_rom_dirs: Sequence[Path],
@@ -1082,8 +1131,9 @@ def resolve_central_roms(
     table_dir: Path | None = None,
     staged_rom_stems: set[str] = frozenset(),
     source_vpinmame: Path | None = None,
+    sibling_tables_root: Path | None = None,
 ) -> dict[str, Any]:
-    """Resolve required ROM zip(s), split-set parents, and aliases against central ROM dirs."""
+    """Resolve required ROM zip(s), split-set parents, and aliases against local & central ROM dirs."""
 
     rom_clean = clean_rom_name(rom)
 
@@ -1097,7 +1147,16 @@ def resolve_central_roms(
             "alias_entry": None,
         }
 
-    local_roms_dir = (table_dir / "pinmame" / "roms") if table_dir is not None else None
+    local_pm_dir = (
+        _find_child_ci(Path(table_dir), "pinmame", want_dir=True)
+        if (table_dir is not None and Path(table_dir).is_dir())
+        else None
+    )
+    local_roms_dir = (
+        _find_child_ci(local_pm_dir, "roms", want_dir=True)
+        if local_pm_dir is not None
+        else None
+    )
     local_zips = _scan_zip_dir(local_roms_dir)
     staged_cf = {
         (s[:-4] if s.casefold().endswith(".zip") else s).strip().casefold()
@@ -1122,6 +1181,20 @@ def resolve_central_roms(
         aliases = load_aliases(vpm_dir / "VPMAlias.txt")
         clone_parents = load_pinmame_clones(vpm_dir)
         gamelist_families = load_gamelist_families(vpm_dir)
+
+    # Overlay existing table's local pinmame/alias.txt so upgrades recognize locally aliased ROMs
+    if local_pm_dir is not None:
+        local_alias_file = _find_child_ci(local_pm_dir, "alias.txt", want_dir=False)
+        if local_alias_file is not None and local_alias_file.is_file():
+            for raw_line in read_text(local_alias_file).splitlines():
+                line = raw_line.strip()
+                if not line or line.startswith("#") or "," not in line:
+                    continue
+                lhs, rhs = line.split(",", 1)
+                lhs_c = clean_rom_name(lhs)
+                rhs_c = clean_rom_name(rhs)
+                if lhs_c and rhs_c:
+                    aliases[lhs_c.casefold()] = rhs_c
 
     # Touch registry diagnostics helper cleanly (Windows HKCU overrides if present)
     _ = load_vpinmame_rom_registry()
@@ -1189,7 +1262,17 @@ def resolve_central_roms(
             # Copy pre-alias zip under the target alias zip name
             found_central.append({"name": zip_name, "source": str(central_zips[rom_cf])})
         else:
-            missing.append(zip_name)
+            sib_zip = _find_rom_zip_in_sibling_tables(
+                sibling_tables_root, stem_cf, exclude_dir=table_dir
+            )
+            if sib_zip is None and alias_entry is not None and stem_cf == target_cf:
+                sib_zip = _find_rom_zip_in_sibling_tables(
+                    sibling_tables_root, rom_cf, exclude_dir=table_dir
+                )
+            if sib_zip is not None:
+                found_central.append({"name": zip_name, "source": str(sib_zip)})
+            else:
+                missing.append(zip_name)
 
     return {
         "rom": rom_clean,
@@ -2484,6 +2567,7 @@ def plan_table_install(
         central_rom_dirs,
         table_dir=dest_dir if dest_dir.is_dir() else None,
         staged_rom_stems=staged_rom_stems,
+        sibling_tables_root=dest_tables,
     )
     if rom_plan["missing"]:
         warnings.append(f"Missing ROM zip(s): {', '.join(rom_plan['missing'])}")
