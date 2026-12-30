@@ -54,7 +54,12 @@ class MigratorAppState:
             if (access_pin and access_pin.strip())
             else (f"{secrets.randbelow(1_000_000):06d}" if self.lan_mode else "")
         )
-        self.session_cookie_value = secrets.token_urlsafe(32)
+        inherited_cookie = os.environ.pop("VPX109_RESTART_SESSION_COOKIE", "").strip()
+        self.session_cookie_value = (
+            inherited_cookie
+            if (self.lan_mode and len(inherited_cookie) >= 24)
+            else secrets.token_urlsafe(32)
+        )
         self.require_pin_always = bool(require_pin_always)
         self.lan_urls: list[str] = []
         self.has_browse = True
@@ -5941,8 +5946,14 @@ class MigratorAppState:
 
         will_restart = bool(restart and restart_cmd and callable(shutdown_fn))
         if will_restart:
+            restart_env: dict[str, str] | None = None
+            if self.lan_mode and self.session_cookie_value:
+                restart_env = {"VPX109_RESTART_SESSION_COOKIE": self.session_cookie_value}
+
             def _trigger_restart() -> None:
-                core.spawn_restart_helper(app_root, restart_cmd, os.getpid())
+                core.spawn_restart_helper(
+                    app_root, restart_cmd, os.getpid(), extra_env=restart_env
+                )
                 shutdown_fn()
 
             timer = threading.Timer(0.45, _trigger_restart)

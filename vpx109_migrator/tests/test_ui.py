@@ -2185,5 +2185,14 @@ def run_ui_self_test() -> int:
             lan_httpd.shutdown()
             lan_httpd.server_close()
             lt.join(timeout=2)
+
+        # 10b. Verify LAN session cookie is preserved across auto-update restart and popped from env
+        inherited_val = lan_state.session_cookie_value
+        with mock.patch.dict(os.environ, {"VPX109_RESTART_SESSION_COOKIE": inherited_val}):
+            lan_state2 = MigratorAppState(
+                scan_root=root, no_config=True, lan_mode=True, access_pin="246810", require_pin_always=True
+            )
+            assert lan_state2.session_cookie_value == inherited_val
+            assert "VPX109_RESTART_SESSION_COOKIE" not in os.environ
     print("web-ui self-test passed")
     return 0

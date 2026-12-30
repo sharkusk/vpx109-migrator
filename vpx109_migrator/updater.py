@@ -834,6 +834,8 @@ def spawn_restart_helper(
     app_root: Path,
     restart_cmd: Sequence[str],
     wait_pid: int,
+    *,
+    extra_env: dict[str, str] | None = None,
 ) -> bool:
     """Spawn a detached helper that waits for ``wait_pid`` to exit and restarts the app."""
 
@@ -857,6 +859,12 @@ def spawn_restart_helper(
         "stderr": subprocess.DEVNULL,
         "close_fds": True,
     }
+    if extra_env:
+        env = dict(os.environ)
+        for key, val in extra_env.items():
+            if key and val is not None:
+                env[str(key)] = str(val)
+        kwargs["env"] = env
     if sys.platform == "win32":
         kwargs["creationflags"] = (
             getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x200)
