@@ -4,7 +4,7 @@
 
 Migrate a legacy **Visual Pinball X (≤ 10.8) + PinUP Popper** cabinet into **VPX 10.9's per-table folder layout** — via a browser UI or CLI, with no external dependencies *(tested against **Visual Pinball X 10.9.0 Release Candidate 4 (RC4, Windows x64 BGFX, commit `60138bc76`)**)*.
 
-[Quick Start](#-quick-start) · [New in v1.3.1](#-new-in-v131) · [Video Demo](#-video-demo) · [Features](#-features) · [CLI Reference](#-cli-reference) · [After Migrating](#-after-migrating) · [Technical Docs](#-technical-docs)
+[Quick Start](#-quick-start) · [New in v1.3.2](#-new-in-v132) · [Video Demo](#-video-demo) · [Features](#-features) · [CLI Reference](#-cli-reference) · [After Migrating](#-after-migrating) · [Technical Docs](#-technical-docs)
 
 ---
 
@@ -30,10 +30,18 @@ python3 migrate_vpx109.py         # Guided terminal wizard (or run_migrator.bat)
 
 ---
 
-## ✨ New in v1.3.1
+## ✨ New in v1.3.2
+
+- **LAN Mode Launcher (`run_migrator_lan.bat`) & Auto-Update Fix:** Double-click launcher for PIN-protected remote Web UI access over your local network (included in all release bundles and 1-click updates), plus instant reload to the PIN prompt after auto-updating from a remote browser.
+- **VPS Game-Only Update Tracking Fallback:** Tables linked to a VPS game without a specific release match now check for newer VPX releases using their saved Installed Date — or the `.vpx` file date as a fallback — with calendar-day comparison and a clear baseline note in the Inspector.
+
+<details>
+<summary><strong>Previous Release Highlights (v1.3.1)</strong></summary>
 
 - **DirectOutput (DOF) Config Tool Updater (`configtool.vpuniverse.com`):** Download and extract your cabinet's latest DOF config files right from **Settings** or **Manage 10.9** — auto-detects `VPinballX.ini` `DOFPath` / `directoutputconfig`, backs up existing `.ini`/`.xml` files to `_dof_backup/`, optionally syncs a sibling 10.8 `Config/` folder, checks for updates automatically at most once per day, and hides your saved API key from the UI once configured (safe for demos/screen shares).
 - **Cleaner Manage 10.9 Layout & Button Alignment:** Reorganized Manage 10.9 into a dedicated Cabinet Actions bar (`Rescan ▾`, `Refresh VPS-DB`, `Popper ▾`, `Update DOF`, `Trash`), a non-colliding Search & Filter row, and selection-scoped actions (`Fix`, `Media Sync`, grouped `More ▾`, and checkbox-guarded `Delete`) right in the Table List header — plus centered DMD target pills under the ScoreView preview and fixed right-aligned action columns across release/table rows.
+
+</details>
 
 <details>
 <summary><strong>Previous Release Highlights (v1.3.0)</strong></summary>
