@@ -21,6 +21,7 @@ from .models import (
     TablePlan,
     _atomic_write_bytes,
     _norm_win_path_key,
+    clean_rom_name,
     format_bytes,
     path_size,
     read_text,
@@ -269,7 +270,7 @@ def load_popper_games(
                     continue
                 designer = _text(row[8]) or _text(row[9])
                 record = PopperRecord(
-                    rom=_text(row[2]),
+                    rom=clean_rom_name(_text(row[2])),
                     game_name=_text(row[17]),
                     display=_text(row[1]),
                     year=_positive_int(row[3]),

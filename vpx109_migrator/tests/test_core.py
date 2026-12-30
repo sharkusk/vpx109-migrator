@@ -8587,5 +8587,37 @@ def run_self_test() -> int:
         assert res_same["vps_status"]["release_date"] == latest_ts, res_same["vps_status"]
         assert res_same["vps_status"]["matched_update_available"] is False, res_same["vps_status"]
 
+        # 44g. Stray trailing punctuation in VPS/script ROM names (e.g. "acd_170c.") must be sanitized
+        #      so staged "acd_170c.zip" never triggers a spurious "Missing ROM zip(s): acd_170c..zip" warning.
+        from ..models import clean_rom_name
+
+        assert clean_rom_name("acd_170c.") == "acd_170c"
+        assert clean_rom_name("acd_170c..zip") == "acd_170c"
+        pwr_root = u_root / "acdc_pwrup_dot_rom"
+        pwr_dest = pwr_root / "VP109" / "Tables"
+        pwr_dl = pwr_root / "Downloads"
+        pwr_dest.mkdir(parents=True)
+        pwr_dl.mkdir(parents=True)
+        pwr_vpx = pwr_dl / "431901290_AC-DC(Stern2012)PwrUpDjulesMOD.vpx"
+        pwr_vpx.write_bytes(
+            build_compound_file(
+                {"GameStg": {"GameData": b'ExecuteGlobal GetTextFile("sam.vbs")\r\nConst cGameName = "acd_170c."\r\n'}}
+            )
+        )
+        pwr_rom = pwr_dl / "acd_170c.zip"
+        with zipfile.ZipFile(pwr_rom, "w") as zf:
+            zf.writestr("acd_170c.bin", b"ROM_BYTES")
+        pwr_items, _ = classify_staged_paths([pwr_vpx, pwr_rom], staging_root=pwr_root / "stage")
+        pwr_plan = plan_table_install(
+            pwr_dest,
+            pwr_items,
+            folder_name="AC-DC Pwr Up (Stern 2012)",
+            vps_meta={"rom": "acd_170c.", "title": "AC-DC Pwr Up", "manufacturer": "Stern", "year": 2012},
+            update_popper=False,
+        )
+        assert pwr_plan["rom"] == "acd_170c", pwr_plan
+        assert pwr_plan["script_rom"] == "acd_170c", pwr_plan
+        assert not any("Missing ROM zip" in w for w in pwr_plan["warnings"]), pwr_plan["warnings"]
+
     print("self-test passed")
     return 0

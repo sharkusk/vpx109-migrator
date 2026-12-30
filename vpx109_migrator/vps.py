@@ -13,7 +13,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-from .models import _atomic_write_bytes, read_text
+from .models import _atomic_write_bytes, clean_rom_name, read_text
 
 VPS_METADATA_FIELDS: tuple[str, ...] = (
     "title", "authors", "manufacturer", "year", "ipdb",
@@ -496,9 +496,7 @@ def _game_roms(game: dict[str, Any]) -> list[str]:
     for rf in _as_list(game.get("romFiles")):
         if not isinstance(rf, dict):
             continue
-        ver = _str(rf.get("version"))
-        if ver.casefold().endswith(".zip"):
-            ver = ver[:-4].strip()
+        ver = clean_rom_name(_str(rf.get("version")))
         if not ver:
             continue
         key = ver.casefold()

@@ -42,6 +42,7 @@ from .models import (
     _find_child_ci,
     _temp_sibling_path,
     check_tree_path_lengths,
+    clean_rom_name,
     format_path_length_warning,
     is_inside,
     path_size,
@@ -1084,9 +1085,7 @@ def resolve_central_roms(
 ) -> dict[str, Any]:
     """Resolve required ROM zip(s), split-set parents, and aliases against central ROM dirs."""
 
-    rom_clean = (rom or "").strip()
-    if rom_clean.casefold().endswith(".zip"):
-        rom_clean = rom_clean[:-4].strip()
+    rom_clean = clean_rom_name(rom)
 
     if not rom_clean:
         return {
@@ -2410,10 +2409,9 @@ def plan_table_install(
     is_vpmu_table = bool(script_uses_vpmu or is_vps_vpmu_entry(meta))
 
     # Effective ROM & metadata
-    clean_alias_target = (rom_alias_target or "").strip()
-    if clean_alias_target.casefold().endswith(".zip"):
-        clean_alias_target = clean_alias_target[:-4].strip()
-    alias_lhs = (script_rom or str(meta.get("rom") or "")).strip()
+    script_rom = clean_rom_name(script_rom)
+    clean_alias_target = clean_rom_name(rom_alias_target)
+    alias_lhs = script_rom or clean_rom_name(meta.get("rom"))
     rom_variant_candidates = list_rom_variant_candidates(
         dest_dir if dest_dir.is_dir() else None,
         alias_lhs,
@@ -2469,17 +2467,17 @@ def plan_table_install(
                 "manual": True,
             }
     elif rom_variant_offer is not None and preserve_existing_rom:
-        effective_rom = str(rom_variant_offer["existing_rom"])
+        effective_rom = clean_rom_name(rom_variant_offer["existing_rom"])
     else:
         effective_rom = (
-            str(meta.get("rom") or "").strip()
-            or script_rom
-            or str(existing_info.get("rom") or "").strip()
+            clean_rom_name(script_rom)
+            or clean_rom_name(meta.get("rom"))
+            or clean_rom_name(existing_info.get("rom"))
         )
         if not effective_rom:
             staged_roms = [it for it in active if it.kind == "rom"]
             if len(staged_roms) == 1:
-                effective_rom = staged_roms[0].source_path.stem
+                effective_rom = clean_rom_name(staged_roms[0].source_path.stem)
 
     rom_plan = resolve_central_roms(
         effective_rom,

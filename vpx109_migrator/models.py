@@ -302,7 +302,18 @@ END_SELECT_RE = re.compile(r"(?i)^End\s+Select\b")
 
 MUSIC_DIR_VAR_RE = re.compile(r"(?i)^(?:MusicSubDirectory|MusicDirectory|MusicFolder|MusicDir)$")
 
-ROM_TOKEN_RE = re.compile(r"^[A-Za-z0-9_.-]{2,}$")
+ROM_TOKEN_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]*[A-Za-z0-9_-]$")
+
+
+def clean_rom_name(value: object) -> str:
+    """Normalize a PinMAME ROM identifier (strip whitespace, ``.zip``, and stray punctuation)."""
+    raw = str(value or "").strip()
+    if not raw:
+        return ""
+    raw = raw.strip(".,;:")
+    if raw.casefold().endswith(".zip"):
+        raw = raw[:-4].strip()
+    return raw.strip(".,;:")
 
 CONTROL_RE = re.compile(
     r"(?i)^(if|elseif|else|for|while|select|case|call|with|sub|function|end|loop|next|wend|exit|dim|redim|set)\b"

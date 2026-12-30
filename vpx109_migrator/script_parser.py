@@ -330,7 +330,9 @@ def _extract_rom_value(expr: str, env: dict[str, str]) -> str | None:
             val = m.group(1)
     if val is None:
         return None
-    val = val.strip()
+    val = val.strip().strip(".,;:")
+    if val.casefold().endswith(".zip"):
+        val = val[:-4].strip().strip(".,;:")
     return val if ROM_TOKEN_RE.fullmatch(val) else None
 
 
