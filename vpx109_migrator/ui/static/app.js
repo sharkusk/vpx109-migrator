@@ -2679,6 +2679,9 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
       document.getElementById('media-sync-modal')?.classList.remove('open');
       document.getElementById('table-rename-modal')?.classList.remove('open');
       document.getElementById('table-meta-modal')?.classList.remove('open');
+      document.getElementById('delete109-modal')?.classList.remove('open');
+      document.getElementById('trash109-modal')?.classList.remove('open');
+      document.getElementById('info-editor-modal')?.classList.remove('open');
       document.getElementById('popper-script-modal')?.classList.remove('open');
       document.getElementById('fs-modal')?.classList.remove('open');
       const dmdModal = document.getElementById('m109-dmd-pos-modal');
@@ -3516,6 +3519,7 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
     if (tbl.has_pac_only) {
       quickBtns += ` <button type="button" class="btn-sm" id="insp-btn-pac-foot">Convert .pac&hellip;</button>`;
     }
+    quickBtns += ` <button type="button" class="btn-sm btn-danger" id="insp-btn-delete-table">Delete Table&hellip;</button>`;
 
     const notesHtml = (tbl.notes && tbl.notes.length)
       ? `<div class="muted" style="font-size:11.5px; line-height:1.4;">${tbl.notes.map((n) => `&bull; ${esc(n)}`).join('<br>')}</div>`
@@ -3728,6 +3732,8 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
         <div class="insp-head-row">
           <div class="insp-title">${esc(tbl.stem)}</div>
           <div class="insp-play-actions">
+            <button type="button" class="btn-sm" id="insp-btn-head-rename" title="Manually rename this table's 10.9 folder, media, .info, and Popper paths">Rename</button>
+            <button type="button" class="btn-sm" id="insp-btn-head-edit-info" title="Edit .info metadata and Popper DB fields">Edit .info</button>
             <button type="button" class="btn-ok btn-sm" id="insp-btn-play" title="${esc(playTitle)}">&#9654; Play</button>
             ${pupOffPlayBtn}
           </div>
@@ -3876,11 +3882,20 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
     panel.querySelector('#insp-btn-head-metadata')?.addEventListener('click', () => {
       openTableMetadataModal(tbl);
     });
+    panel.querySelector('#insp-btn-head-rename')?.addEventListener('click', () => {
+      openTableRenameModal('single', { tbl });
+    });
+    panel.querySelector('#insp-btn-head-edit-info')?.addEventListener('click', () => {
+      openInfoEditorModal(tbl);
+    });
     panel.querySelector('#insp-btn-rename-folder')?.addEventListener('click', () => {
       openTableRenameModal('single', { tbl });
     });
     panel.querySelector('#insp-btn-sync-media')?.addEventListener('click', () => {
       openMediaSyncModal([tbl.stem]);
+    });
+    panel.querySelector('#insp-btn-delete-table')?.addEventListener('click', () => {
+      openDelete109Modal([tbl.stem]);
     });
     panel.querySelector('.insp-vps-sum-link')?.addEventListener('click', (ev) => {
       ev.stopPropagation();
@@ -4502,6 +4517,12 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
         const rmPac = Boolean((document.getElementById('opt-remove_pac') || {}).checked ?? true);
         const saveKey = Boolean((document.getElementById('opt-save_vni_key') || {}).checked);
         openM109Preview(`Convert Encrypted .pac (${stems.length})`, 'Decrypts .pac files in vni/ into native .pal + .vni via tools/pac_convert.py.', '/api/manage109/convert-pac', { pac_key: pk, stems, remove_pac: rmPac, save_vni_key: saveKey }, false);
+      } else if (act === 'delete-tables') {
+        const stems = targets.map((t) => t.stem);
+        if (!stems.length) { showBanner('No 10.9 tables selected or visible to delete.', 'info'); return; }
+        openDelete109Modal(stems);
+      } else if (act === 'deleted-trash') {
+        openTrash109Modal();
       }
     });
   });
@@ -6640,6 +6661,11 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
     const tbl = m109Tables.find((t) => t.stem === tableMetaCtx.stem) || tableMetaCtx.tbl;
     document.getElementById('table-meta-modal')?.classList.remove('open');
     if (tbl) openVpsMatchModal(tbl);
+  });
+  document.getElementById('btn-table-meta-edit-info')?.addEventListener('click', () => {
+    const tbl = m109Tables.find((t) => t.stem === tableMetaCtx.stem) || tableMetaCtx.tbl;
+    document.getElementById('table-meta-modal')?.classList.remove('open');
+    if (tbl) openInfoEditorModal(tbl);
   });
 
   function renderVpsMatchContextCard(tbl, details) {
@@ -9244,6 +9270,41 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
     return jsFormatTitleArticle(title, 'strict');
   }
 
+  function jsSanitizeFolderName(raw) {
+    return String(raw || '')
+      .replace(/[<>:"/\\|?*\x00-\x1f]/g, ' ')
+      .replace(/\s+/g, ' ')
+      .replace(/[. ]+$/g, '')
+      .trim();
+  }
+
+  function jsBuildNormalizeFolderSuggestion(tbl, currentStem) {
+    if (!tbl || typeof tbl !== 'object') return '';
+    const vs = tbl.vps_status || {};
+    const im = tbl.info_meta || {};
+    const rawTitle = (vs.linked && vs.game_name)
+      ? vs.game_name
+      : (im.title || im.Title || '');
+    const rawMfr = (vs.linked && (vs.manufacturer || vs.year))
+      ? (vs.manufacturer || '')
+      : (im.manufacturer || im.Manufacturer || '');
+    const rawYr = (vs.linked && (vs.manufacturer || vs.year))
+      ? (vs.year || '')
+      : (im.year || im.Year || '');
+    const title = String(rawTitle || '').trim();
+    const mfr = String(rawMfr || '').trim();
+    const yrStr = (rawYr != null && String(rawYr).trim() !== '' && Number(rawYr) !== 0)
+      ? String(rawYr).trim()
+      : '';
+    if (!title || (!mfr && !yrStr)) return '';
+    const useLib = Boolean(collectOptions().library_sort_tables);
+    const fmtTitle = useLib ? jsFormatLibrary(title) : title;
+    const paren = [mfr, yrStr].filter(Boolean).join(' ');
+    const candidate = jsSanitizeFolderName(paren ? `${fmtTitle} (${paren})` : fmtTitle);
+    if (!candidate || candidate === currentStem) return '';
+    return candidate;
+  }
+
   let renameModalCtx = {
     mode: 'single',
     oldFolder: '',
@@ -9596,11 +9657,20 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
       if (chipsWrap) {
         const libSug = jsFormatLibrary(stem);
         const strictSug = jsFormatStrict(stem);
-        chipsWrap.innerHTML = '';
-        [
+        const normSug = jsBuildNormalizeFolderSuggestion(tbl, stem);
+        const suggestions = [
           { label: `Library Sort: ${libSug}`, val: libSug, style: 'library' },
           { label: `Strict A-Z: ${strictSug}`, val: strictSug, style: 'strict' },
-        ].forEach((chip) => {
+        ];
+        if (normSug) {
+          suggestions.push({
+            label: `Normalize: ${normSug}`,
+            val: normSug,
+            style: collectOptions().library_sort_tables ? 'library' : 'strict',
+          });
+        }
+        chipsWrap.innerHTML = '';
+        suggestions.forEach((chip) => {
           const btn = document.createElement('button');
           btn.type = 'button';
           btn.className = 'inst-rom-alias-chip';
@@ -9730,6 +9800,690 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
     } catch (err) {
       showBanner(err.message, 'err');
       updateRenameSelectionUi();
+    }
+  });
+
+  // ---- 10.9 Delete Table(s) Modal ----
+  const delete109Ctx = {
+    stems: [],
+    reqSeq: 0,
+    lastPreview: null,
+    loading: false,
+  };
+
+  function getDel109Mode() {
+    return document.getElementById('del109-mode-perm')?.checked ? 'permanent' : 'trash';
+  }
+
+  function syncDel109UiState() {
+    const mode = getDel109Mode();
+    const trashRadio = document.getElementById('del109-mode-trash');
+    const permRadio = document.getElementById('del109-mode-perm');
+    trashRadio?.closest('.mode-card')?.classList.toggle('active', mode === 'trash');
+    permRadio?.closest('.mode-card')?.classList.toggle('active', mode === 'permanent');
+
+    const permWrap = document.getElementById('del109-perm-confirm-wrap');
+    if (permWrap) permWrap.style.display = mode === 'permanent' ? '' : 'none';
+
+    const goBtn = document.getElementById('btn-del109-go');
+    if (!goBtn) return;
+    goBtn.textContent = mode === 'permanent' ? 'Permanently Delete' : 'Move to Trash & Remove';
+
+    const pv = delete109Ctx.lastPreview;
+    const removePopDb = Boolean(document.getElementById('del109-opt-popper-db')?.checked);
+    const tableCount = Number(pv?.summary?.table_count || 0);
+    const popRows = Number(pv?.summary?.popper_row_count || 0);
+    const popRunning = Array.isArray(pv?.popper_running) ? pv.popper_running : [];
+    const popperBlocked = removePopDb && popRunning.length > 0 && popRows > 0;
+    const permConfirmed = mode !== 'permanent' || Boolean(document.getElementById('del109-confirm-perm')?.checked);
+
+    goBtn.disabled = Boolean(
+      delete109Ctx.loading || !pv || !pv.ok || tableCount === 0 || popperBlocked || !permConfirmed
+    );
+  }
+
+  function renderDelete109Preview(pv) {
+    const box = document.getElementById('del109-preview-box');
+    if (!box) return;
+    const d = pv || {};
+    const sum = d.summary || {};
+    const items = Array.isArray(d.items) ? d.items : [];
+    const skipped = Array.isArray(d.skipped) ? d.skipped : [];
+    const warns = Array.isArray(d.warnings) ? d.warnings : [];
+    const popRunning = Array.isArray(d.popper_running) ? d.popper_running : [];
+    const removePopDb = Boolean(d.remove_popper_db ?? document.getElementById('del109-opt-popper-db')?.checked);
+    const removePopMedia = Boolean(d.remove_popper_media ?? document.getElementById('del109-opt-popper-media')?.checked);
+    const popRows = Number(sum.popper_row_count || 0);
+
+    const popperWarnHtml = (removePopDb && popRunning.length > 0 && popRows > 0)
+      ? `<div class="del109-alert-err"><strong>PinUP Popper is currently running</strong> (<code>${esc(popRunning.join(', '))}</code>). Close Popper before deleting DB rows, or uncheck &ldquo;Remove from PinUP Popper DB&rdquo;.</div>`
+      : '';
+
+    const sharedCnt = Number(sum.shared_popmedia_tables || 0);
+    const summaryHtml = `
+      <div class="del109-summary-strip">
+        <span class="badge b-popper">Tables: ${Number(sum.table_count || 0)}</span>
+        <span class="badge b-empty">VPX 10.9 Size: ${esc(sum.total_table_human || fmtBytes(sum.total_table_bytes || 0))}</span>
+        <span class="badge ${popRows > 0 ? 'b-warn' : 'b-empty'}">Popper DB Rows: ${popRows}</span>
+        <span class="badge ${Number(sum.popmedia_file_count || 0) > 0 ? 'b-popper' : 'b-empty'}">POPMedia: ${Number(sum.popmedia_file_count || 0)} (${esc(sum.popmedia_human || fmtBytes(sum.popmedia_bytes || 0))})</span>
+        ${sharedCnt > 0 ? `<span class="badge b-ok">Shared POPMedia Protected: ${sharedCnt}</span>` : ''}
+        <span class="badge b-empty">Total: ${esc(sum.total_human || fmtBytes(sum.total_bytes || 0))}</span>
+      </div>
+    `;
+
+    const warnsHtml = warns.length
+      ? `<div class="insp-alert" style="margin-bottom:8px;"><strong>Warnings:</strong><ul>${warns.map((w) => `<li>${esc(w)}</li>`).join('')}</ul></div>`
+      : '';
+
+    const skippedHtml = skipped.length
+      ? `<div class="insp-alert" style="margin-bottom:8px;"><strong>Skipped (${skipped.length}):</strong><ul>${skipped.map((s) => `<li><code>${esc(s.stem || '')}</code> &mdash; ${esc(s.reason || 'Skipped')}</li>`).join('')}</ul></div>`
+      : '';
+
+    const itemsHtml = items.length
+      ? `<div class="modal-asset-list" style="max-height:none;">${items.map((it) => {
+          const rows = Array.isArray(it.popper_rows) ? it.popper_rows : [];
+          const pmFiles = Array.isArray(it.popmedia_files) ? it.popmedia_files : [];
+          const sharedWith = Array.isArray(it.popmedia_shared_with) ? it.popmedia_shared_with : [];
+          const itWarns = Array.isArray(it.warnings) ? it.warnings : [];
+
+          let popRowHtml = '<span class="muted">No matched Popper 10.9 DB row</span>';
+          if (rows.length > 0) {
+            const rowDesc = rows.map((r) => `GameID ${esc(String(r.game_id ?? ''))}: ${esc(r.game_display || r.game_name || r.game_filename || '')}`).join(' &middot; ');
+            popRowHtml = removePopDb
+              ? `<span class="badge b-warn">Popper DB (${rows.length})</span> <span class="muted">${rowDesc}</span>`
+              : `<span class="badge b-empty">Popper DB kept (${rows.length})</span> <span class="muted">${rowDesc}</span>`;
+          }
+
+          let mediaHtml = '<span class="muted">No POPMedia files found</span>';
+          if (sharedWith.length > 0) {
+            mediaHtml = `<span class="badge b-ok del109-shared-badge">POPMedia kept &mdash; shared with ${esc(sharedWith.join(', '))}</span>`;
+          } else if (pmFiles.length > 0) {
+            const pmSz = it.popmedia_size_bytes ? fmtBytes(it.popmedia_size_bytes) : '0 B';
+            const pmTag = removePopMedia
+              ? `<span class="badge b-popper">${pmFiles.length} POPMedia (${esc(pmSz)})</span>`
+              : `<span class="badge b-empty">POPMedia kept (${pmFiles.length})</span>`;
+            const pmSample = pmFiles.slice(0, 12).map((f) => {
+              const label = f.folder ? `${f.folder}/${f.name}` : (f.name || f.path || '');
+              return `<li><code>${esc(label)}</code>${f.size_bytes ? ` <span class="muted">(${esc(fmtBytes(f.size_bytes))})</span>` : ''}</li>`;
+            }).join('');
+            const moreLine = pmFiles.length > 12 ? `<li class="muted">&hellip;and ${pmFiles.length - 12} more file(s)</li>` : '';
+            mediaHtml = `
+              <details style="margin-top:3px;">
+                <summary style="cursor:pointer; font-size:11.5px;">${pmTag} <span class="muted">Click to inspect files</span></summary>
+                <ul class="xfer-list">${pmSample}${moreLine}</ul>
+              </details>
+            `;
+          }
+
+          const warnList = itWarns.length
+            ? `<div style="color:var(--warn); font-size:11.5px; margin-top:3px;">${itWarns.map((w) => `&bull; ${esc(w)}`).join('<br>')}</div>`
+            : '';
+
+          return `
+            <div class="modal-asset-item">
+              <div class="row" style="justify-content:space-between; gap:8px;">
+                <span><strong>${esc(it.stem || '')}</strong>${it.vpx_name ? ` <code class="muted">${esc(it.vpx_name)}</code>` : ''}</span>
+                <span class="muted" style="font-size:11.5px;">${esc(it.size_human || fmtBytes(it.size_bytes || 0))} &middot; ${Number(it.file_count || 0)} file(s)</span>
+              </div>
+              <div style="font-size:11.5px; margin-top:4px;">${popRowHtml}</div>
+              <div style="font-size:11.5px; margin-top:3px;">${mediaHtml}</div>
+              ${warnList}
+            </div>
+          `;
+        }).join('')}</div>`
+      : '<div class="muted">No matching 10.9 tables to delete.</div>';
+
+    box.innerHTML = `${popperWarnHtml}${summaryHtml}${warnsHtml}${skippedHtml}${itemsHtml}`;
+  }
+
+  async function loadDelete109Preview() {
+    const box = document.getElementById('del109-preview-box');
+    const mode = getDel109Mode();
+    const removePopperDb = Boolean(document.getElementById('del109-opt-popper-db')?.checked);
+    const removePopperMedia = Boolean(document.getElementById('del109-opt-popper-media')?.checked);
+    const seq = ++delete109Ctx.reqSeq;
+    delete109Ctx.loading = true;
+    delete109Ctx.lastPreview = null;
+    syncDel109UiState();
+    if (box) box.innerHTML = '<div class="muted">Computing dry-run preview&hellip;</div>';
+    try {
+      if (settingsDirty) await syncSettingsToServer();
+      const res = await api('/api/manage109/delete/preview', {
+        method: 'POST',
+        body: JSON.stringify({
+          stems: delete109Ctx.stems,
+          mode,
+          remove_popper_db: removePopperDb,
+          remove_popper_media: removePopperMedia,
+        }),
+      });
+      if (seq !== delete109Ctx.reqSeq) return;
+      delete109Ctx.lastPreview = res;
+      delete109Ctx.loading = false;
+      renderDelete109Preview(res);
+      syncDel109UiState();
+    } catch (err) {
+      if (seq !== delete109Ctx.reqSeq) return;
+      delete109Ctx.loading = false;
+      if (box) box.innerHTML = `<div style="color:var(--err);">${esc(err.message)}</div>`;
+      syncDel109UiState();
+    }
+  }
+
+  function openDelete109Modal(stems) {
+    const list = Array.isArray(stems) ? stems.filter(Boolean) : [];
+    if (!list.length) return;
+    delete109Ctx.stems = list;
+    delete109Ctx.lastPreview = null;
+
+    const titleEl = document.getElementById('del109-title');
+    const subEl = document.getElementById('del109-sub');
+    if (titleEl) {
+      titleEl.textContent = list.length === 1
+        ? `Delete 10.9 Table \u2014 "${list[0]}"`
+        : `Delete ${list.length} Selected 10.9 Tables`;
+    }
+    if (subEl) {
+      subEl.textContent = list.length === 1
+        ? `Removes "${list[0]}" from VPX 10.9 Tables and optionally cleans PinUP Popper DB and unshared POPMedia.`
+        : `Targeted: ${list.length} table(s). Inspect the dry-run preview below before confirming.`;
+    }
+
+    const trashRadio = document.getElementById('del109-mode-trash');
+    const permRadio = document.getElementById('del109-mode-perm');
+    const popDbCb = document.getElementById('del109-opt-popper-db');
+    const popMediaCb = document.getElementById('del109-opt-popper-media');
+    const permConfCb = document.getElementById('del109-confirm-perm');
+    if (trashRadio) trashRadio.checked = true;
+    if (permRadio) permRadio.checked = false;
+    if (popDbCb) popDbCb.checked = true;
+    if (popMediaCb) popMediaCb.checked = true;
+    if (permConfCb) permConfCb.checked = false;
+
+    syncDel109UiState();
+    document.getElementById('delete109-modal')?.classList.add('open');
+    loadDelete109Preview();
+  }
+
+  ['del109-mode-trash', 'del109-mode-perm'].forEach((id) => {
+    document.getElementById(id)?.addEventListener('change', () => {
+      const permConf = document.getElementById('del109-confirm-perm');
+      if (permConf) permConf.checked = false;
+      syncDel109UiState();
+      loadDelete109Preview();
+    });
+  });
+  ['del109-opt-popper-db', 'del109-opt-popper-media'].forEach((id) => {
+    document.getElementById(id)?.addEventListener('change', loadDelete109Preview);
+  });
+  document.getElementById('del109-confirm-perm')?.addEventListener('change', syncDel109UiState);
+  document.getElementById('btn-del109-refresh')?.addEventListener('click', loadDelete109Preview);
+  document.getElementById('btn-del109-cancel')?.addEventListener('click', () => {
+    document.getElementById('delete109-modal')?.classList.remove('open');
+  });
+  document.getElementById('delete109-modal')?.addEventListener('click', (ev) => {
+    if (ev.target && ev.target.id === 'delete109-modal') {
+      ev.target.classList.remove('open');
+    }
+  });
+  document.getElementById('btn-del109-go')?.addEventListener('click', async () => {
+    const goBtn = document.getElementById('btn-del109-go');
+    const mode = getDel109Mode();
+    const removePopperDb = Boolean(document.getElementById('del109-opt-popper-db')?.checked);
+    const removePopperMedia = Boolean(document.getElementById('del109-opt-popper-media')?.checked);
+    const confirmPerm = mode === 'permanent' && Boolean(document.getElementById('del109-confirm-perm')?.checked);
+    if (goBtn) {
+      goBtn.disabled = true;
+      goBtn.textContent = mode === 'permanent' ? 'Deleting\u2026' : 'Moving to Trash\u2026';
+    }
+    try {
+      const res = await api('/api/manage109/delete/execute', {
+        method: 'POST',
+        body: JSON.stringify({
+          stems: delete109Ctx.stems,
+          mode,
+          remove_popper_db: removePopperDb,
+          remove_popper_media: removePopperMedia,
+          confirm_permanent: confirmPerm,
+        }),
+      });
+      const deleted = Array.isArray(res.deleted_tables) ? res.deleted_tables : [];
+      const failed = Array.isArray(res.failed_tables) ? res.failed_tables : [];
+      const errs = Array.isArray(res.errors) ? res.errors : [];
+      const warns = Array.isArray(res.warnings) ? res.warnings : [];
+
+      if (deleted.length > 0) {
+        const delSet = new Set(deleted);
+        m109Tables = m109Tables.filter((t) => !delSet.has(t.stem));
+        if (m109LastData && Array.isArray(m109LastData.tables)) {
+          m109LastData.tables = m109LastData.tables.filter((t) => !delSet.has(t.stem));
+        }
+        delSet.forEach((s) => m109Selected.delete(s));
+        if (delSet.has(m109ActiveStem)) {
+          const vis = m109FilteredTables();
+          m109ActiveStem = vis.length ? vis[0].stem : '';
+        }
+        renderM109FilterPills();
+        renderM109Rows();
+      }
+
+      if (!res.ok && deleted.length === 0) {
+        const msg = errs[0] || (failed[0] && `${failed[0].stem}: ${failed[0].error}`) || 'Delete failed.';
+        showBanner(msg, 'err');
+        syncDel109UiState();
+        return;
+      }
+
+      document.getElementById('delete109-modal')?.classList.remove('open');
+      const szText = res.total_human || fmtBytes(res.total_bytes || 0);
+      const popDbNote = res.popper_rows_removed ? `, ${res.popper_rows_removed} Popper DB row(s) removed` : '';
+      const popMediaNote = res.popmedia_removed ? `, ${res.popmedia_removed} POPMedia file(s) removed` : '';
+      const backupNote = res.popper_db_backup ? ` · DB backup: ${res.popper_db_backup}` : '';
+      const failNote = failed.length ? ` · Failed (${failed.length}): ${failed.map((f) => `${f.stem} (${f.error})`).join(', ')}` : '';
+      const warnNote = warns.length ? ` · ${warns[0]}` : '';
+      const errNote = errs.length ? ` · ${errs[0]}` : '';
+      const baseMsg = mode === 'permanent'
+        ? `Permanently deleted ${deleted.length} table(s) (${szText})${popDbNote}${popMediaNote}${backupNote}.`
+        : `Moved ${deleted.length} table(s) (${szText}) to trash batch ${res.batch_id || ''}${res.batch_dir ? ` (${res.batch_dir})` : ''}${popDbNote}${popMediaNote}${backupNote}. You can restore deleted tables from Bulk Actions → Trash / Restore Deleted 10.9 Tables.`;
+      const tone = (failed.length > 0 || errs.length > 0 || warns.length > 0) ? 'warn' : 'ok';
+      showBanner(`${baseMsg}${failNote}${warnNote}${errNote}`, tone);
+    } catch (err) {
+      showBanner(err.message, 'err');
+      syncDel109UiState();
+    }
+  });
+
+  // ---- Trash / Restore Deleted 10.9 Tables Modal ----
+  function renderTrash109List(data) {
+    const rootEl = document.getElementById('trash109-root');
+    const listEl = document.getElementById('trash109-list');
+    if (rootEl && data && data.trash_root) {
+      rootEl.textContent = data.trash_root;
+    }
+    if (!listEl) return;
+    const batches = Array.isArray(data?.batches) ? data.batches : [];
+    if (!batches.length) {
+      listEl.innerHTML = '<div class="muted" style="padding:18px; text-align:center;">Trash is empty &mdash; no deleted 10.9 table batches found.</div>';
+      return;
+    }
+
+    listEl.innerHTML = batches.map((b) => {
+      const tbls = Array.isArray(b.tables) ? b.tables : [];
+      const rowsHtml = tbls.map((t) => {
+        const pmCount = Number(t.popmedia_count || 0);
+        const popCount = Number(t.popper_row_count || 0);
+        const metaParts = [
+          esc(t.size_human || fmtBytes(t.size_bytes || 0)),
+          `${pmCount} POPMedia`,
+          `${popCount} Popper row(s)`,
+        ];
+        let actionHtml = '';
+        if (t.restored) {
+          actionHtml = '<span class="badge b-ok">Restored</span>';
+        } else {
+          const canRes = t.can_restore !== false;
+          const disAttr = canRes ? '' : ' disabled title="Cannot restore (folder already exists in 10.9 Tables or missing files)"';
+          actionHtml = `<button type="button" class="btn-ok btn-sm btn-trash109-restore" data-batch="${esc(b.batch_id || '')}" data-stem="${esc(t.stem || '')}"${disAttr}>Restore</button>`;
+        }
+        return `
+          <div class="trash109-row">
+            <div>
+              <strong>${esc(t.stem || '')}</strong>
+              <span class="muted" style="font-size:11.5px; margin-left:6px;">${metaParts.join(' &middot; ')}</span>
+            </div>
+            <div>${actionHtml}</div>
+          </div>
+        `;
+      }).join('');
+
+      return `
+        <div class="trash109-batch" data-batch-id="${esc(b.batch_id || '')}">
+          <div class="trash109-batch-head">
+            <div>
+              <strong>Batch <code>${esc(b.batch_id || '')}</code></strong>
+              ${b.created_at ? `<span class="muted" style="font-size:11.5px; margin-left:6px;">${esc(b.created_at)}</span>` : ''}
+            </div>
+            <div class="row" style="gap:6px;">
+              <button type="button" class="btn-sm btn-danger btn-trash109-purge" data-batch="${esc(b.batch_id || '')}">Empty Batch Permanently</button>
+              <button type="button" class="btn-sm btn-trash109-purge-cancel" data-batch="${esc(b.batch_id || '')}" style="display:none;">Cancel</button>
+            </div>
+          </div>
+          ${rowsHtml || '<div class="muted" style="font-size:12px;">Empty batch</div>'}
+        </div>
+      `;
+    }).join('');
+
+    listEl.querySelectorAll('.btn-trash109-restore').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const batchId = btn.dataset.batch || '';
+        const stem = btn.dataset.stem || '';
+        const restoreDb = Boolean(document.getElementById('trash109-opt-popper-db')?.checked);
+        const restoreMedia = Boolean(document.getElementById('trash109-opt-popmedia')?.checked);
+        btn.disabled = true;
+        btn.textContent = 'Restoring\u2026';
+        try {
+          const res = await api('/api/manage109/deleted/restore', {
+            method: 'POST',
+            body: JSON.stringify({
+              batch_id: batchId,
+              stem,
+              restore_popper_db: restoreDb,
+              restore_popmedia: restoreMedia,
+            }),
+          });
+          m109ActiveStem = res.stem || stem;
+          await loadTrash109List();
+          if (m109HasScanned || m109Tables.length > 0 || getSettingPath('dest_tables')) {
+            runM109Scan().catch(() => {});
+          }
+          const warns = Array.isArray(res.warnings) ? res.warnings : [];
+          const msg =
+            `Restored "${res.stem || stem}" from batch ${res.batch_id || batchId}` +
+            ` (${Number(res.popmedia_restored || 0)} POPMedia, ${Number(res.popper_rows_restored || 0)} Popper DB row(s))` +
+            (res.popper_db_backup ? ` · DB backup: ${res.popper_db_backup}` : '') +
+            (warns.length ? ` · Note: ${warns[0]}` : '') + '.';
+          showBanner(msg, warns.length ? 'warn' : 'ok');
+        } catch (err) {
+          showBanner(err.message, 'err');
+          btn.disabled = false;
+          btn.textContent = 'Restore';
+        }
+      });
+    });
+
+    listEl.querySelectorAll('.btn-trash109-purge').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const batchId = btn.dataset.batch || '';
+        const cancelBtn = btn.parentElement?.querySelector('.btn-trash109-purge-cancel');
+        if (btn.dataset.armed !== '1') {
+          btn.dataset.armed = '1';
+          btn.textContent = 'Confirm Permanent Purge';
+          if (cancelBtn) cancelBtn.style.display = '';
+          return;
+        }
+        btn.disabled = true;
+        btn.textContent = 'Purging\u2026';
+        if (cancelBtn) cancelBtn.style.display = 'none';
+        try {
+          const res = await api('/api/manage109/deleted/purge', {
+            method: 'POST',
+            body: JSON.stringify({ batch_id: batchId }),
+          });
+          showBanner(`Permanently emptied trash batch ${res.batch_id || batchId} (freed ${res.freed_human || fmtBytes(res.freed_bytes || 0)}).`, 'ok');
+          await loadTrash109List();
+        } catch (err) {
+          showBanner(err.message, 'err');
+          btn.disabled = false;
+          btn.dataset.armed = '0';
+          btn.textContent = 'Empty Batch Permanently';
+        }
+      });
+    });
+
+    listEl.querySelectorAll('.btn-trash109-purge-cancel').forEach((cancelBtn) => {
+      cancelBtn.addEventListener('click', () => {
+        const purgeBtn = cancelBtn.parentElement?.querySelector('.btn-trash109-purge');
+        if (purgeBtn) {
+          purgeBtn.dataset.armed = '0';
+          purgeBtn.textContent = 'Empty Batch Permanently';
+        }
+        cancelBtn.style.display = 'none';
+      });
+    });
+  }
+
+  async function loadTrash109List() {
+    const listEl = document.getElementById('trash109-list');
+    if (listEl) listEl.innerHTML = '<div class="muted">Loading deleted batches&hellip;</div>';
+    try {
+      if (settingsDirty) await syncSettingsToServer();
+      const res = await api('/api/manage109/deleted');
+      renderTrash109List(res);
+    } catch (err) {
+      if (listEl) listEl.innerHTML = `<div style="color:var(--err);">${esc(err.message)}</div>`;
+    }
+  }
+
+  function openTrash109Modal() {
+    document.getElementById('trash109-modal')?.classList.add('open');
+    loadTrash109List();
+  }
+
+  document.getElementById('btn-trash109-refresh')?.addEventListener('click', loadTrash109List);
+  document.getElementById('btn-trash109-close')?.addEventListener('click', () => {
+    document.getElementById('trash109-modal')?.classList.remove('open');
+  });
+  document.getElementById('trash109-modal')?.addEventListener('click', (ev) => {
+    if (ev.target && ev.target.id === 'trash109-modal') {
+      ev.target.classList.remove('open');
+    }
+  });
+
+  // ---- Basic .info & Popper DB Editor Modal ----
+  const infoEditorCtx = {
+    stem: '',
+    inPopper109: false,
+    popperRunning: [],
+    loading: false,
+    reqSeq: 0,
+  };
+
+  function syncInfoEditorSaveBtn() {
+    const saveBtn = document.getElementById('btn-ie-save');
+    const upPop = Boolean(document.getElementById('ie-update-popper')?.checked);
+    const popBlocked = upPop && infoEditorCtx.inPopper109 && infoEditorCtx.popperRunning.length > 0;
+    if (saveBtn) {
+      saveBtn.disabled = Boolean(infoEditorCtx.loading || popBlocked);
+      saveBtn.title = popBlocked
+        ? 'Close PinUP Popper before saving to PUPDatabase.db, or uncheck "Also update PinUP Popper DB".'
+        : '';
+    }
+  }
+
+  function ieStrVal(v) {
+    if (v === null || v === undefined) return '';
+    if (Array.isArray(v)) return v.map((x) => String(x || '').trim()).filter(Boolean).join(', ');
+    return String(v);
+  }
+
+  function ieNumStrVal(v) {
+    if (v === null || v === undefined || v === '' || Number(v) === 0) return '';
+    return String(v);
+  }
+
+  function populateInfoEditorForm(res) {
+    const f = (res && res.fields) || {};
+    const setVal = (id, v) => { const el = document.getElementById(id); if (el) el.value = v; };
+    setVal('ie-title', ieStrVal(f.title));
+    setVal('ie-manufacturer', ieStrVal(f.manufacturer));
+    setVal('ie-year', ieNumStrVal(f.year));
+    setVal('ie-version', ieStrVal(f.version));
+    setVal('ie-rom', ieStrVal(f.rom));
+    setVal('ie-type', ieStrVal(f.table_type));
+    setVal('ie-theme', ieStrVal(f.theme));
+    setVal('ie-authors', ieStrVal(f.authors));
+    setVal('ie-designer', ieStrVal(f.designer));
+    setVal('ie-players', ieNumStrVal(f.players));
+    setVal('ie-ipdb', ieStrVal(f.ipdb_id));
+    setVal('ie-vps', ieStrVal(f.vps_id));
+    setVal('ie-tags', ieStrVal(f.tags));
+    setVal('ie-description', ieStrVal(f.description));
+
+    const chipsWrap = document.getElementById('ie-title-chips');
+    if (chipsWrap) {
+      chipsWrap.innerHTML = '';
+      const ts = (res && res.title_suggestions) || {};
+      const opts = [];
+      if (ts.library) opts.push({ label: `Library Sort: ${ts.library}`, val: ts.library });
+      if (ts.strict) opts.push({ label: `Strict A\u2013Z: ${ts.strict}`, val: ts.strict });
+      opts.forEach((chip) => {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'inst-rom-alias-chip';
+        btn.textContent = chip.label;
+        btn.addEventListener('click', () => {
+          const inp = document.getElementById('ie-title');
+          if (inp) inp.value = chip.val;
+        });
+        chipsWrap.appendChild(btn);
+      });
+    }
+
+    const statusRow = document.getElementById('ie-status-row');
+    if (statusRow) {
+      const infoBadge = res.has_info
+        ? '<span class="badge b-ok">.info exists (will update)</span>'
+        : '<span class="badge b-warn">No .info yet (will create)</span>';
+      const popBadge = res.in_popper_109
+        ? `<span class="badge b-popper">In Popper 10.9 (GameID ${esc(String(res.popper_game_id ?? ''))}: ${esc(res.popper_game_name || '')})</span>`
+        : '<span class="badge b-empty">Not in Popper 10.9</span>';
+      const pathHtml = res.info_path ? `<code class="muted" style="font-size:11px;">${esc(res.info_path)}</code>` : '';
+      statusRow.innerHTML = `${infoBadge}${popBadge}${pathHtml}`;
+    }
+
+    const popRunning = Array.isArray(res.popper_running) ? res.popper_running : [];
+    infoEditorCtx.inPopper109 = Boolean(res.in_popper_109);
+    infoEditorCtx.popperRunning = popRunning;
+
+    const warnEl = document.getElementById('ie-popper-warn');
+    if (warnEl) {
+      if (popRunning.length > 0 && res.in_popper_109) {
+        warnEl.style.display = '';
+        warnEl.innerHTML = `<strong>PinUP Popper is currently running</strong> (<code>${esc(popRunning.join(', '))}</code>). Close Popper before writing to <code>PUPDatabase.db</code>, or uncheck &ldquo;Also update PinUP Popper DB&rdquo; to save <code>.info</code> only.`;
+      } else {
+        warnEl.style.display = 'none';
+        warnEl.textContent = '';
+      }
+    }
+
+    const upPopCb = document.getElementById('ie-update-popper');
+    const upPopHint = document.getElementById('ie-update-popper-hint');
+    if (upPopCb) {
+      upPopCb.disabled = !res.in_popper_109;
+      upPopCb.checked = Boolean(res.in_popper_109);
+    }
+    if (upPopHint) {
+      upPopHint.textContent = res.in_popper_109
+        ? `Syncs editable metadata to GameID ${res.popper_game_id ?? ''} (${res.popper_game_name || res.stem || ''}).`
+        : 'Unavailable — this table is not registered in PinUP Popper 10.9.';
+    }
+    syncInfoEditorSaveBtn();
+  }
+
+  async function openInfoEditorModal(tbl) {
+    if (!tbl || !tbl.stem) return;
+    infoEditorCtx.stem = tbl.stem;
+    infoEditorCtx.loading = true;
+    infoEditorCtx.inPopper109 = false;
+    infoEditorCtx.popperRunning = [];
+    const seq = ++infoEditorCtx.reqSeq;
+
+    const titleEl = document.getElementById('ie-modal-title');
+    const subEl = document.getElementById('ie-modal-sub');
+    const statusRow = document.getElementById('ie-status-row');
+    const warnEl = document.getElementById('ie-popper-warn');
+    if (titleEl) titleEl.textContent = `Edit .info & Popper DB \u2014 "${tbl.stem}"`;
+    if (subEl) subEl.textContent = `Folder: ${tbl.folder_name || tbl.stem}${tbl.vpx_name ? ` · .vpx: ${tbl.vpx_name}` : ''}`;
+    if (statusRow) statusRow.innerHTML = '<span class="muted">Loading .info &amp; Popper DB fields&hellip;</span>';
+    if (warnEl) warnEl.style.display = 'none';
+
+    const saveBtn = document.getElementById('btn-ie-save');
+    if (saveBtn) {
+      saveBtn.disabled = true;
+      saveBtn.textContent = 'Save Changes';
+    }
+    document.getElementById('info-editor-modal')?.classList.add('open');
+
+    try {
+      if (settingsDirty) await syncSettingsToServer();
+      const res = await api('/api/manage109/info/get', {
+        method: 'POST',
+        body: JSON.stringify({ stem: tbl.stem }),
+      });
+      if (seq !== infoEditorCtx.reqSeq) return;
+      infoEditorCtx.loading = false;
+      if (subEl && (res.folder_name || res.vpx_name)) {
+        subEl.textContent = `Folder: ${res.folder_name || tbl.stem}${res.vpx_name ? ` · .vpx: ${res.vpx_name}` : ''}`;
+      }
+      populateInfoEditorForm(res);
+      document.getElementById('ie-title')?.focus();
+    } catch (err) {
+      if (seq !== infoEditorCtx.reqSeq) return;
+      infoEditorCtx.loading = false;
+      if (statusRow) statusRow.innerHTML = `<span style="color:var(--err);">${esc(err.message)}</span>`;
+      syncInfoEditorSaveBtn();
+    }
+  }
+
+  document.getElementById('ie-update-popper')?.addEventListener('change', syncInfoEditorSaveBtn);
+  document.getElementById('btn-ie-cancel')?.addEventListener('click', () => {
+    document.getElementById('info-editor-modal')?.classList.remove('open');
+  });
+  document.getElementById('info-editor-modal')?.addEventListener('click', (ev) => {
+    if (ev.target && ev.target.id === 'info-editor-modal') {
+      ev.target.classList.remove('open');
+    }
+  });
+  document.getElementById('btn-ie-save')?.addEventListener('click', async () => {
+    const saveBtn = document.getElementById('btn-ie-save');
+    const getVal = (id) => (document.getElementById(id)?.value ?? '').trim();
+    const yearRaw = getVal('ie-year');
+    const playersRaw = getVal('ie-players');
+    const fields = {
+      title: getVal('ie-title'),
+      manufacturer: getVal('ie-manufacturer'),
+      year: yearRaw ? (Number.isFinite(Number(yearRaw)) ? parseInt(yearRaw, 10) : yearRaw) : '',
+      table_type: getVal('ie-type'),
+      theme: getVal('ie-theme'),
+      authors: getVal('ie-authors'),
+      designer: getVal('ie-designer'),
+      players: playersRaw ? (Number.isFinite(Number(playersRaw)) ? parseInt(playersRaw, 10) : playersRaw) : '',
+      version: getVal('ie-version'),
+      rom: getVal('ie-rom'),
+      ipdb_id: getVal('ie-ipdb'),
+      vps_id: getVal('ie-vps'),
+      tags: getVal('ie-tags'),
+      description: (document.getElementById('ie-description')?.value ?? '').trim(),
+    };
+    const updatePopper = Boolean(
+      infoEditorCtx.inPopper109 && document.getElementById('ie-update-popper')?.checked
+    );
+    if (saveBtn) {
+      saveBtn.disabled = true;
+      saveBtn.textContent = 'Saving\u2026';
+    }
+    try {
+      const res = await api('/api/manage109/info/save', {
+        method: 'POST',
+        body: JSON.stringify({
+          stem: infoEditorCtx.stem,
+          fields,
+          update_popper: updatePopper,
+        }),
+      });
+      const savedFields = res.fields || fields;
+      [m109Tables, m109LastData && m109LastData.tables].forEach((arr) => {
+        if (!Array.isArray(arr)) return;
+        const t = arr.find((x) => x.stem === infoEditorCtx.stem);
+        if (t) {
+          t.has_info = true;
+          t.info_meta = Object.assign({}, t.info_meta || {}, savedFields);
+        }
+      });
+      renderM109Rows();
+      document.getElementById('info-editor-modal')?.classList.remove('open');
+
+      const cols = Array.isArray(res.popper_columns_updated) ? res.popper_columns_updated : [];
+      const warns = Array.isArray(res.warnings) ? res.warnings : [];
+      const popNote = res.popper_updated
+        ? ` Updated Popper DB GameID ${res.popper_game_id ?? ''} (${cols.length ? cols.join(', ') : 'no changed columns'})${res.popper_db_backup ? ` · backup: ${res.popper_db_backup}` : ''}.`
+        : '';
+      const warnNote = warns.length ? ` Note: ${warns[0]}` : '';
+      showBanner(`Saved .info for "${res.stem || infoEditorCtx.stem}".${popNote}${warnNote}`, warns.length ? 'warn' : 'ok');
+    } catch (err) {
+      showBanner(err.message, 'err');
+      if (saveBtn) saveBtn.textContent = 'Save Changes';
+      syncInfoEditorSaveBtn();
     }
   });
 

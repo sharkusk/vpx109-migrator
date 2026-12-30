@@ -383,6 +383,9 @@
           <button type="button" class="m109-bulk-item" data-bulk="popper-add" role="menuitem">Add to Popper 10.9&hellip; <span class="muted" id="m109-bulk-cnt-pop"></span></button>
           <button type="button" class="m109-bulk-item" data-bulk="popper-launch-script" role="menuitem">Popper 10.9 Launch Script (PuP Off)&hellip;</button>
           <button type="button" class="m109-bulk-item" data-bulk="convert-pac" role="menuitem">Convert Encrypted .pac&hellip; <span class="muted" id="m109-bulk-cnt-pac"></span></button>
+          <div class="m109-bulk-sep"></div>
+          <button type="button" class="m109-bulk-item" data-bulk="delete-tables" role="menuitem" style="color:var(--danger);">Delete Selected 10.9 Table(s)&hellip;</button>
+          <button type="button" class="m109-bulk-item" data-bulk="deleted-trash" role="menuitem">Trash / Restore Deleted 10.9 Tables&hellip;</button>
         </div>
       </div>
     </div>
@@ -1409,9 +1412,188 @@
     <div id="table-meta-sub" class="muted" style="font-size:12.5px; margin-bottom:10px;"></div>
     <div id="table-meta-body" class="table-meta-body"></div>
     <div class="modal-actions">
-      <button id="btn-table-meta-vps" type="button" style="margin-right:auto;">Link / Match VPS&hellip;</button>
+      <button id="btn-table-meta-vps" type="button">Link / Match VPS&hellip;</button>
+      <button id="btn-table-meta-edit-info" type="button" style="margin-right:auto;">Edit .info &amp; Popper&hellip;</button>
       <button id="btn-table-meta-refresh" type="button">Refresh</button>
       <button id="btn-table-meta-close" type="button" class="btn-primary">Close</button>
+    </div>
+  </div>
+</div>
+
+<div id="delete109-modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="del109-title">
+  <div class="modal modal-wide" style="max-width:780px;">
+    <h3 id="del109-title">Delete 10.9 Table(s)</h3>
+    <div id="del109-sub" class="muted" style="font-size:12.5px; margin-bottom:10px;"></div>
+
+    <div class="mode-grid" style="margin-bottom:10px;">
+      <label class="mode-card active">
+        <input type="radio" name="del109-mode" id="del109-mode-trash" value="trash" checked>
+        <div>
+          <div class="mode-title">Move to reversible trash folder (<code>_deleted_from_109/</code>) <span class="badge b-ok">Recommended</span></div>
+          <div class="mode-desc">Moves VPX 10.9 table folder(s), unshared POPMedia, and Popper DB snapshots so you can restore anytime.</div>
+        </div>
+      </label>
+      <label class="mode-card">
+        <input type="radio" name="del109-mode" id="del109-mode-perm" value="permanent">
+        <div>
+          <div class="mode-title" style="color:var(--danger);">Permanently delete files (cannot be undone)</div>
+          <div class="mode-desc">Immediately deletes the 10.9 table folder(s) and unshared POPMedia files from disk.</div>
+        </div>
+      </label>
+    </div>
+
+    <div class="sv-subbox" style="display:flex; flex-direction:column; gap:6px;">
+      <label class="toggle" style="font-size:12.5px;">
+        <input id="del109-opt-popper-db" type="checkbox" checked>
+        <span>Remove from PinUP Popper DB (<code>PUPDatabase.db</code> &mdash; backed up first)</span>
+      </label>
+      <label class="toggle" style="font-size:12.5px;">
+        <input id="del109-opt-popper-media" type="checkbox" checked>
+        <span>Remove unshared Popper <code>POPMedia</code> files (automatically skips media still used by 10.8 / other emulators)</span>
+      </label>
+    </div>
+
+    <div id="del109-preview-box" class="modal-meta" style="max-height:40vh; overflow-y:auto;">
+      <div class="muted">Loading dry-run preview&hellip;</div>
+    </div>
+
+    <div id="del109-perm-confirm-wrap" class="del109-perm-confirm" style="display:none;">
+      <label>
+        <input id="del109-confirm-perm" type="checkbox">
+        <span>I understand the VPX 10.9 folder(s) and unshared POPMedia files will be permanently deleted</span>
+      </label>
+    </div>
+
+    <div class="modal-actions">
+      <button id="btn-del109-refresh" type="button" style="margin-right:auto;">Refresh Preview</button>
+      <button id="btn-del109-cancel" type="button">Cancel</button>
+      <button id="btn-del109-go" type="button" class="btn-danger" disabled>Move to Trash &amp; Remove</button>
+    </div>
+  </div>
+</div>
+
+<div id="trash109-modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="trash109-title">
+  <div class="modal modal-wide" style="max-width:780px;">
+    <h3 id="trash109-title">Trash / Restore Deleted 10.9 Tables</h3>
+    <div class="muted" style="font-size:12.5px; margin-bottom:10px;">Trash root: <code id="trash109-root">_deleted_from_109/</code></div>
+
+    <div class="row" style="gap:10px; flex-wrap:wrap; margin-bottom:10px;">
+      <label class="toggle" style="font-size:12.5px;">
+        <input id="trash109-opt-popper-db" type="checkbox" checked>
+        <span>Restore PinUP Popper DB row(s) (backs up DB first)</span>
+      </label>
+      <label class="toggle" style="font-size:12.5px;">
+        <input id="trash109-opt-popmedia" type="checkbox" checked>
+        <span>Restore unshared <code>POPMedia</code> file(s)</span>
+      </label>
+    </div>
+
+    <div id="trash109-list" style="max-height:52vh; overflow-y:auto;">
+      <div class="muted">Loading deleted batches&hellip;</div>
+    </div>
+
+    <div class="modal-actions">
+      <button id="btn-trash109-refresh" type="button" style="margin-right:auto;">Refresh</button>
+      <button id="btn-trash109-close" type="button" class="btn-primary">Close</button>
+    </div>
+  </div>
+</div>
+
+<div id="info-editor-modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="ie-modal-title">
+  <div class="modal modal-wide" style="max-width:780px;">
+    <h3 id="ie-modal-title">Edit .info &amp; Popper DB</h3>
+    <div id="ie-modal-sub" class="muted" style="font-size:12.5px; margin-bottom:8px;"></div>
+    <div id="ie-status-row" class="ie-status-row">Loading&hellip;</div>
+    <div id="ie-popper-warn" class="del109-alert-err" style="display:none;"></div>
+
+    <div class="ie-form-grid">
+      <div class="field ie-full-row">
+        <label for="ie-title"><span>Title</span></label>
+        <input id="ie-title" type="text" autocomplete="off" placeholder="Table display title">
+        <div id="ie-title-chips" class="inst-rom-alias-chips" style="margin-top:4px;"></div>
+      </div>
+
+      <div class="field">
+        <label for="ie-manufacturer"><span>Manufacturer</span></label>
+        <input id="ie-manufacturer" type="text" autocomplete="off" placeholder="e.g. Bally, Williams, Stern">
+      </div>
+      <div class="field">
+        <label for="ie-year"><span>Year</span></label>
+        <input id="ie-year" type="number" min="1900" max="2100" step="1" placeholder="e.g. 1992">
+      </div>
+
+      <div class="field">
+        <label for="ie-version"><span>Version</span></label>
+        <input id="ie-version" type="text" autocomplete="off" placeholder="e.g. 1.4.2">
+      </div>
+      <div class="field">
+        <label for="ie-rom"><span>ROM</span></label>
+        <input id="ie-rom" type="text" autocomplete="off" spellcheck="false" placeholder="e.g. taf_l7">
+      </div>
+
+      <div class="field">
+        <label for="ie-type"><span>Type</span></label>
+        <input id="ie-type" type="text" list="ie-type-list" autocomplete="off" placeholder="SS, EM, PM, Original">
+        <datalist id="ie-type-list">
+          <option value="SS"></option>
+          <option value="EM"></option>
+          <option value="PM"></option>
+          <option value="Original"></option>
+        </datalist>
+      </div>
+      <div class="field">
+        <label for="ie-theme"><span>Theme</span></label>
+        <input id="ie-theme" type="text" autocomplete="off" placeholder="e.g. Horror, Sci-Fi, Movies">
+      </div>
+
+      <div class="field">
+        <label for="ie-authors"><span>Authors (comma-separated)</span></label>
+        <input id="ie-authors" type="text" autocomplete="off" placeholder="Author1, Author2">
+      </div>
+      <div class="field">
+        <label for="ie-designer"><span>Designer</span></label>
+        <input id="ie-designer" type="text" autocomplete="off" placeholder="e.g. Pat Lawlor">
+      </div>
+
+      <div class="field">
+        <label for="ie-players"><span>Players</span></label>
+        <input id="ie-players" type="number" min="1" max="16" step="1" placeholder="e.g. 4">
+      </div>
+      <div class="field">
+        <label for="ie-ipdb"><span>IPDB ID</span></label>
+        <input id="ie-ipdb" type="text" autocomplete="off" spellcheck="false" placeholder="e.g. 20">
+      </div>
+
+      <div class="field">
+        <label for="ie-vps"><span>VPS ID</span></label>
+        <input id="ie-vps" type="text" autocomplete="off" spellcheck="false" placeholder="e.g. G123abc">
+      </div>
+      <div class="field">
+        <label for="ie-tags"><span>Tags (comma-separated)</span></label>
+        <input id="ie-tags" type="text" autocomplete="off" placeholder="e.g. Multiball, Widebody">
+      </div>
+
+      <div class="field ie-full-row">
+        <label for="ie-description"><span>Description / Notes</span></label>
+        <textarea id="ie-description" rows="3" placeholder="Optional table notes or description"></textarea>
+      </div>
+    </div>
+
+    <div class="sv-subbox" style="margin-top:10px; display:flex; flex-direction:column; gap:4px;">
+      <label class="toggle" style="font-size:12.5px;">
+        <input id="ie-update-popper" type="checkbox" checked>
+        <span>Also update PinUP Popper DB (<code>PUPDatabase.db</code> &mdash; backs up DB first)</span>
+      </label>
+      <div id="ie-update-popper-hint" class="muted" style="font-size:11.5px; margin-left:24px;"></div>
+    </div>
+
+    <div class="muted" style="font-size:11.5px; margin-top:8px;">
+      VPX-managed <code>[VPX]</code> settings and VPS release tracking are preserved untouched.
+    </div>
+
+    <div class="modal-actions">
+      <button id="btn-ie-cancel" type="button">Cancel</button>
+      <button id="btn-ie-save" type="button" class="btn-ok" disabled>Save Changes</button>
     </div>
   </div>
 </div>

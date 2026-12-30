@@ -1,7 +1,7 @@
   :root {
     --bg:#0f131a; --card:#171d27; --card2:#121720; --border:#283244;
     --text:#e6edf3; --muted:#8b97a8; --accent:#58a6ff; --warn:#e3b341;
-    --err:#f85149; --ok:#3fb950; --miss:#ff9b71;
+    --err:#f85149; --danger:#ff8078; --ok:#3fb950; --miss:#ff9b71;
   }
   * { box-sizing:border-box; }
   body { margin:0; padding:20px 20px 140px; background:var(--bg); color:var(--text); font:14px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif; }
@@ -35,11 +35,11 @@
   .dot-ok { background:var(--ok); }
   .dot-miss { background:var(--warn); }
   .input-row { display:flex; gap:6px; }
-  input[type=text], input[type=search], input[type=password], select {
+  input[type=text], input[type=search], input[type=password], input[type=number], select, textarea {
     background:var(--card2); color:var(--text); border:1px solid var(--border);
-    border-radius:6px; padding:7px 10px; font-size:13px; width:100%;
+    border-radius:6px; padding:7px 10px; font-size:13px; width:100%; font-family:inherit;
   }
-  input[type=text]:focus, input[type=search]:focus, input[type=password]:focus, select:focus { outline:none; border-color:var(--accent); }
+  input[type=text]:focus, input[type=search]:focus, input[type=password]:focus, input[type=number]:focus, select:focus, textarea:focus { outline:none; border-color:var(--accent); }
   button {
     background:var(--card2); color:var(--text); border:1px solid var(--border);
     border-radius:6px; padding:7px 12px; font-size:13px; cursor:pointer; font-weight:500;
@@ -950,4 +950,48 @@
     .meta-src-card:last-child:nth-child(odd) .meta-kv {
       grid-template-columns:1fr;
     }
+  }
+
+  /* Delete 10.9, Trash/Restore, and .info Editor Modals */
+  .del109-summary-strip {
+    display:flex; flex-wrap:wrap; gap:6px; align-items:center;
+    padding:7px 9px; border-radius:7px; margin-bottom:8px;
+    background:rgba(15,19,26,.55); border:1px solid #222c3c;
+  }
+  .del109-alert-err {
+    background:rgba(248,81,73,.12); border:1px solid rgba(248,81,73,.45);
+    color:#ffa198; border-radius:7px; padding:8px 10px; font-size:12px; margin-bottom:8px;
+  }
+  .del109-perm-confirm {
+    background:rgba(248,81,73,.12); border:1px solid rgba(248,81,73,.45);
+    color:#ffa198; border-radius:7px; padding:8px 10px; margin-top:8px;
+  }
+  .del109-perm-confirm label {
+    display:flex; align-items:flex-start; gap:8px; font-size:12.5px; cursor:pointer; color:#ffd0cc;
+  }
+  .del109-perm-confirm input { margin-top:3px; accent-color:var(--err); flex:0 0 auto; }
+  .trash109-batch {
+    background:var(--card2); border:1px solid var(--border); border-radius:8px;
+    padding:10px 12px; margin-bottom:10px;
+  }
+  .trash109-batch-head {
+    display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;
+    padding-bottom:8px; border-bottom:1px solid #202938; margin-bottom:6px;
+  }
+  .trash109-row {
+    display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap;
+    padding:6px 4px; border-bottom:1px solid #1d2533; font-size:12.5px;
+  }
+  .trash109-row:last-child { border-bottom:none; padding-bottom:0; }
+  .ie-status-row {
+    display:flex; flex-wrap:wrap; gap:6px; align-items:center;
+    padding:7px 10px; border-radius:7px; margin-bottom:10px;
+    background:rgba(15,19,26,.55); border:1px solid #222c3c; font-size:12px;
+  }
+  .ie-form-grid {
+    display:grid; grid-template-columns:repeat(2, minmax(0, 1fr)); gap:9px 12px;
+  }
+  .ie-full-row { grid-column: 1 / -1; }
+  @media (max-width: 600px) {
+    .ie-form-grid { grid-template-columns:1fr; }
   }

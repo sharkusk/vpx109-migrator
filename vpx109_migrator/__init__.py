@@ -486,4 +486,16 @@ from .rename_ops import (
     plan_table_renames,
     suggest_library_sort_folder,
 )
+from .delete109 import (
+    default_delete109_trash_root,
+    execute_delete_109_tables,
+    list_deleted_109_batches,
+    plan_delete_109_tables,
+    purge_deleted_109_batch,
+    restore_deleted_109_table,
+)
+from .info_editor import (
+    read_editable_table_info,
+    save_editable_table_info,
+)
 from .tests.test_core import run_self_test

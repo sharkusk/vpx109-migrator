@@ -264,6 +264,18 @@ def make_handler(state: MigratorAppState, shutdown_fn: Any) -> type[BaseHTTPRequ
             if path == "/api/retired":
                 self._send_json(state.list_retired())
                 return
+            if path == "/api/manage109/deleted":
+                try:
+                    self._send_json(state.manage109_list_deleted())
+                except (
+                    FileNotFoundError,
+                    FileExistsError,
+                    ValueError,
+                    RuntimeError,
+                    OSError,
+                ) as exc:
+                    self._send_json({"error": str(exc)}, HTTPStatus.BAD_REQUEST)
+                return
             if path == "/api/manage109/preview-default":
                 qs = parse_qs(urlparse(self.path).query)
                 kind = (qs.get("kind") or [""])[0].strip()
@@ -1123,6 +1135,115 @@ def make_handler(state: MigratorAppState, shutdown_fn: Any) -> type[BaseHTTPRequ
                         update_info=bool(body.get("update_info", True)),
                         title_sort_style=(str(body.get("title_sort_style") or "").strip() or None),
                     )
+                    self._send_json(res)
+                    return
+                if path == "/api/manage109/delete/preview":
+                    stems_arg = body.get("stems")
+                    if not isinstance(stems_arg, list):
+                        raise ValueError("stems must be a list.")
+                    try:
+                        res = state.manage109_delete_preview(
+                            [str(s) for s in stems_arg],
+                            mode=str(body.get("mode") or "trash"),
+                            remove_popper_db=bool(body.get("remove_popper_db", True)),
+                            remove_popper_media=bool(body.get("remove_popper_media", True)),
+                        )
+                    except (
+                        FileNotFoundError,
+                        FileExistsError,
+                        ValueError,
+                        RuntimeError,
+                        OSError,
+                    ) as exc:
+                        raise ValueError(str(exc)) from exc
+                    self._send_json(res)
+                    return
+                if path == "/api/manage109/delete/execute":
+                    stems_arg = body.get("stems")
+                    if not isinstance(stems_arg, list):
+                        raise ValueError("stems must be a list.")
+                    try:
+                        res = state.manage109_delete_execute(
+                            [str(s) for s in stems_arg],
+                            mode=str(body.get("mode") or "trash"),
+                            remove_popper_db=bool(body.get("remove_popper_db", True)),
+                            remove_popper_media=bool(body.get("remove_popper_media", True)),
+                            confirm_permanent=bool(body.get("confirm_permanent", False)),
+                        )
+                    except (
+                        FileNotFoundError,
+                        FileExistsError,
+                        ValueError,
+                        RuntimeError,
+                        OSError,
+                    ) as exc:
+                        raise ValueError(str(exc)) from exc
+                    self._send_json(res)
+                    return
+                if path == "/api/manage109/deleted/restore":
+                    try:
+                        res = state.manage109_restore_deleted(
+                            str(body.get("batch_id") or ""),
+                            str(body.get("stem") or ""),
+                            restore_popper_db=bool(body.get("restore_popper_db", True)),
+                            restore_popmedia=bool(body.get("restore_popmedia", True)),
+                        )
+                    except (
+                        FileNotFoundError,
+                        FileExistsError,
+                        ValueError,
+                        RuntimeError,
+                        OSError,
+                    ) as exc:
+                        raise ValueError(str(exc)) from exc
+                    self._send_json(res)
+                    return
+                if path == "/api/manage109/deleted/purge":
+                    try:
+                        res = state.manage109_purge_deleted(
+                            str(body.get("batch_id") or ""),
+                        )
+                    except (
+                        FileNotFoundError,
+                        FileExistsError,
+                        ValueError,
+                        RuntimeError,
+                        OSError,
+                    ) as exc:
+                        raise ValueError(str(exc)) from exc
+                    self._send_json(res)
+                    return
+                if path == "/api/manage109/info/get":
+                    try:
+                        res = state.manage109_get_info(str(body.get("stem") or ""))
+                    except (
+                        FileNotFoundError,
+                        FileExistsError,
+                        ValueError,
+                        RuntimeError,
+                        OSError,
+                    ) as exc:
+                        raise ValueError(str(exc)) from exc
+                    self._send_json(res)
+                    return
+                if path == "/api/manage109/info/save":
+                    fields_arg = body.get("fields")
+                    if not isinstance(fields_arg, dict):
+                        raise ValueError("fields must be a dictionary.")
+                    try:
+                        res = state.manage109_save_info(
+                            str(body.get("stem") or ""),
+                            fields_arg,
+                            update_popper=bool(body.get("update_popper", True)),
+                        )
+                    except (
+                        FileNotFoundError,
+                        FileExistsError,
+                        ValueError,
+                        RuntimeError,
+                        OSError,
+                    ) as exc:
+                        raise ValueError(str(exc)) from exc
                     self._send_json(res)
                     return
                 if path == "/api/manage109/media-sync/preview":

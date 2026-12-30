@@ -5319,6 +5319,241 @@ class MigratorAppState:
                 self._refresh_transition_meta()
         return payload
 
+    def _configured_dest_tables(self) -> Path | None:
+        with self.lock:
+            if self.manage109_ctx is not None:
+                return Path(self.manage109_ctx.dest_tables)
+            raw = (self.paths.get("dest_tables") or "").strip()
+            if raw:
+                return Path(raw)
+            if self.last_dest is not None:
+                return Path(self.last_dest)
+        return None
+
+    def _require_dest_tables(self) -> Path:
+        dest = self._configured_dest_tables()
+        if dest is None:
+            raise ValueError("VPX 10.9 Tables folder is not configured.")
+        if not dest.is_dir():
+            raise ValueError(f"VPX 10.9 Tables folder does not exist: {dest}")
+        return dest
+
+    def _resolved_manage109_popper_db(self) -> Path | None:
+        with self.lock:
+            ctx = self.manage109_ctx
+        if ctx is not None and ctx.popper_db_path is not None and ctx.popper_db_path.is_file():
+            return ctx.popper_db_path
+        return self._resolved_popper_db()
+
+    def _resolved_emu109_name(self) -> str:
+        with self.lock:
+            opt_name = str(self.options.get("emu109_name") or "").strip()
+            snap_name = (self.last_popper_status.emu109_name or "").strip()
+        return opt_name or snap_name or core.DEFAULT_POPPER_109_EMU_NAME
+
+    def manage109_delete_preview(
+        self,
+        stems: list[str],
+        *,
+        mode: str = "trash",
+        remove_popper_db: bool = True,
+        remove_popper_media: bool = True,
+    ) -> dict[str, Any]:
+        """Preview Move-to-Trash or Permanent Delete for selected VPX 10.9 tables."""
+        dest = self._require_dest_tables()
+        popper_db = self._resolved_manage109_popper_db()
+        popper_media = self._resolved_popper_media()
+        emu109_name = self._resolved_emu109_name()
+        plan = core.plan_delete_109_tables(
+            dest,
+            stems,
+            popper_db=popper_db,
+            popper_media=popper_media,
+            emu109_name=emu109_name,
+            mode=mode,
+            remove_popper_db=bool(remove_popper_db),
+            remove_popper_media=bool(remove_popper_media),
+        )
+        return {**plan, "ok": True}
+
+    def manage109_delete_execute(
+        self,
+        stems: list[str],
+        *,
+        mode: str = "trash",
+        remove_popper_db: bool = True,
+        remove_popper_media: bool = True,
+        confirm_permanent: bool = False,
+    ) -> dict[str, Any]:
+        """Execute Move-to-Trash or Permanent Delete for selected VPX 10.9 tables."""
+        dest = self._require_dest_tables()
+        popper_db = self._resolved_manage109_popper_db()
+        popper_media = self._resolved_popper_media()
+        emu109_name = self._resolved_emu109_name()
+        plan = core.plan_delete_109_tables(
+            dest,
+            stems,
+            popper_db=popper_db,
+            popper_media=popper_media,
+            emu109_name=emu109_name,
+            mode=mode,
+            remove_popper_db=bool(remove_popper_db),
+            remove_popper_media=bool(remove_popper_media),
+        )
+        res = core.execute_delete_109_tables(
+            plan, confirm_permanent=bool(confirm_permanent)
+        )
+        deleted_cf = {
+            str(s).strip().casefold()
+            for s in (res.get("deleted_tables") or [])
+            if str(s).strip()
+        }
+        if deleted_cf:
+            with self.lock:
+                if self.manage109_tables:
+                    self.manage109_tables = [
+                        t
+                        for t in self.manage109_tables
+                        if t.stem.casefold() not in deleted_cf
+                        and (not t.folder_name or t.folder_name.casefold() not in deleted_cf)
+                    ]
+                if core.default_scan_snapshot_path(dest).is_file():
+                    snap_cache = _manage109._load_scan_snapshot_cache(dest)
+                    snap_tables = snap_cache.get("tables")
+                    if isinstance(snap_tables, dict):
+                        snap_dirty = False
+                        for k in [
+                            key for key in snap_tables if str(key).casefold() in deleted_cf
+                        ]:
+                            snap_tables.pop(k, None)
+                            snap_dirty = True
+                        if snap_dirty:
+                            _manage109._save_scan_snapshot_cache(dest, snap_cache)
+                if core.default_scan_cache_path(dest).is_file():
+                    meta_cache = _manage109._load_scan_meta_cache(dest)
+                    meta_dirty = False
+                    for sec_name in ("vpx", "b2s"):
+                        sec_map = meta_cache.get(sec_name)
+                        if isinstance(sec_map, dict):
+                            for k in [
+                                key
+                                for key in sec_map
+                                if str(key).split("/", 1)[0].casefold() in deleted_cf
+                            ]:
+                                sec_map.pop(k, None)
+                                meta_dirty = True
+                    if meta_dirty:
+                        _manage109._save_scan_meta_cache(dest, meta_cache)
+        return res
+
+    def manage109_list_deleted(self) -> dict[str, Any]:
+        """List Move-to-Trash deletion batches for the configured VPX 10.9 Tables folder."""
+        dest = self._configured_dest_tables()
+        trash_root = core.default_delete109_trash_root(dest) if dest is not None else None
+        batches = core.list_deleted_109_batches(trash_root)
+        return {
+            "ok": True,
+            "trash_root": str(trash_root) if trash_root is not None else "",
+            "batches": batches,
+        }
+
+    def manage109_restore_deleted(
+        self,
+        batch_id: str,
+        stem: str,
+        *,
+        restore_popper_db: bool = True,
+        restore_popmedia: bool = True,
+    ) -> dict[str, Any]:
+        """Restore a deleted VPX 10.9 table from a Move-to-Trash batch."""
+        dest = self._configured_dest_tables()
+        if dest is None:
+            raise ValueError("VPX 10.9 Tables folder is not configured.")
+        trash_root = core.default_delete109_trash_root(dest)
+        res = core.restore_deleted_109_table(
+            trash_root,
+            batch_id,
+            stem,
+            restore_popper_db=bool(restore_popper_db),
+            restore_popmedia=bool(restore_popmedia),
+        )
+        with self.lock:
+            ctx = self.manage109_ctx
+            has_tables = bool(self.manage109_tables)
+        if ctx is not None and has_tables and Path(ctx.dest_tables) == dest:
+            restored_stem = str(res.get("stem") or stem).strip()
+            if restored_stem:
+                self._refresh_manage109_tables(ctx, stems=[restored_stem])
+        return res
+
+    def manage109_purge_deleted(self, batch_id: str) -> dict[str, Any]:
+        """Permanently purge a Move-to-Trash deletion batch."""
+        dest = self._configured_dest_tables()
+        if dest is None:
+            raise ValueError("VPX 10.9 Tables folder is not configured.")
+        trash_root = core.default_delete109_trash_root(dest)
+        return core.purge_deleted_109_batch(trash_root, batch_id)
+
+    def manage109_get_info(self, stem: str) -> dict[str, Any]:
+        """Read editable `.info` and PinUP Popper 10.9 metadata for one VPX 10.9 table."""
+        dest = self._require_dest_tables()
+        popper_db = self._resolved_manage109_popper_db()
+        emu109_name = self._resolved_emu109_name()
+        data = core.read_editable_table_info(
+            dest,
+            stem,
+            popper_db=popper_db,
+            emu109_name=emu109_name,
+        )
+        return {**data, "ok": True}
+
+    def manage109_save_info(
+        self,
+        stem: str,
+        fields: dict[str, Any],
+        *,
+        update_popper: bool = True,
+    ) -> dict[str, Any]:
+        """Save editable metadata to `<Table>.info` and optionally `PUPDatabase.db`."""
+        dest = self._require_dest_tables()
+        popper_db = self._resolved_manage109_popper_db()
+        emu109_name = self._resolved_emu109_name()
+        res = core.save_editable_table_info(
+            dest,
+            stem,
+            fields,
+            popper_db=popper_db,
+            emu109_name=emu109_name,
+            update_popper=bool(update_popper),
+        )
+        stem_cf = str(res.get("stem") or stem).strip().casefold()
+        info_path_str = str(res.get("info_path") or "").strip()
+        new_info_meta: dict[str, Any] | None = None
+        if info_path_str and Path(info_path_str).is_file():
+            try:
+                new_info_meta = _vps.read_info_vps_fields(Path(info_path_str))
+            except Exception:
+                new_info_meta = None
+        with self.lock:
+            for t in self.manage109_tables:
+                if t.stem.casefold() == stem_cf or (
+                    t.folder_name and t.folder_name.casefold() == stem_cf
+                ):
+                    t.has_info = True
+                    if new_info_meta is not None:
+                        t.info_meta = dict(new_info_meta)
+            if core.default_scan_snapshot_path(dest).is_file():
+                snap_cache = _manage109._load_scan_snapshot_cache(dest)
+                snap_tables = snap_cache.get("tables")
+                if isinstance(snap_tables, dict):
+                    entry = snap_tables.get(stem_cf)
+                    if isinstance(entry, dict) and isinstance(entry.get("status"), dict):
+                        entry["status"]["has_info"] = True
+                        if new_info_meta is not None:
+                            entry["status"]["info_meta"] = dict(new_info_meta)
+                        _manage109._save_scan_snapshot_cache(dest, snap_cache)
+        return res
+
 
 def _spawn_win32_vpx_focus_helper(
     proc: subprocess.Popen[Any], pid: int, *, timeout_s: float = 20.0

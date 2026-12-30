@@ -24,6 +24,15 @@ from ..cfb import (
     read_vpreg_storages,
 )
 from ..cli import _explicit_cli_dests, build_parser, run, run_interactive
+from ..delete109 import (
+    DEFAULT_DELETE_109_TRASH_DIRNAME,
+    default_delete109_trash_root,
+    execute_delete_109_tables,
+    list_deleted_109_batches,
+    plan_delete_109_tables,
+    purge_deleted_109_batch,
+    restore_deleted_109_table,
+)
 from ..diagnostics import (
     DofCheckResult,
     VpmRegistryOverride,
@@ -97,6 +106,10 @@ from ..manage109 import (
     resolve_109_dmd_preview_media,
     scan_109_tables,
     sync_b2spro_table_inis,
+)
+from ..info_editor import (
+    read_editable_table_info,
+    save_editable_table_info,
 )
 from ..installer import (
     StagedItem,
@@ -7589,5 +7602,392 @@ def run_self_test() -> int:
             assert (ka_dir / "Gal Tank force (2-screen wide).directb2s").read_bytes() == b"BG_2S_WIDE"
             assert (ka_dir / "Gal Tank force (2-screen).directb2s").read_bytes() == b"BG_2S"
             assert (ka_dir / "Gal Tank force (3-screen).directb2s").read_bytes() == b"BG_3S"
+
+    # 42. delete109 (Trash, Shared 10.8 POPMedia Protection, Restore, Purge, Permanent) & info_editor
+    with tempfile.TemporaryDirectory() as d42_tmp:
+        d42_root = Path(d42_tmp)
+        d42_108_tables = d42_root / "VP108" / "Tables"
+        d42_dest = d42_root / "VP109" / "Tables"
+        d42_media = d42_root / "PinUPSystem" / "POPMedia" / "Visual Pinball X"
+        d42_db = d42_root / "PinUPSystem" / "PUPDatabase.db"
+        d42_108_tables.mkdir(parents=True)
+        d42_dest.mkdir(parents=True)
+        (d42_media / "PlayField").mkdir(parents=True)
+        (d42_media / "Wheel").mkdir(parents=True)
+
+        # 42a. Delete 10.9 to Trash + Shared 10.8 POPMedia Protection + Restore + Purge
+        shared_dir = d42_dest / "Shared Table"
+        (shared_dir / "medias").mkdir(parents=True)
+        (shared_dir / "Shared Table.vpx").write_bytes(
+            build_compound_file({"GameStg": {"GameData": b'Const cGameName = "shared_rom"\n'}})
+        )
+        (shared_dir / "medias" / "(Wheel) Shared Table.png").write_bytes(b"SHARED_WHEEL_LOCAL")
+
+        solo_dir = d42_dest / "Solo Table"
+        (solo_dir / "medias").mkdir(parents=True)
+        (solo_dir / "Solo Table.vpx").write_bytes(
+            build_compound_file({"GameStg": {"GameData": b'Const cGameName = "solo_rom"\n'}})
+        )
+        (solo_dir / "medias" / "(Wheel) Solo Table.png").write_bytes(b"SOLO_WHEEL_LOCAL")
+
+        save_migration_state(
+            d42_dest,
+            {
+                "shared table": {
+                    "stem": "Shared Table",
+                    "status": "verified",
+                    "note": "Tested",
+                    "updated_at": "2026-01-01T00:00:00Z",
+                },
+                "solo table": {
+                    "stem": "Solo Table",
+                    "status": "migrated",
+                    "note": "",
+                    "updated_at": "2026-01-01T00:00:00Z",
+                },
+            },
+        )
+
+        d42_conn = sqlite3.connect(str(d42_db))
+        try:
+            d42_conn.executescript(
+                """
+                CREATE TABLE Emulators (
+                    EMUID INTEGER PRIMARY KEY,
+                    EmuName TEXT,
+                    DirGames TEXT,
+                    DirMedia TEXT
+                );
+                CREATE TABLE Games (
+                    GameID INTEGER PRIMARY KEY,
+                    EMUID INTEGER,
+                    GameName TEXT,
+                    GameFileName TEXT,
+                    GameDisplay TEXT,
+                    Manufact TEXT,
+                    GameYear INTEGER,
+                    GameType TEXT,
+                    GameTheme TEXT,
+                    Author TEXT,
+                    DesignedBy TEXT,
+                    NumPlayers INTEGER,
+                    GAMEVER TEXT,
+                    ROM TEXT,
+                    IPDBNum TEXT,
+                    WEBGameID TEXT,
+                    TAGS TEXT,
+                    Notes TEXT,
+                    VISIBLE INTEGER
+                );
+                CREATE TABLE GamesStats (
+                    UniqueID INTEGER PRIMARY KEY AUTOINCREMENT,
+                    GameID INTEGER,
+                    LastPlayed TEXT,
+                    NumberPlays INTEGER,
+                    TimePlayedSecs INTEGER
+                );
+                CREATE TABLE PlayListDetails (
+                    UniqueID INTEGER PRIMARY KEY AUTOINCREMENT,
+                    PlayListID INTEGER,
+                    GameID INTEGER,
+                    Visible INTEGER,
+                    DisplayOrder INTEGER
+                );
+                CREATE TABLE GamesExtra (
+                    UniqueID INTEGER PRIMARY KEY AUTOINCREMENT,
+                    GameID INTEGER,
+                    GameNotes TEXT
+                );
+                """
+            )
+            d42_conn.execute(
+                "INSERT INTO Emulators (EMUID, EmuName, DirGames, DirMedia) VALUES (1, 'Visual Pinball X', ?, ?)",
+                (str(d42_108_tables), str(d42_media)),
+            )
+            d42_conn.execute(
+                "INSERT INTO Emulators (EMUID, EmuName, DirGames, DirMedia) VALUES (2, 'Visual Pinball X 10.9', ?, ?)",
+                (str(d42_dest), str(d42_media)),
+            )
+            # Shared Table in BOTH 10.8 (GameID=10) and 10.9 (GameID=20)
+            d42_conn.execute(
+                "INSERT INTO Games (GameID, EMUID, GameName, GameFileName, GameDisplay, ROM, VISIBLE) "
+                "VALUES (10, 1, 'Shared Table', 'Shared Table.vpx', 'Shared Table', 'shared_rom', 1)"
+            )
+            d42_conn.execute(
+                "INSERT INTO Games (GameID, EMUID, GameName, GameFileName, GameDisplay, ROM, VISIBLE) "
+                "VALUES (20, 2, 'Shared Table', 'Shared Table\\Shared Table.vpx', 'Shared Table', 'shared_rom', 1)"
+            )
+            # Solo Table ONLY in 10.9 (GameID=21)
+            d42_conn.execute(
+                "INSERT INTO Games (GameID, EMUID, GameName, GameFileName, GameDisplay, ROM, VISIBLE) "
+                "VALUES (21, 2, 'Solo Table', 'Solo Table\\Solo Table.vpx', 'Solo Table', 'solo_rom', 1)"
+            )
+            for gid in (10, 20, 21):
+                d42_conn.execute(
+                    "INSERT INTO GamesStats (GameID, LastPlayed, NumberPlays, TimePlayedSecs) VALUES (?, '2026-01-05', 3, 120)",
+                    (gid,),
+                )
+                d42_conn.execute(
+                    "INSERT INTO PlayListDetails (PlayListID, GameID, Visible, DisplayOrder) VALUES (1, ?, 1, ?)",
+                    (gid, gid),
+                )
+                d42_conn.execute(
+                    "INSERT INTO GamesExtra (GameID, GameNotes) VALUES (?, ?)",
+                    (gid, f"extra-{gid}"),
+                )
+            d42_conn.commit()
+        finally:
+            d42_conn.close()
+
+        (d42_media / "PlayField" / "Shared Table.mp4").write_bytes(b"SHARED_PF")
+        (d42_media / "Wheel" / "Shared Table.png").write_bytes(b"SHARED_WH")
+        (d42_media / "PlayField" / "Solo Table.mp4").write_bytes(b"SOLO_PF")
+        (d42_media / "PlayField" / "Solo Table01.mp4").write_bytes(b"SOLO_PF01")
+        (d42_media / "Wheel" / "Solo Table.png").write_bytes(b"SOLO_WH")
+        (d42_media / "PlayField" / "Solo Table 2.mp4").write_bytes(b"UNRELATED_SOLO2")
+
+        del_plan = plan_delete_109_tables(
+            d42_dest,
+            ["Shared Table", "Solo Table", "../evil", DEFAULT_DELETE_109_TRASH_DIRNAME],
+            popper_db=d42_db,
+            popper_media=d42_media,
+            mode="trash",
+        )
+        skipped_stems = {s["stem"] for s in del_plan["skipped"]}
+        assert skipped_stems == {"../evil", DEFAULT_DELETE_109_TRASH_DIRNAME}, del_plan["skipped"]
+        plan_by_stem = {it["stem"]: it for it in del_plan["items"]}
+        assert set(plan_by_stem) == {"Shared Table", "Solo Table"}, plan_by_stem
+        assert "Visual Pinball X" in plan_by_stem["Shared Table"]["popmedia_shared_with"], plan_by_stem["Shared Table"]
+        assert plan_by_stem["Shared Table"]["popmedia_files"] == [], plan_by_stem["Shared Table"]
+        solo_pm_names = {pm["name"] for pm in plan_by_stem["Solo Table"]["popmedia_files"]}
+        assert solo_pm_names == {"Solo Table.mp4", "Solo Table01.mp4", "Solo Table.png"}, solo_pm_names
+        assert "Solo Table 2.mp4" not in solo_pm_names
+
+        del_exec = execute_delete_109_tables(del_plan)
+        assert del_exec["ok"] is True, del_exec
+        assert set(del_exec["deleted_tables"]) == {"Shared Table", "Solo Table"}, del_exec
+        assert del_exec["popper_db_backup"] and Path(del_exec["popper_db_backup"]).is_file(), del_exec
+
+        trash_root = default_delete109_trash_root(d42_dest)
+        batch_id = del_exec["batch_id"]
+        assert (trash_root / batch_id / "tables" / "Shared Table" / "Shared Table.vpx").is_file()
+        assert (trash_root / batch_id / "tables" / "Solo Table" / "Solo Table.vpx").is_file()
+        assert not shared_dir.exists() and not solo_dir.exists()
+
+        assert not (d42_media / "PlayField" / "Solo Table.mp4").exists()
+        assert not (d42_media / "PlayField" / "Solo Table01.mp4").exists()
+        assert not (d42_media / "Wheel" / "Solo Table.png").exists()
+        assert (trash_root / batch_id / "popmedia" / "PlayField" / "Solo Table.mp4").read_bytes() == b"SOLO_PF"
+        assert (trash_root / batch_id / "popmedia" / "PlayField" / "Solo Table01.mp4").read_bytes() == b"SOLO_PF01"
+        assert (trash_root / batch_id / "popmedia" / "Wheel" / "Solo Table.png").read_bytes() == b"SOLO_WH"
+        assert (d42_media / "PlayField" / "Solo Table 2.mp4").read_bytes() == b"UNRELATED_SOLO2"
+        assert (d42_media / "PlayField" / "Shared Table.mp4").read_bytes() == b"SHARED_PF"
+        assert (d42_media / "Wheel" / "Shared Table.png").read_bytes() == b"SHARED_WH"
+
+        d42_chk = sqlite3.connect(str(d42_db))
+        try:
+            gids = {r[0] for r in d42_chk.execute("SELECT GameID FROM Games").fetchall()}
+            assert gids == {10}, gids
+            for tbl in ("GamesStats", "PlayListDetails", "GamesExtra"):
+                cgids = {r[0] for r in d42_chk.execute(f"SELECT GameID FROM {tbl}").fetchall()}
+                assert cgids == {10}, (tbl, cgids)
+        finally:
+            d42_chk.close()
+        assert load_migration_state(d42_dest) == {}
+
+        batches = list_deleted_109_batches(trash_root)
+        assert len(batches) == 1 and batches[0]["batch_id"] == batch_id, batches
+        bt_by_stem = {t["stem"]: t for t in batches[0]["tables"]}
+        assert bt_by_stem["Shared Table"]["can_restore"] is True
+        assert bt_by_stem["Solo Table"]["can_restore"] is True
+
+        rest_res = restore_deleted_109_table(trash_root, batch_id, "Solo Table")
+        assert rest_res["ok"] is True and rest_res["popmedia_restored"] == 3, rest_res
+        assert (solo_dir / "Solo Table.vpx").is_file()
+        assert (solo_dir / "medias" / "(Wheel) Solo Table.png").read_bytes() == b"SOLO_WHEEL_LOCAL"
+        assert (d42_media / "PlayField" / "Solo Table.mp4").read_bytes() == b"SOLO_PF"
+        assert (d42_media / "PlayField" / "Solo Table01.mp4").read_bytes() == b"SOLO_PF01"
+        assert (d42_media / "Wheel" / "Solo Table.png").read_bytes() == b"SOLO_WH"
+
+        d42_chk2 = sqlite3.connect(str(d42_db))
+        try:
+            gids2 = {r[0] for r in d42_chk2.execute("SELECT GameID FROM Games").fetchall()}
+            assert gids2 == {10, 21}, gids2
+            for tbl in ("GamesStats", "PlayListDetails", "GamesExtra"):
+                cgids2 = {r[0] for r in d42_chk2.execute(f"SELECT GameID FROM {tbl}").fetchall()}
+                assert cgids2 == {10, 21}, (tbl, cgids2)
+        finally:
+            d42_chk2.close()
+
+        mf_data = json.loads((trash_root / batch_id / "manifest.json").read_text(encoding="utf-8"))
+        mf_by_stem = {t["stem"]: t for t in mf_data["tables"]}
+        assert mf_by_stem["Solo Table"]["restored"] is True
+        assert mf_by_stem["Shared Table"]["restored"] is False
+
+        purge_res = purge_deleted_109_batch(trash_root, batch_id)
+        assert purge_res["ok"] is True and purge_res["batch_id"] == batch_id, purge_res
+        assert not (trash_root / batch_id).exists()
+
+        # 42b. Permanent Delete mode
+        perm_dir = d42_dest / "Perm Table"
+        perm_dir.mkdir(parents=True)
+        (perm_dir / "Perm Table.vpx").write_bytes(
+            build_compound_file({"GameStg": {"GameData": b'Const cGameName = "perm_rom"\n'}})
+        )
+        (d42_media / "PlayField" / "Perm Table.mp4").write_bytes(b"PERM_PF")
+        d42_pconn = sqlite3.connect(str(d42_db))
+        try:
+            d42_pconn.execute(
+                "INSERT INTO Games (GameID, EMUID, GameName, GameFileName, GameDisplay, ROM, VISIBLE) "
+                "VALUES (22, 2, 'Perm Table', 'Perm Table\\Perm Table.vpx', 'Perm Table', 'perm_rom', 1)"
+            )
+            d42_pconn.commit()
+        finally:
+            d42_pconn.close()
+
+        perm_plan = plan_delete_109_tables(
+            d42_dest,
+            ["Perm Table"],
+            popper_db=d42_db,
+            popper_media=d42_media,
+            mode="permanent",
+        )
+        try:
+            execute_delete_109_tables(perm_plan, confirm_permanent=False)
+            raise AssertionError("Expected ValueError when confirm_permanent=False")
+        except ValueError:
+            pass
+
+        perm_exec = execute_delete_109_tables(perm_plan, confirm_permanent=True)
+        assert perm_exec["ok"] is True and perm_exec["mode"] == "permanent" and perm_exec["batch_id"] == "", perm_exec
+        assert not perm_dir.exists()
+        assert not (d42_media / "PlayField" / "Perm Table.mp4").exists()
+        assert list_deleted_109_batches(trash_root) == []
+        d42_pchk = sqlite3.connect(str(d42_db))
+        try:
+            assert d42_pchk.execute("SELECT GameID FROM Games WHERE GameID = 22").fetchone() is None
+        finally:
+            d42_pchk.close()
+
+        # 42c. Basic .info & Popper DB Editor (info_editor.py)
+        edit_dir = d42_dest / "Edit Table (Test 2026)"
+        edit_dir.mkdir(parents=True)
+        (edit_dir / "Edit Table (Test 2026).vpx").write_bytes(
+            build_compound_file({"GameStg": {"GameData": b'Const cGameName = "edit_rom"\n'}})
+        )
+        edit_info_path = edit_dir / "Edit Table (Test 2026).info"
+        edit_info_path.write_text(
+            json.dumps(
+                {
+                    "Info": {"Title": "The Edit Table"},
+                    "VPX": {"Version": "10.9"},
+                    "VPS": {"VpsId": "abc", "VpsFileId": "f1", "InstalledAt": 12345},
+                    "User": {"StartCount": 7, "LastRun": "2026-01-01T00:00:00"},
+                },
+                indent=2,
+            ),
+            encoding="utf-8",
+        )
+        d42_econn = sqlite3.connect(str(d42_db))
+        try:
+            d42_econn.execute(
+                "INSERT INTO Games (GameID, EMUID, GameName, GameFileName, GameDisplay, ROM, VISIBLE) "
+                "VALUES (30, 2, 'Edit Table (Test 2026)', 'Edit Table (Test 2026)\\Edit Table (Test 2026).vpx', 'The Edit Table', 'edit_rom', 1)"
+            )
+            d42_econn.commit()
+        finally:
+            d42_econn.close()
+
+        ed_read = read_editable_table_info(d42_dest, "Edit Table (Test 2026)", popper_db=d42_db)
+        assert ed_read["in_popper_109"] is True, ed_read
+        assert ed_read["fields"]["title"] == "The Edit Table", ed_read["fields"]
+        assert ed_read["fields"]["rom"] == "edit_rom", ed_read["fields"]
+        assert ed_read["title_suggestions"]["library"] == "Edit Table, The", ed_read["title_suggestions"]
+        assert ed_read["title_suggestions"]["strict"] == "The Edit Table", ed_read["title_suggestions"]
+
+        ed_save = save_editable_table_info(
+            d42_dest,
+            "Edit Table (Test 2026)",
+            {
+                "title": "Edit Table, The",
+                "manufacturer": "Williams",
+                "year": 1999,
+                "version": "v2.5",
+                "authors": "Alice, Bob",
+                "tags": "Classic, Fav",
+                "players": 4,
+                "rom": "edit_10",
+                "ipdb_id": "9999",
+                "vps_id": "vps_new_1",
+                "description": "Updated desc",
+            },
+            popper_db=d42_db,
+            update_popper=True,
+        )
+        assert ed_save["ok"] is True and ed_save["popper_updated"] is True, ed_save
+        assert ed_save["popper_db_backup"] and Path(ed_save["popper_db_backup"]).is_file(), ed_save
+
+        saved_doc = json.loads(edit_info_path.read_text(encoding="utf-8"))
+        assert saved_doc["Info"]["Title"] == "Edit Table, The", saved_doc
+        assert saved_doc["Info"]["Manufacturer"] == "Williams", saved_doc
+        assert saved_doc["Info"]["Year"] == 1999, saved_doc
+        assert saved_doc["Info"]["Version"] == "2.5", saved_doc
+        assert saved_doc["Info"]["Authors"] == ["Alice", "Bob"], saved_doc
+        assert saved_doc["Info"]["Players"] == 4, saved_doc
+        assert saved_doc["Info"]["ROM"] == "edit_10", saved_doc
+        assert saved_doc["Info"]["IPDBId"] == "9999", saved_doc
+        assert saved_doc["Info"]["VPSId"] == "vps_new_1", saved_doc
+        assert saved_doc["Info"]["Description"] == "Updated desc", saved_doc
+        assert saved_doc["VPX"] == {"Version": "10.9"}, saved_doc
+        assert saved_doc["VPS"] == {"VpsId": "abc", "VpsFileId": "f1", "InstalledAt": 12345}, saved_doc
+        assert saved_doc["User"]["Tags"] == ["Classic", "Fav"], saved_doc
+        assert saved_doc["User"]["StartCount"] == 7, saved_doc
+        assert saved_doc["User"]["LastRun"] == "2026-01-01T00:00:00", saved_doc
+
+        d42_echk = sqlite3.connect(str(d42_db))
+        try:
+            row30 = d42_echk.execute(
+                "SELECT GameDisplay, Manufact, GameYear, GAMEVER, Author, TAGS, NumPlayers, ROM, IPDBNum, WEBGameID, Notes "
+                "FROM Games WHERE GameID = 30"
+            ).fetchone()
+            assert row30 == (
+                "Edit Table, The",
+                "Williams",
+                1999,
+                "2.5",
+                "Alice, Bob",
+                "Classic,Fav",
+                4,
+                "edit_10",
+                "9999",
+                "vps_new_1",
+                "Updated desc",
+            ), row30
+        finally:
+            d42_echk.close()
+
+        ed_save_no_pop = save_editable_table_info(
+            d42_dest,
+            "Edit Table (Test 2026)",
+            {"title": "Local Only Title", "description": "Local Only Desc"},
+            popper_db=d42_db,
+            update_popper=False,
+        )
+        assert ed_save_no_pop["info_updated"] is True and ed_save_no_pop["popper_updated"] is False, ed_save_no_pop
+        saved_doc2 = json.loads(edit_info_path.read_text(encoding="utf-8"))
+        assert saved_doc2["Info"]["Title"] == "Local Only Title", saved_doc2
+        assert saved_doc2["Info"]["Description"] == "Local Only Desc", saved_doc2
+        assert saved_doc2["VPX"] == {"Version": "10.9"}, saved_doc2
+        assert saved_doc2["VPS"] == {"VpsId": "abc", "VpsFileId": "f1", "InstalledAt": 12345}, saved_doc2
+        assert saved_doc2["User"]["StartCount"] == 7, saved_doc2
+        assert saved_doc2["User"]["LastRun"] == "2026-01-01T00:00:00", saved_doc2
+        d42_echk2 = sqlite3.connect(str(d42_db))
+        try:
+            row30_after = d42_echk2.execute(
+                "SELECT GameDisplay, Notes FROM Games WHERE GameID = 30"
+            ).fetchone()
+            assert row30_after == ("Edit Table, The", "Updated desc"), row30_after
+        finally:
+            d42_echk2.close()
     print("self-test passed")
     return 0

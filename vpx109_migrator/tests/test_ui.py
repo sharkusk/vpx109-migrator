@@ -1615,6 +1615,133 @@ def run_ui_self_test() -> int:
                     pro_ini.unlink(missing_ok=True)
                 else:
                     pro_ini.write_text(orig_pro_ini, encoding="utf-8")
+
+            # 9g. Manage 10.9 .info + Popper DB Editor and Delete / Trash / Restore / Purge endpoints
+            ui_del_stem = "UI Editor Delete Test (Test 2026)"
+            ui_del_dir = dest_dir / ui_del_stem
+            ui_del_dir.mkdir(parents=True, exist_ok=True)
+            (ui_del_dir / f"{ui_del_stem}.vpx").write_bytes(
+                core.build_compound_file({"GameStg": {"GameData": b'Const cGameName = "ui_del"\n'}})
+            )
+            ui_del_info = ui_del_dir / f"{ui_del_stem}.info"
+            ui_del_info.write_text(
+                json.dumps(
+                    {
+                        "Info": {"Title": "The UI Editor Test"},
+                        "VPX": {"Version": "10.9"},
+                        "User": {"StartCount": 3},
+                    },
+                    indent=2,
+                ),
+                encoding="utf-8",
+            )
+            (pop_media / "Wheel").mkdir(parents=True, exist_ok=True)
+            ui_del_wheel = pop_media / "Wheel" / f"{ui_del_stem}.png"
+            ui_del_wheel.write_bytes(_mini_png(8, 8))
+            ui_db_conn = sqlite3.connect(str(popper_db))
+            try:
+                emu109_row = ui_db_conn.execute(
+                    "SELECT EMUID FROM Emulators WHERE EmuName = ?",
+                    (core.DEFAULT_POPPER_109_EMU_NAME,),
+                ).fetchone()
+                assert emu109_row is not None
+                ui_db_conn.execute(
+                    "INSERT INTO Games (EMUID, GameName, GameFileName, GameDisplay, ROM, VISIBLE) "
+                    "VALUES (?, ?, ?, 'The UI Editor Test', 'ui_del', 1)",
+                    (int(emu109_row[0]), ui_del_stem, f"{ui_del_stem}\\{ui_del_stem}.vpx"),
+                )
+                ui_db_conn.commit()
+            finally:
+                ui_db_conn.close()
+
+            post_json(
+                "/api/manage109/scan",
+                {"dest_tables": str(dest_dir), "popper_db": str(popper_db), "popper_media": str(pop_media)},
+            )
+
+            info_get_res = post_json("/api/manage109/info/get", {"stem": ui_del_stem})
+            assert info_get_res["ok"] is True, info_get_res
+            assert info_get_res["in_popper_109"] is True, info_get_res
+            assert info_get_res["fields"]["title"] == "The UI Editor Test", info_get_res["fields"]
+            assert info_get_res["title_suggestions"]["library"] == "UI Editor Test, The", info_get_res["title_suggestions"]
+
+            info_save_res = post_json(
+                "/api/manage109/info/save",
+                {
+                    "stem": ui_del_stem,
+                    "fields": {
+                        "title": "UI Editor Test, The",
+                        "manufacturer": "Stern",
+                        "year": 2026,
+                        "version": "v1.4",
+                        "authors": "Dev1, Dev2",
+                        "tags": "Modern, Top",
+                    },
+                    "update_popper": True,
+                },
+            )
+            assert info_save_res["ok"] is True and info_save_res["popper_updated"] is True, info_save_res
+            assert info_save_res["fields"]["version"] == "1.4", info_save_res["fields"]
+            saved_ui_doc = json.loads(ui_del_info.read_text(encoding="utf-8"))
+            assert saved_ui_doc["Info"]["Title"] == "UI Editor Test, The", saved_ui_doc
+            assert saved_ui_doc["VPX"] == {"Version": "10.9"}, saved_ui_doc
+            assert saved_ui_doc["User"]["StartCount"] == 3, saved_ui_doc
+
+            del_prev_res = post_json(
+                "/api/manage109/delete/preview",
+                {
+                    "stems": [ui_del_stem],
+                    "mode": "trash",
+                    "remove_popper_db": True,
+                    "remove_popper_media": True,
+                },
+            )
+            assert del_prev_res["ok"] is True, del_prev_res
+            assert del_prev_res["summary"]["table_count"] == 1, del_prev_res["summary"]
+            assert del_prev_res["summary"]["popper_row_count"] == 1, del_prev_res["summary"]
+            assert del_prev_res["summary"]["popmedia_file_count"] == 1, del_prev_res["summary"]
+
+            del_exec_res = post_json(
+                "/api/manage109/delete/execute",
+                {
+                    "stems": [ui_del_stem],
+                    "mode": "trash",
+                    "remove_popper_db": True,
+                    "remove_popper_media": True,
+                },
+            )
+            assert del_exec_res["ok"] is True, del_exec_res
+            assert del_exec_res["deleted_tables"] == [ui_del_stem], del_exec_res
+            assert del_exec_res["popper_rows_removed"] == 1, del_exec_res
+            assert del_exec_res["popmedia_removed"] == 1, del_exec_res
+            ui_batch_id = del_exec_res["batch_id"]
+            assert ui_batch_id and not ui_del_dir.exists() and not ui_del_wheel.exists()
+
+            with urllib.request.urlopen(base + "/api/manage109/deleted") as r:
+                deleted_batches_res = json.loads(r.read().decode("utf-8"))
+            assert deleted_batches_res["ok"] is True, deleted_batches_res
+            assert len(deleted_batches_res["batches"]) == 1, deleted_batches_res
+            assert deleted_batches_res["batches"][0]["batch_id"] == ui_batch_id, deleted_batches_res
+            assert deleted_batches_res["batches"][0]["tables"][0]["can_restore"] is True, deleted_batches_res
+
+            del_rest_res = post_json(
+                "/api/manage109/deleted/restore",
+                {"batch_id": ui_batch_id, "stem": ui_del_stem},
+            )
+            assert del_rest_res["ok"] is True, del_rest_res
+            assert del_rest_res["popmedia_restored"] == 1, del_rest_res
+            assert del_rest_res["popper_rows_restored"] >= 1, del_rest_res
+            assert (ui_del_dir / f"{ui_del_stem}.vpx").is_file()
+            assert ui_del_wheel.is_file()
+
+            del_purge_res = post_json(
+                "/api/manage109/deleted/purge",
+                {"batch_id": ui_batch_id},
+            )
+            assert del_purge_res["ok"] is True and del_purge_res["batch_id"] == ui_batch_id, del_purge_res
+            with urllib.request.urlopen(base + "/api/manage109/deleted") as r:
+                deleted_after_purge = json.loads(r.read().decode("utf-8"))
+            assert deleted_after_purge["batches"] == [], deleted_after_purge
         finally:
             httpd.shutdown()
             httpd.server_close()
