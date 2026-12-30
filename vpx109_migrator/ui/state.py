@@ -5482,6 +5482,35 @@ class MigratorAppState:
             snap_name = (self.last_popper_status.emu109_name or "").strip()
         return opt_name or snap_name or core.DEFAULT_POPPER_109_EMU_NAME
 
+    def _resolve_folder_for_stem(self, stem: str, dest: Path | None = None) -> str:
+        """Resolve a Manage 10.9 ``stem`` (either folder name or primary ``.vpx`` stem) to its folder name."""
+        clean = (stem or "").strip()
+        if not clean:
+            return clean
+        clean_cf = clean.casefold()
+        with self.lock:
+            cached = list(self.manage109_tables)
+        for t in cached:
+            fn = (t.folder_name or t.table_dir.name or "").strip()
+            if fn and fn.casefold() == clean_cf:
+                return fn
+            if t.stem.casefold() == clean_cf or t.vpx.stem.casefold() == clean_cf:
+                return fn or t.stem
+        if dest is not None and dest.is_dir():
+            direct = core._find_child_ci(dest, clean, want_dir=True)
+            if direct is not None and direct.is_dir():
+                return direct.name
+            try:
+                for child in dest.iterdir():
+                    if not child.is_dir():
+                        continue
+                    vpx_hit = core._find_child_ci(child, f"{clean}.vpx", want_dir=False)
+                    if vpx_hit is not None and vpx_hit.is_file():
+                        return child.name
+            except OSError:
+                pass
+        return clean
+
     def manage109_delete_preview(
         self,
         stems: list[str],
@@ -5492,12 +5521,13 @@ class MigratorAppState:
     ) -> dict[str, Any]:
         """Preview Move-to-Trash or Permanent Delete for selected VPX 10.9 tables."""
         dest = self._require_dest_tables()
+        resolved_stems = [self._resolve_folder_for_stem(s, dest) for s in stems]
         popper_db = self._resolved_manage109_popper_db()
         popper_media = self._resolved_popper_media()
         emu109_name = self._resolved_emu109_name()
         plan = core.plan_delete_109_tables(
             dest,
-            stems,
+            resolved_stems,
             popper_db=popper_db,
             popper_media=popper_media,
             emu109_name=emu109_name,
@@ -5518,12 +5548,13 @@ class MigratorAppState:
     ) -> dict[str, Any]:
         """Execute Move-to-Trash or Permanent Delete for selected VPX 10.9 tables."""
         dest = self._require_dest_tables()
+        resolved_stems = [self._resolve_folder_for_stem(s, dest) for s in stems]
         popper_db = self._resolved_manage109_popper_db()
         popper_media = self._resolved_popper_media()
         emu109_name = self._resolved_emu109_name()
         plan = core.plan_delete_109_tables(
             dest,
-            stems,
+            resolved_stems,
             popper_db=popper_db,
             popper_media=popper_media,
             emu109_name=emu109_name,
@@ -5628,11 +5659,12 @@ class MigratorAppState:
     def manage109_get_info(self, stem: str) -> dict[str, Any]:
         """Read editable `.info` and PinUP Popper 10.9 metadata for one VPX 10.9 table."""
         dest = self._require_dest_tables()
+        folder_stem = self._resolve_folder_for_stem(stem, dest)
         popper_db = self._resolved_manage109_popper_db()
         emu109_name = self._resolved_emu109_name()
         data = core.read_editable_table_info(
             dest,
-            stem,
+            folder_stem,
             popper_db=popper_db,
             emu109_name=emu109_name,
         )
@@ -5647,11 +5679,12 @@ class MigratorAppState:
     ) -> dict[str, Any]:
         """Save editable metadata to `<Table>.info` and optionally `PUPDatabase.db`."""
         dest = self._require_dest_tables()
+        folder_stem = self._resolve_folder_for_stem(stem, dest)
         popper_db = self._resolved_manage109_popper_db()
         emu109_name = self._resolved_emu109_name()
         res = core.save_editable_table_info(
             dest,
-            stem,
+            folder_stem,
             fields,
             popper_db=popper_db,
             emu109_name=emu109_name,

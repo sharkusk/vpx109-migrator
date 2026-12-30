@@ -8390,5 +8390,44 @@ def run_self_test() -> int:
         assert cfg_44_b.options["update_stable_only"] is False, cfg_44_b.options
         assert cfg_44_b.options["check_updates_on_startup"] is True, cfg_44_b.options
 
+        # 44d. Bulk library-sort & normalize must match tables whose .vpx filename differs from folder name
+        beatles_root = u_root / "beatles_tables"
+        beatles_dir = beatles_root / "The Beatles (Stern 2018)"
+        beatles_dir.mkdir(parents=True)
+        (beatles_dir / "The Beatles_007 (VPMU).vpx").write_bytes(b"VPX_BEATLES")
+        (beatles_dir / "The Beatles (Stern 2018).info").write_text(
+            json.dumps(
+                {
+                    "Info": {
+                        "Title": "The Beatles",
+                        "Manufacturer": "Stern",
+                        "Year": 2018,
+                    }
+                }
+            ),
+            encoding="utf-8",
+        )
+        # Filter passed as .vpx stem (not folder name) must still find and rename the folder
+        b_sort_plan = plan_bulk_sort_renames(
+            beatles_root,
+            style="library",
+            stems=["The Beatles_007 (VPMU)"],
+        )
+        b_sort_items = b_sort_plan.get("items") or []
+        assert len(b_sort_items) == 1, b_sort_plan
+        assert b_sort_items[0]["old_folder"] == "The Beatles (Stern 2018)"
+        assert b_sort_items[0]["new_folder"] == "Beatles, The (Stern 2018)"
+
+        b_norm_plan = plan_bulk_normalize_renames(
+            beatles_root,
+            library_sort=True,
+            vps_only=False,
+            stems=["The Beatles_007 (VPMU)"],
+        )
+        b_norm_items = b_norm_plan.get("items") or []
+        assert len(b_norm_items) == 1, b_norm_plan
+        assert b_norm_items[0]["old_folder"] == "The Beatles (Stern 2018)"
+        assert b_norm_items[0]["new_folder"] == "Beatles, The (Stern 2018)"
+
     print("self-test passed")
     return 0

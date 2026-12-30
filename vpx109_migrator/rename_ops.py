@@ -798,10 +798,13 @@ def plan_bulk_sort_renames(
         except OSError:
             children = []
         for folder in children:
-            if stem_filter and folder.name.casefold() not in stem_filter:
-                continue
             vpx_path = _find_primary_vpx(folder)
             if vpx_path is None:
+                continue
+            if stem_filter and (
+                folder.name.casefold() not in stem_filter
+                and vpx_path.stem.casefold() not in stem_filter
+            ):
                 continue
             target = suggest_library_sort_folder(folder.name, eff_style)
             include = target != folder.name
@@ -1047,7 +1050,11 @@ def plan_bulk_normalize_renames(
         else:
             target = base_cand
 
-        in_filter = not stem_filter or folder_cf in stem_filter
+        in_filter = (
+            not stem_filter
+            or folder_cf in stem_filter
+            or vpx_stem.casefold() in stem_filter
+        )
         if not in_filter:
             static_occupants.add(folder_cf)
 

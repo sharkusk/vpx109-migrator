@@ -3914,7 +3914,7 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
       openMediaSyncModal([tbl.stem]);
     });
     panel.querySelector('#insp-btn-delete-table')?.addEventListener('click', () => {
-      openDelete109Modal([tbl.stem]);
+      openDelete109Modal([tbl.folder_name || tbl.stem]);
     });
     panel.querySelector('.insp-vps-sum-link')?.addEventListener('click', (ev) => {
       ev.stopPropagation();
@@ -4518,7 +4518,7 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
         if (!stems.length) return;
         openM109Preview('Sync Popper Media & .info Files', `Target: ${stems.length} 10.9 table(s).`, '/api/manage109/sync-media', { stems, update_media: true, skip_menu_media: false, title_sort_style: getTitleSortStyle(), hardlink_media: Boolean(collectOptions().hardlink_media) }, false);
       } else if (act === 'bulk-rename-tables') {
-        const stems = targets.map((t) => t.stem);
+        const stems = targets.map((t) => t.folder_name || t.stem);
         if (!stems.length) { showBanner('No tables targeted for rename.', 'info'); return; }
         openTableRenameModal('bulk', {
           stems,
@@ -4537,7 +4537,7 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
         const saveKey = Boolean((document.getElementById('opt-save_vni_key') || {}).checked);
         openM109Preview(`Convert Encrypted .pac (${stems.length})`, 'Decrypts .pac files in vni/ into native .pal + .vni via tools/pac_convert.py.', '/api/manage109/convert-pac', { pac_key: pk, stems, remove_pac: rmPac, save_vni_key: saveKey }, false);
       } else if (act === 'delete-tables') {
-        const stems = targets.map((t) => t.stem);
+        const stems = targets.map((t) => t.folder_name || t.stem);
         if (!stems.length) { showBanner('No 10.9 tables selected or visible to delete.', 'info'); return; }
         openDelete109Modal(stems);
       } else if (act === 'deleted-trash') {
@@ -10455,8 +10455,9 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
   }
 
   async function openInfoEditorModal(tbl) {
-    if (!tbl || !tbl.stem) return;
-    infoEditorCtx.stem = tbl.stem;
+    if (!tbl || !(tbl.folder_name || tbl.stem)) return;
+    const folderStem = tbl.folder_name || tbl.stem;
+    infoEditorCtx.stem = folderStem;
     infoEditorCtx.loading = true;
     infoEditorCtx.inPopper109 = false;
     infoEditorCtx.popperRunning = [];
@@ -10466,8 +10467,8 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
     const subEl = document.getElementById('ie-modal-sub');
     const statusRow = document.getElementById('ie-status-row');
     const warnEl = document.getElementById('ie-popper-warn');
-    if (titleEl) titleEl.textContent = `Edit .info & Popper DB \u2014 "${tbl.stem}"`;
-    if (subEl) subEl.textContent = `Folder: ${tbl.folder_name || tbl.stem}${tbl.vpx_name ? ` · .vpx: ${tbl.vpx_name}` : ''}`;
+    if (titleEl) titleEl.textContent = `Edit .info & Popper DB \u2014 "${folderStem}"`;
+    if (subEl) subEl.textContent = `Folder: ${folderStem}${tbl.vpx_name ? ` · .vpx: ${tbl.vpx_name}` : ''}`;
     if (statusRow) statusRow.innerHTML = '<span class="muted">Loading .info &amp; Popper DB fields&hellip;</span>';
     if (warnEl) warnEl.style.display = 'none';
 
@@ -10482,7 +10483,7 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
       if (settingsDirty) await syncSettingsToServer();
       const res = await api('/api/manage109/info/get', {
         method: 'POST',
-        body: JSON.stringify({ stem: tbl.stem }),
+        body: JSON.stringify({ stem: folderStem }),
       });
       if (seq !== infoEditorCtx.reqSeq) return;
       infoEditorCtx.loading = false;
@@ -10546,9 +10547,14 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
         }),
       });
       const savedFields = res.fields || fields;
+      const targetStemCf = String(res.stem || infoEditorCtx.stem || '').toLowerCase();
       [m109Tables, m109LastData && m109LastData.tables].forEach((arr) => {
         if (!Array.isArray(arr)) return;
-        const t = arr.find((x) => x.stem === infoEditorCtx.stem);
+        const t = arr.find(
+          (x) =>
+            String(x.folder_name || '').toLowerCase() === targetStemCf ||
+            String(x.stem || '').toLowerCase() === targetStemCf
+        );
         if (t) {
           t.has_info = true;
           t.info_meta = Object.assign({}, t.info_meta || {}, savedFields);
