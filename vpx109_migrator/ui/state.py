@@ -79,6 +79,8 @@ class MigratorAppState:
         self.pac_key: str = ""  # In-memory only; never persisted to migration_state.json or reports
         self._dof_api_key: str = ""  # In-memory only; persisted to INI only when save_dof_api_key=True
         self._dof_api_key_source: str = ""
+        self._dof_key_verified: bool = False
+        self._dof_key_error: str = ""
         self._dof_api_url: str = core.DOF_CONFIGTOOL_API_URL
         self._dof_version_url: str | None = None
         self._dof_sync_state_path_override: Path | None = None
@@ -325,11 +327,18 @@ class MigratorAppState:
                 try:
                     self._dof_api_key = core.validate_dof_api_key(cfg_dof_key)
                     self._dof_api_key_source = "config"
-                except ValueError:
-                    pass
+                    self._dof_key_error = ""
+                    self._dof_key_verified = False
+                except ValueError as exc:
+                    self._dof_api_key = ""
+                    self._dof_api_key_source = ""
+                    self._dof_key_verified = False
+                    self._dof_key_error = f"Saved dof_api_key in {cfg_path.name} is invalid: {exc}"
             elif self._dof_api_key_source == "config":
                 self._dof_api_key = ""
                 self._dof_api_key_source = ""
+                self._dof_key_verified = False
+                self._dof_key_error = ""
             self.exclude = set(loaded.exclude)
             self.exclude_entries = list(loaded.exclude_entries)
             self.rom_overrides = dict(loaded.rom_overrides)
@@ -6054,6 +6063,8 @@ class MigratorAppState:
             "revisions_behind": delta["revisions_behind"],
             "has_dof_api_key": bool(eff_key),
             "dof_api_key_source": eff_src,
+            "dof_key_verified": bool(self._dof_key_verified and eff_key),
+            "dof_key_error": str(self._dof_key_error or ""),
             "save_dof_api_key": save_key,
             "dof_sync_secondary": sync_sec,
             "check_dof_updates_on_startup": check_startup,
@@ -6072,31 +6083,55 @@ class MigratorAppState:
         api_key: str = "",
         clear: bool = False,
         save_to_config: bool | None = None,
+        verify: bool = True,
     ) -> dict[str, Any]:
-        """Store or clear the DOF Config Tool API key in session and optionally migrate_vpx109.ini."""
-        with self.lock:
-            cfg_raw = (self.config_path or "").strip()
-            cfg_path = Path(cfg_raw) if cfg_raw else None
-            if clear:
+        """Verify, store, or clear the DOF Config Tool API key in session and optionally migrate_vpx109.ini."""
+        if clear:
+            with self.lock:
+                cfg_raw = (self.config_path or "").strip()
+                cfg_path = Path(cfg_raw) if cfg_raw else None
                 self._dof_api_key = ""
                 self._dof_api_key_source = ""
+                self._dof_key_verified = False
+                self._dof_key_error = ""
                 self.options["save_dof_api_key"] = False
                 if cfg_path is not None and cfg_path.is_file():
                     self.save_config(cfg_path, dict(self.paths), dict(self.options))
-            else:
-                if api_key or save_to_config is None:
-                    cleaned = core.validate_dof_api_key(api_key)
-                    self._dof_api_key = cleaned
-                    self._dof_api_key_source = "session"
-                if save_to_config is not None:
-                    self.options["save_dof_api_key"] = bool(save_to_config)
-                    if not self.options["save_dof_api_key"] and self._dof_api_key_source == "config":
-                        self._dof_api_key_source = "session" if self._dof_api_key else ""
-                should_save = bool(self.options.get("save_dof_api_key", False)) or (
-                    save_to_config is False and cfg_path is not None and cfg_path.is_file()
-                )
-                if should_save and cfg_path is not None:
-                    self.save_config(cfg_path, dict(self.paths), dict(self.options))
+            return self.dof_status()
+
+        setting_new_key = bool(api_key or save_to_config is None)
+        cleaned = ""
+        if setting_new_key:
+            cleaned = core.validate_dof_api_key(api_key)
+            if verify:
+                with self.lock:
+                    api_url = self._dof_api_url
+                try:
+                    core.verify_dof_api_key(cleaned, api_url=api_url)
+                except (ValueError, RuntimeError, OSError) as exc:
+                    with self.lock:
+                        self._dof_key_error = str(exc)
+                        if not self._dof_api_key:
+                            self._dof_key_verified = False
+                    raise
+
+        with self.lock:
+            cfg_raw = (self.config_path or "").strip()
+            cfg_path = Path(cfg_raw) if cfg_raw else None
+            if setting_new_key:
+                self._dof_api_key = cleaned
+                self._dof_api_key_source = "session"
+                self._dof_key_verified = bool(verify)
+                self._dof_key_error = ""
+            if save_to_config is not None:
+                self.options["save_dof_api_key"] = bool(save_to_config)
+                if not self.options["save_dof_api_key"] and self._dof_api_key_source == "config":
+                    self._dof_api_key_source = "session" if self._dof_api_key else ""
+            should_save = bool(self.options.get("save_dof_api_key", False)) or (
+                save_to_config is False and cfg_path is not None and cfg_path.is_file()
+            )
+            if should_save and cfg_path is not None:
+                self.save_config(cfg_path, dict(self.paths), dict(self.options))
         return self.dof_status()
 
     def dof_check_updates(
@@ -6199,13 +6234,22 @@ class MigratorAppState:
                 "DOF Config folder could not be detected. Set your DOF Config Folder path in Settings."
             )
         secondary_str = str(dirs.get("secondary_dir") or "").strip()
-        res = core.sync_dof_config(
-            eff_key,
-            Path(primary_str),
-            secondary_dir=(Path(secondary_str) if secondary_str else None),
-            sync_secondary=eff_sync_sec,
-            api_url=api_url,
-        )
+        try:
+            res = core.sync_dof_config(
+                eff_key,
+                Path(primary_str),
+                secondary_dir=(Path(secondary_str) if secondary_str else None),
+                sync_secondary=eff_sync_sec,
+                api_url=api_url,
+            )
+        except ValueError as exc:
+            with self.lock:
+                self._dof_key_error = str(exc)
+                self._dof_key_verified = False
+            raise
+        with self.lock:
+            self._dof_key_verified = True
+            self._dof_key_error = ""
 
         state_path = self._dof_sync_state_path()
         sync_state = core.load_dof_sync_state(state_path)

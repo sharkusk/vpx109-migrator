@@ -1963,12 +1963,35 @@ def run_ui_self_test() -> int:
                         dof_sync_state_path.unlink()
 
                     dof_secret = "SUPER_SECRET_DOF_KEY_XYZ"
+                    # Invalid key response must be rejected BEFORE saving to memory or INI
+                    bad_dof_resp = root / "dof_bad_key.txt"
+                    bad_dof_resp.write_text("API Error: Invalid API key passed", encoding="utf-8")
+                    state._dof_api_url = bad_dof_resp.as_uri()
+                    try:
+                        post_json(
+                            "/api/dof/key",
+                            {"api_key": "BAD_KEY_SHOULD_NOT_SAVE", "save_to_config": True},
+                        )
+                        raise AssertionError("Expected HTTP 400 when DOF API key verification fails")
+                    except urllib.error.HTTPError as exc:
+                        assert exc.code == 400, exc.code
+                        err_body = exc.read().decode("utf-8", errors="replace")
+                        assert "BAD_KEY_SHOULD_NOT_SAVE" not in err_body
+                    with urllib.request.urlopen(base + "/api/dof/status") as r:
+                        dof_st_bad = json.loads(r.read().decode("utf-8"))
+                    assert dof_st_bad["has_dof_api_key"] is False, dof_st_bad
+                    assert dof_st_bad["dof_key_error"], dof_st_bad
+                    assert not dof_ini_path.exists()
+
+                    state._dof_api_url = dof_zip_path.as_uri()
                     dof_key_res = post_json(
                         "/api/dof/key",
                         {"api_key": dof_secret, "save_to_config": True},
                     )
                     assert dof_key_res["ok"] is True, dof_key_res
                     assert dof_key_res["has_dof_api_key"] is True, dof_key_res
+                    assert dof_key_res["dof_key_verified"] is True, dof_key_res
+                    assert dof_key_res["dof_key_error"] == "", dof_key_res
                     assert dof_key_res["dof_api_key_source"] == "config", dof_key_res
 
                     with urllib.request.urlopen(base + "/api/state") as r:
@@ -2028,6 +2051,19 @@ def run_ui_self_test() -> int:
                     assert dof_chk4["ok"] is True, dof_chk4
                     assert dof_chk4["checked_now"] is True, dof_chk4
                     assert dof_chk4["update_available"] is False, dof_chk4
+
+                    # If an on-disk key subsequently fails during sync, dof_key_error is surfaced in Settings status
+                    state._dof_api_url = bad_dof_resp.as_uri()
+                    try:
+                        post_json("/api/dof/sync", {"sync_secondary": True})
+                        raise AssertionError("Expected HTTP 400 when saved DOF key fails during sync")
+                    except urllib.error.HTTPError as exc:
+                        assert exc.code == 400, exc.code
+                    with urllib.request.urlopen(base + "/api/dof/status") as r:
+                        dof_st_fail = json.loads(r.read().decode("utf-8"))
+                    assert dof_st_fail["dof_key_verified"] is False, dof_st_fail
+                    assert dof_st_fail["dof_key_error"], dof_st_fail
+                    state._dof_api_url = dof_zip_path.as_uri()
 
                     dof_clr = post_json("/api/dof/key", {"clear": True})
                     assert dof_clr["ok"] is True, dof_clr

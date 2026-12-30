@@ -537,5 +537,6 @@ from .dof_sync import (
     save_dof_sync_state,
     sync_dof_config,
     validate_dof_api_key,
+    verify_dof_api_key,
 )
 from .tests.test_core import run_self_test

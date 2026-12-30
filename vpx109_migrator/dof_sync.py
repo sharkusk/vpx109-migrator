@@ -486,6 +486,98 @@ def _fetch_dof_endpoint(
         ) from None
 
 
+def verify_dof_api_key(
+    api_key: str,
+    *,
+    api_url: str = DOF_CONFIGTOOL_API_URL,
+    timeout: float = 60.0,
+) -> dict[str, Any]:
+    """Verify that ``api_key`` is accepted by DOF Config Tool without saving any files.
+
+    Uses HTTP ``HEAD`` on ``query=getconfig`` (falling back to a 4-byte ``GET`` peek if
+    ``HEAD`` returns 405), never echoing the key or URL in errors.
+    """
+
+    cleaned_key = validate_dof_api_key(api_key)
+    api_url_clean = (api_url or "").strip()
+    if not api_url_clean:
+        raise ValueError("DOF Config Tool URL cannot be empty.")
+
+    if api_url_clean.casefold().startswith("file://"):
+        try:
+            with urllib.request.urlopen(api_url_clean, timeout=timeout) as resp:
+                head = resp.read(4)
+        except (urllib.error.URLError, TimeoutError, OSError, http.client.HTTPException):
+            raise RuntimeError(
+                "Could not reach DOF Config Tool (configtool.vpuniverse.com). "
+                "Check your internet connection and try again."
+            ) from None
+        if head != b"PK\x03\x04":
+            raise ValueError(
+                "DOF Config Tool rejected your API key (invalid response). "
+                "Copy the key again from configtool.vpuniverse.com -> Cabinets."
+            )
+        return {"ok": True, "verified": True}
+
+    parsed_api = urllib.parse.urlsplit(api_url_clean)
+    if parsed_api.scheme.casefold() not in {"http", "https"} or not parsed_api.hostname:
+        raise ValueError("Invalid DOF Config Tool URL.")
+
+    sep = "" if api_url_clean.endswith(("?", "&")) else ("&" if "?" in api_url_clean else "?")
+    quoted_key = urllib.parse.quote(cleaned_key, safe="")
+    request_url = f"{api_url_clean}{sep}query=getconfig&apikey={quoted_key}"
+    headers = {"User-Agent": f"vpx109-migrator/{__version__}"}
+    opener = urllib.request.build_opener(_NoCrossHostRedirectHandler())
+
+    def _handle_http_error(exc: urllib.error.HTTPError) -> None:
+        if exc.code in (401, 403):
+            raise ValueError(
+                "DOF Config Tool rejected your API key (HTTP 401). "
+                "Copy the key again from configtool.vpuniverse.com -> Cabinets."
+            ) from None
+        raise RuntimeError(f"DOF Config Tool returned HTTP {exc.code}.") from None
+
+    req_head = urllib.request.Request(request_url, headers=headers, method="HEAD")
+    try:
+        with opener.open(req_head, timeout=timeout) as resp:
+            ctype = str(resp.headers.get("Content-Type") or "").casefold()
+            cdisp = str(resp.headers.get("Content-Disposition") or "").casefold()
+            if ("text/html" in ctype or "text/plain" in ctype) and "attachment" not in cdisp:
+                raise ValueError(
+                    "DOF Config Tool rejected your API key (unexpected HTML/text response). "
+                    "Copy the key again from configtool.vpuniverse.com -> Cabinets."
+                )
+            return {"ok": True, "verified": True}
+    except urllib.error.HTTPError as exc:
+        if exc.code != 405:
+            _handle_http_error(exc)
+    except (urllib.error.URLError, TimeoutError, OSError, http.client.HTTPException):
+        raise RuntimeError(
+            "Could not reach DOF Config Tool (configtool.vpuniverse.com). "
+            "Check your internet connection and try again."
+        ) from None
+
+    # Fallback when HEAD is not allowed (HTTP 405): peek first 4 bytes of GET for ZIP magic.
+    req_get = urllib.request.Request(request_url, headers=headers, method="GET")
+    try:
+        with opener.open(req_get, timeout=timeout) as resp:
+            magic = resp.read(4)
+            if magic != b"PK\x03\x04":
+                raise ValueError(
+                    "DOF Config Tool rejected your API key (did not return a ZIP archive). "
+                    "Copy the key again from configtool.vpuniverse.com -> Cabinets."
+                )
+            return {"ok": True, "verified": True}
+    except urllib.error.HTTPError as exc:
+        _handle_http_error(exc)
+        raise RuntimeError("DOF Config Tool verification failed.") from None
+    except (urllib.error.URLError, TimeoutError, OSError, http.client.HTTPException):
+        raise RuntimeError(
+            "Could not reach DOF Config Tool (configtool.vpuniverse.com). "
+            "Check your internet connection and try again."
+        ) from None
+
+
 def download_dof_config_zip(
     api_key: str,
     *,

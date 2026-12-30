@@ -61,6 +61,7 @@ from ..dof_sync import (
     save_dof_sync_state,
     sync_dof_config,
     validate_dof_api_key,
+    verify_dof_api_key,
 )
 from ..discovery import (
     VPX109_EXE_CANDIDATES,
@@ -8919,6 +8920,15 @@ def run_self_test() -> int:
         assert diff_res["tables_updated"] == ["afm_113b"], diff_res
         assert diff_res["tables_removed"] == ["old_rom"], diff_res
         assert diff_res["tables_changed_count"] == 2, diff_res
+
+        # verify_dof_api_key: accepts valid ZIP response, rejects non-ZIP without echoing key
+        v_ok = verify_dof_api_key("TEST_DOF_KEY_45F", api_url=dof_v_zip.as_uri())
+        assert v_ok["ok"] is True and v_ok["verified"] is True, v_ok
+        try:
+            verify_dof_api_key(secret_bad_key, api_url=dof_bad_zip.as_uri())
+            raise AssertionError("Expected ValueError for invalid DOF response in verify_dof_api_key")
+        except ValueError as exc:
+            assert secret_bad_key not in str(exc), f"verify_dof_api_key echoed key: {exc}"
 
     print("self-test passed")
     return 0

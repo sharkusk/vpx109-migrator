@@ -11438,9 +11438,6 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
           return;
         }
       }
-      if (dofStatus && dofStatus.update_available) {
-        document.getElementById('btn-dof-sync')?.focus();
-      }
     }, 220);
   }
 
@@ -11448,12 +11445,11 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
     const st = status || dofStatus || {};
     const isChecking = Boolean(opts.checking);
     const isSyncing = Boolean(opts.syncing);
+    const isVerifying = Boolean(opts.verifying);
     const silent = ('silent' in opts) ? Boolean(opts.silent) : dofLastSilent;
 
     const pillBtn = document.getElementById('btn-dof-update-badge');
     const statusBadge = document.getElementById('settings-dof-status');
-    const checkBtn = document.getElementById('btn-dof-check');
-    const syncBtn = document.getElementById('btn-dof-sync');
     const keyBadge = document.getElementById('dof-key-badge');
     const changeBtn = document.getElementById('btn-dof-key-change');
     const clearBtn = document.getElementById('btn-dof-key-clear');
@@ -11494,8 +11490,13 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
       const behind = (st && typeof st.revisions_behind === 'number') ? st.revisions_behind : null;
       const localLbl = fmtDofVer(st && st.local_version);
       const remoteLbl = fmtDofVer(st && st.last_remote_version);
-      m109DofBtn.classList.toggle('has-update', hasUpd);
-      if (hasUpd && behind !== null && behind > 0) {
+      m109DofBtn.disabled = dofBusy || isChecking || isSyncing;
+      m109DofBtn.classList.toggle('has-update', hasUpd && !isChecking && !isSyncing);
+      if (isSyncing) {
+        m109DofBtn.textContent = 'Updating DOF\u2026';
+      } else if (isChecking) {
+        m109DofBtn.textContent = 'Checking DOF\u2026';
+      } else if (hasUpd && behind !== null && behind > 0) {
         m109DofBtn.textContent = `\u2B06 Update DOF (+${behind})`;
         const verRange = (localLbl && remoteLbl)
           ? ` (${localLbl} -> ${remoteLbl})`
@@ -11508,7 +11509,7 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
           : 'New DOF Config Tool update available \u2014 click to update';
       } else {
         m109DofBtn.textContent = 'Update DOF';
-        m109DofBtn.title = 'Download latest DirectOutput (DOF) config from configtool.vpuniverse.com';
+        m109DofBtn.title = 'Check version & download latest DirectOutput (DOF) config from configtool.vpuniverse.com';
       }
     }
 
@@ -11518,12 +11519,22 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
     if (keyBadge) {
       if (!showInput) {
         const src = String(st.dof_api_key_source || '').toLowerCase();
-        if (src === 'config') {
-          keyBadge.textContent = 'API key saved in migrate_vpx109.ini';
-        } else if (src === 'env') {
-          keyBadge.textContent = 'API key from DOF_API_KEY env';
+        const hasKeyErr = Boolean(st.dof_key_error);
+        const verTag = st.dof_key_verified ? ' (verified)' : '';
+        if (hasKeyErr) {
+          keyBadge.className = 'badge b-warn';
+          keyBadge.textContent = src === 'config'
+            ? 'Saved API key failed verification'
+            : (src === 'env' ? 'DOF_API_KEY env key failed verification' : 'API key failed verification');
         } else {
-          keyBadge.textContent = 'API key set (session)';
+          keyBadge.className = 'badge b-ok';
+          if (src === 'config') {
+            keyBadge.textContent = `API key saved in migrate_vpx109.ini${verTag}`;
+          } else if (src === 'env') {
+            keyBadge.textContent = `API key from DOF_API_KEY env${verTag}`;
+          } else {
+            keyBadge.textContent = `API key set (session)${verTag}`;
+          }
         }
         keyBadge.style.display = 'inline-block';
       } else {
@@ -11543,28 +11554,30 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
       cancelBtn.disabled = dofBusy;
     }
     if (applyBtn) {
-      applyBtn.disabled = dofBusy;
+      applyBtn.disabled = dofBusy || isVerifying;
+      applyBtn.textContent = isVerifying ? 'Verifying\u2026' : 'Set Key';
     }
 
-    if (checkBtn) {
-      checkBtn.disabled = dofBusy || isChecking || isSyncing;
-      checkBtn.textContent = isChecking ? 'Checking\u2026' : 'Check DOF Updates';
-    }
-    if (syncBtn) {
-      syncBtn.disabled = dofBusy || isChecking || isSyncing;
-      syncBtn.textContent = isSyncing ? 'Updating\u2026' : 'Update DOF Config Now';
+    if (pillBtn) {
+      pillBtn.disabled = dofBusy || isChecking || isSyncing;
     }
 
     if (statusBadge) {
       const behind = (typeof st.revisions_behind === 'number') ? st.revisions_behind : null;
       const remoteLbl = fmtDofVer(st.last_remote_version);
       const localLbl = fmtDofVer(st.local_version);
-      if (isSyncing) {
+      if (isVerifying) {
+        statusBadge.className = 'badge b-empty';
+        statusBadge.textContent = 'Verifying key\u2026';
+      } else if (isSyncing) {
         statusBadge.className = 'badge b-empty';
         statusBadge.textContent = 'Updating\u2026';
       } else if (isChecking) {
         statusBadge.className = 'badge b-empty';
         statusBadge.textContent = 'Checking\u2026';
+      } else if (st.dof_key_error) {
+        statusBadge.className = 'badge b-warn';
+        statusBadge.textContent = 'API key error';
       } else if (st.update_available) {
         statusBadge.className = 'badge b-ok';
         if (behind !== null && behind > 0) {
@@ -11590,10 +11603,15 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
 
     if (hintEl) {
       hintEl.classList.remove('is-err');
-      if (isSyncing) {
+      if (isVerifying) {
+        hintEl.textContent = 'Verifying API key against configtool.vpuniverse.com\u2026';
+      } else if (isSyncing) {
         hintEl.textContent = 'Downloading and installing DOF Config Tool files from configtool.vpuniverse.com\u2026';
       } else if (isChecking) {
         hintEl.textContent = 'Checking configtool.vpuniverse.com for DOF config updates\u2026';
+      } else if (st.dof_key_error) {
+        hintEl.classList.add('is-err');
+        hintEl.textContent = `DOF API key error: ${st.dof_key_error}`;
       } else if (st.error && !silent) {
         hintEl.classList.add('is-err');
         hintEl.textContent = `DOF Config Tool error: ${st.error}`;
@@ -11635,7 +11653,7 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
         if (checkedStr) {
           parts.push(`Last checked ${esc(checkedStr)}${st.throttled ? ' (cached)' : ''}`);
         }
-        parts.push('Existing configs backed up to <code>_dof_backup/</code> before overwriting.');
+        parts.push('Run <strong>Update DOF</strong> from the <strong>Manage 10.9</strong> tab (backups saved to <code>_dof_backup/</code>).');
         hintEl.innerHTML = parts.join(' &middot; ');
       }
     }
@@ -11677,29 +11695,30 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
       document.getElementById('opt-dof_api_key')?.focus();
       return;
     }
-    clearDofApiKeyInput();
-    dofEditingKey = false;
     dofBusy = true;
     dofLastSilent = false;
-    renderDofUI(dofStatus, { silent: false });
+    renderDofUI(dofStatus, { verifying: true, silent: false });
     const saveToConfig = Boolean((document.getElementById('opt-save_dof_api_key') || {}).checked);
     try {
       const res = await api('/api/dof/key', {
         method: 'POST',
-        body: JSON.stringify({ api_key: key, clear: false, save_to_config: saveToConfig }),
+        body: JSON.stringify({ api_key: key, clear: false, save_to_config: saveToConfig, verify: true }),
       });
+      clearDofApiKeyInput();
+      dofEditingKey = false;
       dofStatus = res;
       dofBusy = false;
-      renderDofUI(res, { silent: false });
+      renderDofUI(res, { verifying: false, silent: false });
       if (res && res.dof_api_key_source === 'config') {
-        showBanner('DOF Config Tool API key saved to migrate_vpx109.ini.', 'ok');
+        showBanner('DOF Config Tool API key verified and saved to migrate_vpx109.ini.', 'ok');
       } else {
-        showBanner('DOF Config Tool API key set for this session.', 'ok');
+        showBanner('DOF Config Tool API key verified and set for this session.', 'ok');
       }
     } catch (err) {
       dofBusy = false;
-      renderDofUI(Object.assign({}, dofStatus || {}, { error: err.message }), { silent: false });
-      showBanner(`Failed to set DOF API key: ${err.message}`, 'err');
+      dofEditingKey = true;
+      renderDofUI(Object.assign({}, dofStatus || {}, { dof_key_error: err.message, error: err.message }), { verifying: false, silent: false });
+      showBanner(`DOF API key verification failed: ${err.message}`, 'err');
     }
   }
 
@@ -11976,7 +11995,8 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
       return res;
     } catch (err) {
       dofBusy = false;
-      const errSt = Object.assign({}, dofStatus || {}, { ok: false, error: err.message });
+      const refreshed = await loadDofStatus({ silent: true });
+      const errSt = Object.assign({}, refreshed || dofStatus || {}, { ok: false, error: err.message });
       dofStatus = errSt;
       renderDofUI(errSt, { syncing: false, silent: false });
       showBanner(`DOF Config update failed: ${err.message}`, 'err');
@@ -11985,12 +12005,6 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
   }
 
   document.getElementById('btn-dof-update-badge')?.addEventListener('click', () => {
-    focusSettingsDofBox();
-  });
-  document.getElementById('btn-dof-check')?.addEventListener('click', () => {
-    checkDofUpdates({ auto: false, silent: false });
-  });
-  document.getElementById('btn-dof-sync')?.addEventListener('click', () => {
     promptDofConfigSync();
   });
   document.getElementById('btn-dof-confirm-go')?.addEventListener('click', () => {

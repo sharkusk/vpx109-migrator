@@ -1396,15 +1396,20 @@ def make_handler(state: MigratorAppState, shutdown_fn: Any) -> type[BaseHTTPRequ
                     self._send_json(res)
                     return
                 if path == "/api/dof/key":
-                    res = state.dof_set_api_key(
-                        api_key=str(body.get("api_key") or ""),
-                        clear=bool(body.get("clear", False)),
-                        save_to_config=(
-                            bool(body["save_to_config"])
-                            if "save_to_config" in body and body["save_to_config"] is not None
-                            else None
-                        ),
-                    )
+                    try:
+                        res = state.dof_set_api_key(
+                            api_key=str(body.get("api_key") or ""),
+                            clear=bool(body.get("clear", False)),
+                            save_to_config=(
+                                bool(body["save_to_config"])
+                                if "save_to_config" in body and body["save_to_config"] is not None
+                                else None
+                            ),
+                            verify=bool(body.get("verify", True)),
+                        )
+                    except (ValueError, RuntimeError, OSError) as exc:
+                        self._send_json({"error": str(exc)}, HTTPStatus.BAD_REQUEST)
+                        return
                     self._send_json(res)
                     return
                 if path == "/api/dof/check":
