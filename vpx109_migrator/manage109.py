@@ -4236,6 +4236,7 @@ def manage_109_save_vps_link_action(
                 tags=info_tags,
                 update_display=popper_update_display,
                 fill_blank_only=bool(fill_blank_only),
+                popper_media=ctx.popper_media_path,
                 dry_run=False,
             )
         except Exception as exc:

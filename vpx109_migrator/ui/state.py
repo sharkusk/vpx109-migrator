@@ -1539,6 +1539,43 @@ class MigratorAppState:
         except RuntimeError as exc:
             raise ValueError(str(exc)) from exc
 
+    def popper_repair_gamenames_action(
+        self,
+        *,
+        dry_run: bool = True,
+        game_ids: list[int] | None = None,
+    ) -> dict[str, Any]:
+        """Preview or repair mismatched VPX 10.9 ``Games.GameName`` rows in ``PUPDatabase.db``."""
+
+        with self.lock:
+            db = self._resolved_manage109_popper_db() or self._resolved_popper_db()
+            dest = self._resolve_active_dest_tables()
+            pop_media = self._resolved_popper_media()
+        if db is None or not db.is_file():
+            return {
+                "has_db": False,
+                "has_emu109": False,
+                "items": [],
+                "mismatch_count": 0,
+                "missing_stats_count": 0,
+                "null_mediasearch_count": 0,
+                "total_actionable": 0,
+                "repaired_gamenames": 0,
+                "backup_path": "",
+                "note": "No PUPDatabase.db configured. Set its path in Settings first.",
+            }
+        try:
+            res = core.execute_repair_popper_109_gamenames(
+                db,
+                dest,
+                popper_media=pop_media,
+                game_ids=game_ids,
+                dry_run=bool(dry_run),
+            )
+            return {**res, "has_db": True}
+        except (ValueError, FileNotFoundError, RuntimeError) as exc:
+            raise ValueError(str(exc)) from exc
+
     def plan_retire(
         self,
         *,
@@ -2118,6 +2155,17 @@ class MigratorAppState:
         dl_dir = self._resolve_downloads_dir()
         rom_dir = self._resolve_central_rom_dir()
         resolved_exe, resolved_exe_src = self._resolved_vpx109_exe(dest)
+        popper_gamename_repair_count = 0
+        if popper_db is not None and popper_db.is_file():
+            try:
+                rep_plan = core.plan_repair_popper_109_gamenames(
+                    popper_db,
+                    dest,
+                    popper_media=ctx.popper_media_path,
+                )
+                popper_gamename_repair_count = int(rep_plan.get("mismatch_count") or 0)
+            except Exception:
+                popper_gamename_repair_count = 0
         return {
             "dest_tables": str(dest),
             "cabinet_profile": ctx.cabinet_profile,
@@ -2140,6 +2188,7 @@ class MigratorAppState:
             "central_rom_dir": str(rom_dir) if rom_dir is not None else "",
             "has_popper_db": bool(popper_db is not None and popper_db.is_file()),
             "popper_playlists": core.list_popper_playlists(popper_db),
+            "popper_gamename_repair_count": popper_gamename_repair_count,
             "scan_stats": dict(scan_stats) if scan_stats is not None else None,
         }
 

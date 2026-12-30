@@ -1573,6 +1573,36 @@ def run_ui_self_test() -> int:
             ls_again = post_json("/api/popper/launch-script", {"dry_run": True})
             assert ls_again["already_up_to_date"] is True, ls_again
 
+            # 9e2. POST /api/popper/repair-gamenames (dry_run=True + dry_run=False + Manage 10.9 count)
+            rep_conn = sqlite3.connect(str(popper_db))
+            try:
+                emu109_row = rep_conn.execute(
+                    "SELECT EMUID FROM Emulators WHERE EmuName = ?",
+                    (core.DEFAULT_POPPER_109_EMU_NAME,),
+                ).fetchone()
+                assert emu109_row is not None
+                emu109_id_ui = int(emu109_row[0])
+                rep_conn.execute(
+                    "INSERT INTO Games (EMUID, GameName, GameFileName, GameDisplay, VISIBLE) VALUES (?, ?, ?, ?, 1)",
+                    (emu109_id_ui, "OldStemName", "OldFolder\\NewStemName v2.vpx", "Repair Test Table"),
+                )
+                rep_conn.commit()
+            finally:
+                rep_conn.close()
+            (pop_media / "Wheel" / "OldStemName.png").write_bytes(b"ui-old-wheel")
+            rep_scan = post_json(
+                "/api/manage109/scan",
+                {"dest_tables": str(dest_dir), "popper_db": str(popper_db), "popper_media": str(pop_media)},
+            )
+            assert int(rep_scan.get("popper_gamename_repair_count") or 0) >= 1, rep_scan
+            rep_dry = post_json("/api/popper/repair-gamenames", {"dry_run": True})
+            assert rep_dry["has_db"] is True and rep_dry["mismatch_count"] >= 1, rep_dry
+            rep_apply = post_json("/api/popper/repair-gamenames", {"dry_run": False})
+            assert rep_apply["repaired_gamenames"] >= 1 and rep_apply["backup_path"], rep_apply
+            assert (pop_media / "Wheel" / "NewStemName v2.png").read_bytes() == b"ui-old-wheel"
+            rep_done = post_json("/api/popper/repair-gamenames", {"dry_run": True})
+            assert rep_done["mismatch_count"] == 0, rep_done
+
             # 9f. POST /api/manage109/sync-b2spro-inis (dry_run=True + dry_run=False) + .B2SPro scan flags
             pro_tbl_dir = dest_dir / play_stem
             pro_b2s = pro_tbl_dir / f"{play_stem}.B2SPro"

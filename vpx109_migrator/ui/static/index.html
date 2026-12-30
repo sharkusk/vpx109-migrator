@@ -373,6 +373,7 @@
           <button id="btn-m109-popper-toggle" type="button" class="btn-sm" aria-haspopup="menu" aria-expanded="false">Popper <span class="muted" id="m109-popper-badge"></span>&#9662;</button>
           <div id="m109-popper-menu" class="m109-bulk-menu" role="menu">
             <button type="button" class="m109-bulk-item" data-bulk="popper-add" role="menuitem">Add to Popper 10.9&hellip; <span class="muted" id="m109-bulk-cnt-pop"></span></button>
+            <button type="button" class="m109-bulk-item" data-bulk="popper-repair-gamenames" role="menuitem">Repair Popper GameNames&hellip; <span class="muted" id="m109-bulk-cnt-pop-fix"></span></button>
             <button type="button" class="m109-bulk-item" data-bulk="popper-launch-script" role="menuitem">Popper 10.9 Launch Script (PuP Off)&hellip;</button>
           </div>
         </div>
@@ -1165,6 +1166,21 @@
   </div>
 </div>
 
+<div id="popper-repair-modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="popper-repair-title">
+  <div class="modal modal-wide" style="max-width:780px;">
+    <h3 id="popper-repair-title">Repair PinUP Popper 10.9 GameNames</h3>
+    <div class="muted" style="font-size:12.5px; margin-bottom:8px;">
+      PinUP Popper&rsquo;s Media Manager downloads files named after the <code>.vpx</code> filename stem (<code>GameFileName</code>), while displaying media matched against <code>GameName</code>. This aligns mismatched 10.9 rows, carries over existing <code>POPMedia</code> files (hardlinking when shared with 10.8, renaming when unshared, never overwriting newer files), and fills missing <code>GamesStats</code> / <code>MediaSearch</code> defaults.
+    </div>
+    <div id="popper-repair-status" class="modal-meta">Loading preview&hellip;</div>
+    <div id="popper-repair-list" style="max-height:360px; overflow:auto; margin-top:8px;"></div>
+    <div class="modal-actions">
+      <button id="btn-popper-repair-apply" type="button" class="btn-ok" disabled>Apply Repair</button>
+      <button id="btn-popper-repair-close" type="button">Close</button>
+    </div>
+  </div>
+</div>
+
 <div id="retire-modal" class="modal-backdrop">
   <div class="modal modal-wide">
     <h3>Retire Verified Tables from VPX 10.8</h3>
@@ -1482,8 +1498,8 @@
         <span>Rename table <code>medias/</code> files &amp; update <code>.nix</code> references</span>
       </label>
       <label class="toggle" style="font-size:12.5px;">
-        <input id="rename-opt-popper" type="checkbox" checked>
-        <span>Rename Popper <code>POPMedia</code> &amp; update <code>PUPDatabase.db</code> paths</span>
+        <input id="rename-opt-popper" type="checkbox">
+        <span>Also rename Popper <code>GameName</code> &amp; <code>POPMedia</code> to folder name <span class="muted">(leave unchecked so Popper Media Manager stays aligned with the <code>.vpx</code> filename; <code>GameFileName</code> path is always updated)</span></span>
       </label>
       <label class="toggle" style="font-size:12.5px;">
         <input id="rename-opt-info" type="checkbox" checked>

@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import csv
 import json
+import os
 import re
 import shutil
 import sqlite3
@@ -1088,16 +1089,25 @@ def execute_popper_add_109(
                                 continue
                             gvals[col] = val
                 if not gvals:
+                    vpx_stem_fallback = Path(item.vpx_name.replace("\\", "/")).stem or item.stem
                     for col in game_cols:
                         cl = col.casefold()
                         if cl == "gameid":
                             continue
-                        if cl in {"gamename", "gamedisplay"}:
+                        if cl == "gamename":
+                            gvals[col] = vpx_stem_fallback
+                        elif cl == "gamedisplay":
                             gvals[col] = item.stem
                         elif cl == "visible":
                             gvals[col] = 1
                         elif cl == "rom":
                             gvals[col] = (tplan.rom or "") if tplan else ""
+                        elif cl in {"mediasearch", "launchcustomvar", "ipdbnum"}:
+                            gvals[col] = ""
+                        elif cl == "datefileupdated":
+                            gvals[col] = now_str
+                        elif cl in {"gameyear", "numplayers"}:
+                            gvals[col] = 0
                         else:
                             gvals[col] = None
 
@@ -2376,6 +2386,227 @@ def _is_db_blank(val: Any) -> bool:
     return not s or s == "0"
 
 
+def _popper_vpx_stem(vpx_filename: str, fallback: str = "") -> str:
+    """Return the PinUP Popper ``GameName`` stem for a ``.vpx`` filename.
+
+    PinUP Popper's Games Manager and Media Manager expect ``Games.GameName``
+    to equal the base filename stem of ``Games.GameFileName`` (without subfolder
+    or ``.vpx`` extension). When they diverge, Popper's Media Manager downloads
+    files named after ``GameFileName``'s stem while displaying media matched
+    against ``GameName``, causing downloaded media to appear unsaved.
+    """
+    raw = str(vpx_filename or "").replace("\\", "/").strip()
+    if raw:
+        name = raw.rsplit("/", 1)[-1].strip()
+        stem = Path(name).stem.strip()
+        if stem:
+            return stem
+    return str(fallback or "").strip()
+
+
+def _popper_media_suffix_after_gamename(filename: str, game_name: str) -> str | None:
+    """If *filename* belongs to Popper *game_name*, return the suffix after *game_name*.
+
+    Matches PinUP Popper's filename convention (exact ``<GameName>.<ext>``,
+    multi-asset ``<GameName>01.<ext>``, or screen-tagged ``<GameName>(Screen).<ext>``),
+    case-insensitively.
+    """
+    gn = str(game_name or "").strip()
+    if not gn or not filename:
+        return None
+    if len(filename) <= len(gn) or filename[: len(gn)].casefold() != gn.casefold():
+        return None
+    tail = filename[len(gn) :]
+    if re.fullmatch(r"\d{0,2}(?:\([^)]*\))?\.[A-Za-z0-9]+", tail):
+        return tail
+    return None
+
+
+def _resolve_emu_dir_media(
+    conn: sqlite3.Connection,
+    emu109_id: int | None,
+    explicit_media: Path | None = None,
+) -> Path | None:
+    """Resolve the active PinUP Popper ``POPMedia`` directory for the 10.9 emulator."""
+    if explicit_media is not None:
+        p = Path(explicit_media)
+        if p.is_dir():
+            return p
+    if emu109_id is not None and _db_has_table(conn, "Emulators"):
+        emu_cols = {c.casefold(): c for c in _db_table_columns(conn, "Emulators")}
+        dm_col = emu_cols.get("dirmedia")
+        if dm_col:
+            row = conn.execute(
+                f'SELECT "{dm_col}" FROM Emulators WHERE EMUID = ?',
+                (emu109_id,),
+            ).fetchone()
+            if row and _text(row[0]):
+                p = Path(_text(row[0]))
+                if p.is_dir():
+                    return p
+    return None
+
+
+def _other_games_use_gamename(
+    conn: sqlite3.Connection,
+    old_game_name: str,
+    exclude_game_ids: Sequence[int],
+) -> bool:
+    """Return True if any other ``Games`` row (e.g. unretired 10.8) still uses *old_game_name*."""
+    gn = str(old_game_name or "").strip()
+    if not gn:
+        return False
+    game_cols = {c.casefold(): c for c in _db_table_columns(conn, "Games")}
+    gn_col = game_cols.get("gamename")
+    gid_col = game_cols.get("gameid")
+    if not gn_col or not gid_col:
+        return False
+    excl = [int(g) for g in exclude_game_ids]
+    if excl:
+        ph = ",".join("?" for _ in excl)
+        row = conn.execute(
+            f'SELECT 1 FROM Games WHERE lower("{gn_col}") = lower(?) '
+            f'AND "{gid_col}" NOT IN ({ph}) LIMIT 1',
+            [gn, *excl],
+        ).fetchone()
+    else:
+        row = conn.execute(
+            f'SELECT 1 FROM Games WHERE lower("{gn_col}") = lower(?) LIMIT 1',
+            (gn,),
+        ).fetchone()
+    return row is not None
+
+
+def _plan_popper_media_gamename_migration(
+    popper_media_dir: Path | None,
+    old_game_name: str,
+    new_game_name: str,
+    *,
+    shared_with_other_game: bool = False,
+) -> list[dict[str, str]]:
+    """Plan POPMedia file renames/hardlinks when a 10.9 game's ``GameName`` changes.
+
+    Skips ``pthumbs`` thumbnail cache directories and never overwrites an existing
+    target file (for example, media already downloaded by Popper Media Manager
+    under the new ``.vpx`` stem).
+    """
+    old_gn = str(old_game_name or "").strip()
+    new_gn = str(new_game_name or "").strip()
+    if (
+        popper_media_dir is None
+        or not popper_media_dir.is_dir()
+        or not old_gn
+        or not new_gn
+        or old_gn.casefold() == new_gn.casefold()
+    ):
+        return []
+
+    ops: list[dict[str, str]] = []
+    try:
+        subdirs = sorted(
+            (p for p in popper_media_dir.iterdir() if p.is_dir()),
+            key=lambda p: p.name.casefold(),
+        )
+    except OSError:
+        return []
+
+    for sub in subdirs:
+        if sub.name.casefold() == "pthumbs":
+            continue
+        try:
+            entries = sorted(
+                (p for p in sub.iterdir() if p.is_file()),
+                key=lambda p: p.name.casefold(),
+            )
+        except OSError:
+            continue
+        existing_cf = {p.name.casefold() for p in entries}
+        for src in entries:
+            tail = _popper_media_suffix_after_gamename(src.name, old_gn)
+            if tail is None:
+                continue
+            dest_name = f"{new_gn}{tail}"
+            dest = sub / dest_name
+            if dest_name.casefold() in existing_cf:
+                ops.append(
+                    {
+                        "action": "skip_exists",
+                        "slot": sub.name,
+                        "source": str(src),
+                        "dest": str(dest),
+                    }
+                )
+                continue
+            ops.append(
+                {
+                    "action": "hardlink" if shared_with_other_game else "rename",
+                    "slot": sub.name,
+                    "source": str(src),
+                    "dest": str(dest),
+                }
+            )
+            existing_cf.add(dest_name.casefold())
+    return ops
+
+
+def _execute_popper_media_gamename_migration(
+    ops: Sequence[dict[str, str]],
+) -> list[dict[str, str]]:
+    """Execute planned POPMedia rename/hardlink operations safely."""
+    executed: list[dict[str, str]] = []
+    for op in ops:
+        act = str(op.get("action") or "")
+        src = Path(op["source"])
+        dst = Path(op["dest"])
+        rec = dict(op)
+        if act == "skip_exists" or not src.is_file():
+            executed.append(rec)
+            continue
+        if dst.exists():
+            rec["action"] = "skip_exists"
+            executed.append(rec)
+            continue
+        if act == "hardlink":
+            try:
+                os.link(src, dst)
+            except OSError:
+                shutil.copy2(src, dst)
+                rec["action"] = "copy"
+        elif act == "rename":
+            src.rename(dst)
+        executed.append(rec)
+    return executed
+
+
+def _ensure_games_stats_row(conn: sqlite3.Connection, game_id: int) -> bool:
+    """Ensure a ``GamesStats`` row exists for *game_id* (matching VPin Studio).
+
+    Returns True if a new row was inserted.
+    """
+    if not _db_has_table(conn, "GamesStats"):
+        return False
+    stats_cols = {c.casefold(): c for c in _db_table_columns(conn, "GamesStats")}
+    gid_c = stats_cols.get("gameid")
+    if not gid_c:
+        return False
+    exists = conn.execute(
+        f'SELECT 1 FROM GamesStats WHERE "{gid_c}" = ? LIMIT 1',
+        (int(game_id),),
+    ).fetchone()
+    if exists is not None:
+        return False
+    ins: dict[str, Any] = {gid_c: int(game_id)}
+    if "numberplays" in stats_cols:
+        ins[stats_cols["numberplays"]] = 0
+    if "timeplayedsecs" in stats_cols:
+        ins[stats_cols["timeplayedsecs"]] = 0
+    conn.execute(
+        f"INSERT INTO GamesStats ({_quote_cols(list(ins.keys()))}) VALUES ({','.join('?' for _ in ins)})",
+        list(ins.values()),
+    )
+    return True
+
+
 def upsert_popper_109_game(
     database: Path,
     dest_tables: Path,
@@ -2398,20 +2629,26 @@ def upsert_popper_109_game(
     update_display: bool = False,
     fill_blank_only: bool = False,
     playlist_ids: Sequence[int] = (),
+    popper_media: Path | None = None,
     emu_name: str = DEFAULT_POPPER_109_EMU_NAME,
     clear_keep_displays: bool = True,
     dry_run: bool = True,
 ) -> dict[str, Any]:
     """Insert a new VPX 10.9 table or update an existing 10.9 table in ``PUPDatabase.db``.
 
-    Preserves ``GameID``, ``GameName``, play stats, HighScores, playlists, and custom launch
-    fields when upgrading an existing table (only updating ``GameFileName`` and metadata).
+    Keeps ``Games.GameName`` aligned with ``Path(vpx_filename).stem`` so PinUP Popper's
+    Media Manager saves and displays media under the same filename stem. When upgrading
+    an existing table to a new ``.vpx`` filename, carries over existing ``POPMedia``
+    assets (renaming if unshared, hardlinking if another emulator such as 10.8 still
+    uses the old ``GameName``, and never overwriting existing target files), while
+    preserving ``GameID``, play stats, HighScores, playlists, and custom launch fields.
     Refuses to write while PinUP Popper is running and writes a timestamped SQLite backup first.
     """
     if not database.is_file():
         raise FileNotFoundError(f"Popper database not found: {database}")
 
     rel_filename = f"{folder_name}\\{vpx_filename}"
+    vpx_stem = _popper_vpx_stem(vpx_filename, fallback=folder_name)
     authors_str = ", ".join(a.strip() for a in authors if a and a.strip())
     clean_title = title.strip()
     display_name = clean_title or folder_name
@@ -2419,6 +2656,7 @@ def upsert_popper_109_game(
     clean_tags = [str(t).strip() for t in tags if t is not None and str(t).strip()]
     folder_cf = folder_name.strip().casefold()
     vpx_cf = vpx_filename.strip().casefold()
+    vpx_stem_cf = vpx_stem.casefold()
     now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S.000")
 
     def _find_existing_row(conn: sqlite3.Connection, emu109_id: int | None, game_cols: list[str]) -> dict[str, Any] | None:
@@ -2435,7 +2673,12 @@ def upsert_popper_109_game(
             gparts = [p for p in gfile.split("/") if p]
             gparent = gparts[0].casefold() if len(gparts) >= 2 else ""
             gbase = gparts[-1].casefold() if gparts else ""
-            if gname == folder_cf or (gparent and gparent == folder_cf) or (gbase and gbase == vpx_cf):
+            if (
+                gname == folder_cf
+                or (vpx_stem_cf and gname == vpx_stem_cf)
+                or (gparent and gparent == folder_cf)
+                or (gbase and gbase == vpx_cf)
+            ):
                 return d
         return None
 
@@ -2445,6 +2688,8 @@ def upsert_popper_109_game(
         updates: dict[str, Any] = {}
         if "gamefilename" in col_map:
             updates[col_map["gamefilename"]] = rel_filename
+        if vpx_stem and "gamename" in col_map:
+            updates[col_map["gamename"]] = vpx_stem
         if update_display and clean_title and "gamedisplay" in col_map:
             updates[col_map["gamedisplay"]] = clean_title
         clean_ver = clean_version_prefix(version)
@@ -2503,6 +2748,26 @@ def upsert_popper_109_game(
         resolved_emu_name = emu109[1] if emu109 else emu_name
         game_cols = _db_table_columns(ro_conn, "Games")
         existing = _find_existing_row(ro_conn, emu109_id, game_cols)
+        resolved_media_dir = _resolve_emu_dir_media(ro_conn, emu109_id, popper_media)
+        preview_media_migrations: list[dict[str, str]] = []
+        if existing is not None:
+            col_map_ro = {c.casefold(): c for c in game_cols}
+            old_gn_ro = _text(existing.get(col_map_ro.get("gamename", "GameName")))
+            gid_ro = (
+                int(existing[col_map_ro["gameid"]])
+                if "gameid" in col_map_ro and existing.get(col_map_ro["gameid"]) is not None
+                else None
+            )
+            if old_gn_ro and vpx_stem and old_gn_ro.casefold() != vpx_stem.casefold():
+                shared_ro = _other_games_use_gamename(
+                    ro_conn, old_gn_ro, [gid_ro] if gid_ro is not None else []
+                )
+                preview_media_migrations = _plan_popper_media_gamename_migration(
+                    resolved_media_dir,
+                    old_gn_ro,
+                    vpx_stem,
+                    shared_with_other_game=shared_ro,
+                )
     finally:
         ro_conn.close()
 
@@ -2523,10 +2788,11 @@ def upsert_popper_109_game(
             "emu109_id": emu109_id,
             "will_create_emulator": False,
             "game_id": int(existing[col_map["gameid"]]) if "gameid" in col_map and existing.get(col_map["gameid"]) is not None else None,
-            "game_name": _text(existing.get(col_map.get("gamename", "GameName"))) or folder_name,
+            "game_name": vpx_stem or _text(existing.get(col_map.get("gamename", "GameName"))) or folder_name,
             "game_filename": rel_filename,
             "changes": {k: {"old": v[0], "new": v[1]} for k, v in changes.items()},
             "playlists_added": [],
+            "media_migrations": preview_media_migrations,
             "popper_running": running,
             "backup_path": "",
         }
@@ -2540,10 +2806,11 @@ def upsert_popper_109_game(
             "emu109_id": emu109_id,
             "will_create_emulator": emu109_id is None,
             "game_id": None,
-            "game_name": folder_name,
+            "game_name": vpx_stem or folder_name,
             "game_filename": rel_filename,
             "changes": {k: {"old": None, "new": v} for k, v in desired_updates.items()},
             "playlists_added": [int(p) for p in playlist_ids],
+            "media_migrations": [],
             "popper_running": running,
             "backup_path": "",
         }
@@ -2558,6 +2825,7 @@ def upsert_popper_109_game(
     backup_path = backup_popper_db(database)
     result["backup_path"] = str(backup_path)
 
+    executed_media_ops: list[dict[str, str]] = []
     conn = sqlite3.connect(str(database))
     try:
         emu_cols = _db_table_columns(conn, "Emulators")
@@ -2618,9 +2886,11 @@ def upsert_popper_109_game(
                 emu109_id = emu109[0]
                 result["emu109_id"] = emu109_id
 
+            media_dir_now = _resolve_emu_dir_media(conn, emu109_id, popper_media)
             existing_now = _find_existing_row(conn, emu109_id, game_cols)
             if existing_now is not None and "gameid" in col_map:
                 gid = int(existing_now[col_map["gameid"]])
+                old_gn_now = _text(existing_now.get(col_map.get("gamename", "GameName")))
                 row_updates = _build_desired_updates(col_map, existing_now)
                 upd_cols: dict[str, Any] = {}
                 for col, new_val in row_updates.items():
@@ -2629,11 +2899,25 @@ def upsert_popper_109_game(
                 if upd_cols:
                     if "dateupdated" in col_map:
                         upd_cols[col_map["dateupdated"]] = now_str
+                    file_or_name_changed = any(
+                        c.casefold() in {"gamefilename", "gamename"} for c in upd_cols
+                    )
+                    if file_or_name_changed and "datefileupdated" in col_map:
+                        upd_cols[col_map["datefileupdated"]] = now_str
                     set_sql = ", ".join(f'"{c}" = ?' for c in upd_cols)
                     conn.execute(
                         f'UPDATE Games SET {set_sql} WHERE "{col_map["gameid"]}" = ?',
                         list(upd_cols.values()) + [gid],
                     )
+                if old_gn_now and vpx_stem and old_gn_now.casefold() != vpx_stem.casefold():
+                    shared_now = _other_games_use_gamename(conn, old_gn_now, [gid])
+                    planned_ops = _plan_popper_media_gamename_migration(
+                        media_dir_now,
+                        old_gn_now,
+                        vpx_stem,
+                        shared_with_other_game=shared_now,
+                    )
+                    executed_media_ops = _execute_popper_media_gamename_migration(planned_ops)
                 result["game_id"] = gid
             else:
                 row_updates = _build_desired_updates(col_map, None)
@@ -2641,7 +2925,7 @@ def upsert_popper_109_game(
                 if "emuid" in col_map:
                     ins_vals[col_map["emuid"]] = emu109_id
                 if "gamename" in col_map:
-                    ins_vals[col_map["gamename"]] = folder_name
+                    ins_vals[col_map["gamename"]] = vpx_stem or folder_name
                 if "gamedisplay" in col_map:
                     ins_vals[col_map["gamedisplay"]] = display_name
                 if "visible" in col_map:
@@ -2650,12 +2934,25 @@ def upsert_popper_109_game(
                     ins_vals[col_map["dateadded"]] = now_str
                 if "dateupdated" in col_map:
                     ins_vals[col_map["dateupdated"]] = now_str
+                if "datefileupdated" in col_map:
+                    ins_vals[col_map["datefileupdated"]] = now_str
+                if "mediasearch" in col_map:
+                    ins_vals[col_map["mediasearch"]] = ""
+                if "launchcustomvar" in col_map:
+                    ins_vals[col_map["launchcustomvar"]] = ""
+                if "ipdbnum" in col_map:
+                    ins_vals[col_map["ipdbnum"]] = ""
+                if "gameyear" in col_map:
+                    ins_vals[col_map["gameyear"]] = 0
+                if "numplayers" in col_map:
+                    ins_vals[col_map["numplayers"]] = 0
                 ins_vals.update(row_updates)
                 cur = conn.execute(
                     f"INSERT INTO Games ({_quote_cols(list(ins_vals.keys()))}) VALUES ({','.join('?' for _ in ins_vals)})",
                     list(ins_vals.values()),
                 )
                 gid = int(cur.lastrowid)
+                _ensure_games_stats_row(conn, gid)
                 result["game_id"] = gid
 
             # Optionally add to requested static playlists
@@ -2682,6 +2979,7 @@ def upsert_popper_109_game(
                             )
                             added_pls.append(int(pid))
             result["playlists_added"] = added_pls
+            result["media_migrations"] = executed_media_ops
 
         integrity = conn.execute("PRAGMA integrity_check").fetchone()
         if not integrity or str(integrity[0]).casefold() != "ok":
@@ -2689,3 +2987,275 @@ def upsert_popper_109_game(
     finally:
         conn.close()
     return result
+
+
+def plan_repair_popper_109_gamenames(
+    database: Path,
+    dest_tables: Path,
+    *,
+    popper_media: Path | None = None,
+    emu_name: str = DEFAULT_POPPER_109_EMU_NAME,
+) -> dict[str, Any]:
+    """Inspect VPX 10.9 rows in ``PUPDatabase.db`` for ``GameName`` mismatches and missing defaults.
+
+    Finds every 10.9 ``Games`` row where ``GameName`` does not match the ``.vpx``
+    filename stem of ``GameFileName`` (which prevents PinUP Popper's Media Manager
+    from showing downloaded media), plus rows missing a ``GamesStats`` entry or
+    having ``MediaSearch IS NULL``.
+    """
+    if not database.is_file():
+        raise FileNotFoundError(f"Popper database not found: {database}")
+
+    conn = sqlite3.connect(database.as_uri() + "?mode=ro", uri=True)
+    try:
+        if not _db_has_table(conn, "Emulators") or not _db_has_table(conn, "Games"):
+            raise ValueError("PUPDatabase.db is missing Emulators or Games tables.")
+        emu109, _legacy = _find_vpx_emulators(conn, dest_tables, emu_name=emu_name)
+        if emu109 is None:
+            return {
+                "has_emu109": False,
+                "emu109_id": None,
+                "emu_name": emu_name,
+                "popper_media": str(popper_media) if popper_media else "",
+                "items": [],
+                "mismatch_count": 0,
+                "missing_stats_count": 0,
+                "null_mediasearch_count": 0,
+                "total_actionable": 0,
+                "popper_running": is_popper_running(),
+            }
+        emu109_id, resolved_emu_name = emu109
+        media_dir = _resolve_emu_dir_media(conn, emu109_id, popper_media)
+        game_cols = _db_table_columns(conn, "Games")
+        col_map = {c.casefold(): c for c in game_cols}
+        gid_c = col_map.get("gameid")
+        gn_c = col_map.get("gamename")
+        gf_c = col_map.get("gamefilename")
+        gd_c = col_map.get("gamedisplay")
+        ms_c = col_map.get("mediasearch")
+        if not gid_c or not gn_c or not gf_c:
+            raise ValueError("PUPDatabase.db Games table is missing required columns.")
+
+        stats_gids: set[int] = set()
+        has_stats = _db_has_table(conn, "GamesStats")
+        if has_stats:
+            scols = {c.casefold(): c for c in _db_table_columns(conn, "GamesStats")}
+            sgid = scols.get("gameid")
+            if sgid:
+                stats_gids = {
+                    int(r[0])
+                    for r in conn.execute(f'SELECT DISTINCT "{sgid}" FROM GamesStats WHERE "{sgid}" IS NOT NULL')
+                }
+
+        rows = conn.execute(
+            f"SELECT {_quote_cols(game_cols)} FROM Games WHERE EMUID = ? ORDER BY GameID",
+            (emu109_id,),
+        ).fetchall()
+
+        # Track all 10.9 GameIDs per old GameName so if multiple 10.9 rows won't keep old_gn
+        # we only check whether external/other rows still reference it.
+        items: list[dict[str, Any]] = []
+        mismatch_count = 0
+        missing_stats_count = 0
+        null_mediasearch_count = 0
+        for r in rows:
+            d = dict(zip(game_cols, r))
+            gid = int(d[gid_c])
+            old_gn = _text(d.get(gn_c))
+            gfile = _text(d.get(gf_c))
+            gdisp = _text(d.get(gd_c)) if gd_c else ""
+            expected_gn = _popper_vpx_stem(gfile)
+            if not expected_gn:
+                continue
+            gn_mismatch = old_gn.casefold() != expected_gn.casefold()
+            missing_stats = has_stats and (gid not in stats_gids)
+            null_ms = bool(ms_c) and (d.get(ms_c) is None)
+            if not gn_mismatch and not missing_stats and not null_ms:
+                continue
+            if gn_mismatch:
+                mismatch_count += 1
+            if missing_stats:
+                missing_stats_count += 1
+            if null_ms:
+                null_mediasearch_count += 1
+
+            shared = (
+                _other_games_use_gamename(conn, old_gn, [gid])
+                if gn_mismatch and old_gn
+                else False
+            )
+            media_ops = (
+                _plan_popper_media_gamename_migration(
+                    media_dir,
+                    old_gn,
+                    expected_gn,
+                    shared_with_other_game=shared,
+                )
+                if gn_mismatch and old_gn
+                else []
+            )
+            items.append(
+                {
+                    "game_id": gid,
+                    "game_display": gdisp or expected_gn,
+                    "game_filename": gfile,
+                    "old_game_name": old_gn,
+                    "new_game_name": expected_gn,
+                    "gamename_mismatch": gn_mismatch,
+                    "missing_stats": missing_stats,
+                    "null_mediasearch": null_ms,
+                    "shared_with_other_game": shared,
+                    "media_migrations": media_ops,
+                    "media_rename_count": sum(1 for m in media_ops if m["action"] == "rename"),
+                    "media_hardlink_count": sum(1 for m in media_ops if m["action"] == "hardlink"),
+                    "media_keep_existing_count": sum(1 for m in media_ops if m["action"] == "skip_exists"),
+                }
+            )
+    finally:
+        conn.close()
+
+    return {
+        "has_emu109": True,
+        "emu109_id": emu109_id,
+        "emu_name": resolved_emu_name,
+        "popper_media": str(media_dir) if media_dir else "",
+        "items": items,
+        "mismatch_count": mismatch_count,
+        "missing_stats_count": missing_stats_count,
+        "null_mediasearch_count": null_mediasearch_count,
+        "total_actionable": len(items),
+        "popper_running": is_popper_running(),
+    }
+
+
+def execute_repair_popper_109_gamenames(
+    database: Path,
+    dest_tables: Path,
+    *,
+    popper_media: Path | None = None,
+    emu_name: str = DEFAULT_POPPER_109_EMU_NAME,
+    game_ids: Sequence[int] | None = None,
+    dry_run: bool = False,
+) -> dict[str, Any]:
+    """Repair mismatched VPX 10.9 ``Games.GameName`` rows and carry over ``POPMedia`` assets."""
+    plan = plan_repair_popper_109_gamenames(
+        database,
+        dest_tables,
+        popper_media=popper_media,
+        emu_name=emu_name,
+    )
+    items = list(plan.get("items") or [])
+    if game_ids is not None:
+        wanted = {int(g) for g in game_ids}
+        items = [it for it in items if int(it["game_id"]) in wanted]
+        plan = {
+            **plan,
+            "items": items,
+            "mismatch_count": sum(1 for it in items if it["gamename_mismatch"]),
+            "missing_stats_count": sum(1 for it in items if it["missing_stats"]),
+            "null_mediasearch_count": sum(1 for it in items if it["null_mediasearch"]),
+            "total_actionable": len(items),
+        }
+
+    if dry_run or not items:
+        return {
+            **plan,
+            "repaired_gamenames": 0,
+            "created_stats": 0,
+            "fixed_mediasearch": 0,
+            "media_renamed": 0,
+            "media_hardlinked": 0,
+            "media_copied": 0,
+            "media_kept_existing": 0,
+            "backup_path": "",
+        }
+
+    running = is_popper_running()
+    if running:
+        raise RuntimeError(
+            f"Close PinUP Popper before modifying PUPDatabase.db (running: {', '.join(running)})."
+        )
+
+    backup_path = backup_popper_db(database)
+    now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S.000")
+
+    repaired_gamenames = 0
+    created_stats = 0
+    fixed_mediasearch = 0
+    media_renamed = 0
+    media_hardlinked = 0
+    media_copied = 0
+    media_kept_existing = 0
+
+    conn = sqlite3.connect(str(database))
+    try:
+        game_cols = _db_table_columns(conn, "Games")
+        col_map = {c.casefold(): c for c in game_cols}
+        gid_c = col_map["gameid"]
+        gn_c = col_map["gamename"]
+        ms_c = col_map.get("mediasearch")
+        du_c = col_map.get("dateupdated")
+        dfu_c = col_map.get("datefileupdated")
+        media_dir = _resolve_emu_dir_media(conn, plan["emu109_id"], popper_media)
+
+        with conn:
+            for it in items:
+                gid = int(it["game_id"])
+                upd: dict[str, Any] = {}
+                if it["gamename_mismatch"]:
+                    upd[gn_c] = it["new_game_name"]
+                    if dfu_c:
+                        upd[dfu_c] = now_str
+                    repaired_gamenames += 1
+                if it["null_mediasearch"] and ms_c:
+                    upd[ms_c] = ""
+                    fixed_mediasearch += 1
+                if upd:
+                    if du_c:
+                        upd[du_c] = now_str
+                    set_sql = ", ".join(f'"{c}" = ?' for c in upd)
+                    conn.execute(
+                        f'UPDATE Games SET {set_sql} WHERE "{gid_c}" = ?',
+                        list(upd.values()) + [gid],
+                    )
+                if it["missing_stats"]:
+                    if _ensure_games_stats_row(conn, gid):
+                        created_stats += 1
+                if it["gamename_mismatch"] and it["old_game_name"]:
+                    # Check whether any *remaining* Games row still uses old_game_name
+                    shared_now = _other_games_use_gamename(conn, it["old_game_name"], [gid])
+                    planned_ops = _plan_popper_media_gamename_migration(
+                        media_dir,
+                        it["old_game_name"],
+                        it["new_game_name"],
+                        shared_with_other_game=shared_now,
+                    )
+                    exec_ops = _execute_popper_media_gamename_migration(planned_ops)
+                    it["media_migrations"] = exec_ops
+                    for op in exec_ops:
+                        if op["action"] == "rename":
+                            media_renamed += 1
+                        elif op["action"] == "hardlink":
+                            media_hardlinked += 1
+                        elif op["action"] == "copy":
+                            media_copied += 1
+                        elif op["action"] == "skip_exists":
+                            media_kept_existing += 1
+
+        integrity = conn.execute("PRAGMA integrity_check").fetchone()
+        if not integrity or str(integrity[0]).casefold() != "ok":
+            raise RuntimeError(f"SQLite integrity check failed after Popper repair: {integrity}")
+    finally:
+        conn.close()
+
+    return {
+        **plan,
+        "repaired_gamenames": repaired_gamenames,
+        "created_stats": created_stats,
+        "fixed_mediasearch": fixed_mediasearch,
+        "media_renamed": media_renamed,
+        "media_hardlinked": media_hardlinked,
+        "media_copied": media_copied,
+        "media_kept_existing": media_kept_existing,
+        "backup_path": str(backup_path),
+    }

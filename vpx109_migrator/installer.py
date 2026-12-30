@@ -2848,10 +2848,15 @@ def plan_table_install(
                     }
                 )
                 if sync_media_to_popper and popper_media is not None:
+                    popper_media_stem = (
+                        Path(vpx_filename.replace("\\", "/")).stem.strip()
+                        if vpx_filename
+                        else ""
+                    ) or resolved_folder
                     popper_media_path = (
                         Path(popper_media)
                         / sync_slot.popper_folder
-                        / f"{resolved_folder}{src.suffix.lower()}"
+                        / f"{popper_media_stem}{src.suffix.lower()}"
                     )
                     can_hardlink_media = bool(hardlink_media) and (
                         bool(_allow_posix_hardlink)
@@ -3237,6 +3242,7 @@ def plan_table_install(
                 update_display=bool(resolved_sync["update_display"]),
                 fill_blank_only=bool(resolved_sync["fill_blank_only"]),
                 playlist_ids=popper_playlists,
+                popper_media=Path(popper_media) if popper_media is not None else None,
                 dry_run=True,
             )
         except Exception as exc:
@@ -3570,6 +3576,11 @@ def execute_table_install(
                     update_display=bool(resolved_sync["update_display"]),
                     fill_blank_only=bool(resolved_sync["fill_blank_only"]),
                     playlist_ids=list(plan.get("popper_playlists") or ()),
+                    popper_media=(
+                        Path(str(plan["popper_media"]))
+                        if plan.get("popper_media")
+                        else None
+                    ),
                     dry_run=False,
                 )
             except RuntimeError as exc:

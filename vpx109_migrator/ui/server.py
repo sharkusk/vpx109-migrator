@@ -555,6 +555,15 @@ def make_handler(state: MigratorAppState, shutdown_fn: Any) -> type[BaseHTTPRequ
                     )
                     self._send_json(res)
                     return
+                if path == "/api/popper/repair-gamenames":
+                    raw_gids = body.get("game_ids")
+                    gids = [int(g) for g in raw_gids] if isinstance(raw_gids, list) else None
+                    res = state.popper_repair_gamenames_action(
+                        dry_run=bool(body.get("dry_run", True)),
+                        game_ids=gids,
+                    )
+                    self._send_json(res)
+                    return
                 if path == "/api/retire-plan":
                     stems_arg = body.get("stems")
                     res = state.plan_retire(

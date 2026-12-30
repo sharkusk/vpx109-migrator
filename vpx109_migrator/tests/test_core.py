@@ -251,6 +251,7 @@ from ..popper import (
     build_table_info,
     default_retire_staging_root,
     execute_popper_add_109,
+    execute_repair_popper_109_gamenames,
     execute_retire_tables,
     list_retired_batches,
     load_last_scan_options,
@@ -258,11 +259,13 @@ from ..popper import (
     load_popper_games,
     merge_table_info,
     migration_state_path,
+    plan_repair_popper_109_gamenames,
     restore_retired_table,
     save_last_scan_options,
     save_migration_state,
     set_table_verification_state,
     update_popper_109_launch_script,
+    upsert_popper_109_game,
 )
 from ..pup import (
     FULLDMD_PUP_MARKER,
@@ -5088,23 +5091,23 @@ def run_self_test() -> int:
         assert (inst_mm_dir / f"{mm_folder_name}.info").is_file()
         assert (inst_mm_dir / "medias" / f"(Wheel) {mm_folder_name}.png").read_bytes() == tiny_png
         assert (inst_mm_dir / "pinmame" / "roms" / "mm_109c.zip").is_file()
-        assert (v13_pop_media / "Wheel" / f"{mm_folder_name}.png").read_bytes() == tiny_png
+        assert (v13_pop_media / "Wheel" / "Medieval Madness VPW v1.0.1.png").read_bytes() == tiny_png
 
         pconn = sqlite3.connect(str(v13_pop_db))
         try:
             row1 = pconn.execute(
                 "SELECT GameID, GameName, GameFileName, GAMEVER FROM Games WHERE GameName = ?",
-                (mm_folder_name,),
+                ("Medieval Madness VPW v1.0.1",),
             ).fetchone()
-            assert row1 is not None, "Expected Popper Games row inserted"
+            assert row1 is not None, "Expected Popper Games row inserted with GameName == .vpx stem"
             gid1, gname1, gfile1, gver1 = row1
-            assert gname1 == mm_folder_name, row1
+            assert gname1 == "Medieval Madness VPW v1.0.1", row1
             assert gfile1 == f"{mm_folder_name}\\Medieval Madness VPW v1.0.1.vpx", row1
             assert gver1 == "1.0.1", row1
         finally:
             pconn.close()
 
-        # Upgrade to Medieval Madness VPW v1.0.2.vpx -> archives v1.0.1 outside Tables/, preserves companions, updates Popper row in place
+        # Upgrade to Medieval Madness VPW v1.0.2.vpx -> archives v1.0.1 outside Tables/, preserves companions, updates Popper GameName + POPMedia in place
         inst_v2_vpx_bytes = build_compound_file(
             {
                 "TableInfo": {
@@ -5137,14 +5140,17 @@ def run_self_test() -> int:
         assert (inst_mm_dir / "Medieval Madness VPW v1.0.2.vpx").is_file()
         assert (inst_mm_dir / f"{mm_folder_name}.directb2s").is_file()
         assert (inst_mm_dir / "medias" / f"(Wheel) {mm_folder_name}.png").is_file()
+        assert (v13_pop_media / "Wheel" / "Medieval Madness VPW v1.0.2.png").read_bytes() == tiny_png
+        assert not (v13_pop_media / "Wheel" / "Medieval Madness VPW v1.0.1.png").exists()
 
         pconn = sqlite3.connect(str(v13_pop_db))
         try:
             rows2 = pconn.execute(
-                "SELECT GameID, GameName, GameFileName, GAMEVER FROM Games WHERE GameName = ?",
-                (mm_folder_name,),
+                "SELECT GameID, GameName, GameFileName, GAMEVER FROM Games WHERE GameID = ?",
+                (gid1,),
             ).fetchall()
             assert len(rows2) == 1 and rows2[0][0] == gid1, rows2
+            assert rows2[0][1] == "Medieval Madness VPW v1.0.2", rows2
             assert rows2[0][2] == f"{mm_folder_name}\\Medieval Madness VPW v1.0.2.vpx", rows2
             assert rows2[0][3] == "1.0.2", rows2
         finally:
@@ -8980,6 +8986,126 @@ def run_self_test() -> int:
             raise AssertionError("Expected ValueError for invalid DOF response in verify_dof_api_key")
         except ValueError as exc:
             assert secret_bad_key not in str(exc), f"verify_dof_api_key echoed key: {exc}"
+
+        # 46. PinUP Popper GameName alignment, defaults, POPMedia migration, and 1-click repair
+        pg_root = u_root / "popper_gamename_fix"
+        pg_dest = pg_root / "VP109" / "Tables"
+        pg_dest.mkdir(parents=True)
+        pg_media = pg_root / "POPMedia" / "Visual Pinball X"
+        for sub in ("Wheel", "PlayField", "BackGlass", "pthumbs"):
+            (pg_media / sub).mkdir(parents=True, exist_ok=True)
+        pg_db = pg_root / "PUPDatabase.db"
+        pg_conn = sqlite3.connect(str(pg_db))
+        try:
+            pg_conn.executescript(
+                """
+                CREATE TABLE Emulators (
+                    EMUID INTEGER PRIMARY KEY AUTOINCREMENT, EmuName TEXT, DirGames TEXT,
+                    DirMedia TEXT, EmuLaunchDir TEXT, DirRoms TEXT, GamesExt TEXT,
+                    ImageExt TEXT, VideoExt TEXT, VISIBLE INTEGER, LaunchScript TEXT,
+                    PostScript TEXT, KeepDisplays TEXT
+                );
+                CREATE TABLE Games (
+                    GameID INTEGER PRIMARY KEY AUTOINCREMENT, EMUID INTEGER, GameName TEXT,
+                    GameFileName TEXT, GameDisplay TEXT, MediaSearch TEXT, LaunchCustomVar TEXT,
+                    DateAdded TEXT, DateUpdated TEXT, DateFileUpdated TEXT, IPDBNum TEXT,
+                    GameYear INTEGER, NumPlayers INTEGER, ROM TEXT, GAMEVER TEXT, VISIBLE INTEGER
+                );
+                CREATE TABLE GamesStats (
+                    UniqueID INTEGER PRIMARY KEY AUTOINCREMENT, GameID INTEGER,
+                    LastPlayed TEXT, NumberPlays INTEGER, TimePlayedSecs INTEGER
+                );
+                """
+            )
+            pg_conn.execute(
+                "INSERT INTO Emulators (EMUID, EmuName, DirGames, DirMedia, VISIBLE) VALUES (1, 'Visual Pinball X', ?, ?, 1)",
+                (str(pg_root / "VP108" / "Tables"), str(pg_media)),
+            )
+            pg_conn.execute(
+                "INSERT INTO Emulators (EMUID, EmuName, DirGames, DirMedia, VISIBLE) VALUES (2, 'Visual Pinball X 10.9', ?, ?, 1)",
+                (str(pg_dest), str(pg_media)),
+            )
+            # Case A: Shared with 10.8 — upgraded in 10.9 from v0.93 to v0.97, and user already downloaded v0.97 wheel in Popper
+            sw_old = "Star Wars LE (Stern 2017) v0.93 VR"
+            sw_new = "Star Wars LE (Stern 2017) v0.97 VR TFC MOD PinMAME nFozzy"
+            pg_conn.execute(
+                "INSERT INTO Games (GameID, EMUID, GameName, GameFileName, GameDisplay, MediaSearch, VISIBLE) VALUES (10, 1, ?, ?, 'Star Wars LE (Stern 2017)', '', 1)",
+                (sw_old, f"{sw_old}.vpx"),
+            )
+            pg_conn.execute(
+                "INSERT INTO Games (GameID, EMUID, GameName, GameFileName, GameDisplay, MediaSearch, VISIBLE) VALUES (20, 2, ?, ?, 'Star Wars LE (Stern 2017)', NULL, 1)",
+                (sw_old, f"Star Wars LE (Stern 2017)\\{sw_new}.vpx"),
+            )
+            # Case B: Unshared 10.9-only row with folder_name in GameName instead of .vpx stem
+            pg_conn.execute(
+                "INSERT INTO Games (GameID, EMUID, GameName, GameFileName, GameDisplay, MediaSearch, VISIBLE) VALUES (21, 2, 'Pulp Fiction SE (Chicago Gaming 2023)', 'Pulp Fiction SE (Chicago Gaming 2023)\\Pulp Fiction SE v1.2.vpx', 'Pulp Fiction SE', NULL, 1)"
+            )
+            pg_conn.commit()
+        finally:
+            pg_conn.close()
+
+        (pg_media / "Wheel" / f"{sw_old}.png").write_bytes(b"old-sw-wheel")
+        (pg_media / "Wheel" / f"{sw_new}.png").write_bytes(b"new-sw-wheel-downloaded")
+        (pg_media / "PlayField" / f"{sw_old}.mp4").write_bytes(b"sw-pf-video")
+        (pg_media / "pthumbs" / f"{sw_old}.png").write_bytes(b"thumb-skip")
+        (pg_media / "BackGlass" / "Pulp Fiction SE (Chicago Gaming 2023).mp4").write_bytes(b"pf-bg-video")
+
+        # 46a. New INSERT via upsert_popper_109_game sets GameName == .vpx stem + defaults + GamesStats row
+        ins_res = upsert_popper_109_game(
+            pg_db,
+            pg_dest,
+            folder_name="Galactic Tank Force (American Pinball 2023)",
+            vpx_filename="Galactic Tank Force v1.5 VPW.vpx",
+            title="Galactic Tank Force",
+            rom="gtf_100",
+            popper_media=pg_media,
+            dry_run=False,
+        )
+        assert ins_res["action"] == "insert" and ins_res["game_name"] == "Galactic Tank Force v1.5 VPW", ins_res
+        chk_pg = sqlite3.connect(str(pg_db))
+        try:
+            g_row = chk_pg.execute(
+                "SELECT GameName, GameFileName, MediaSearch, LaunchCustomVar, DateFileUpdated, IPDBNum, GameYear, NumPlayers FROM Games WHERE GameID = ?",
+                (ins_res["game_id"],),
+            ).fetchone()
+            assert g_row[0] == "Galactic Tank Force v1.5 VPW", g_row
+            assert g_row[1] == "Galactic Tank Force (American Pinball 2023)\\Galactic Tank Force v1.5 VPW.vpx", g_row
+            assert g_row[2] == "" and g_row[3] == "", g_row
+            assert g_row[4], f"DateFileUpdated must be populated: {g_row}"
+            assert g_row[5] == "" and g_row[6] == 0 and g_row[7] == 0, g_row
+            st_row = chk_pg.execute(
+                "SELECT NumberPlays, TimePlayedSecs FROM GamesStats WHERE GameID = ?",
+                (ins_res["game_id"],),
+            ).fetchone()
+            assert st_row == (0, 0), st_row
+        finally:
+            chk_pg.close()
+
+        # 46b. Repair plan detects both mismatched 10.9 rows (not the newly inserted aligned one!)
+        rep_plan = plan_repair_popper_109_gamenames(pg_db, pg_dest, popper_media=pg_media)
+        assert rep_plan["mismatch_count"] == 2 and rep_plan["total_actionable"] == 2, rep_plan
+        by_gid = {it["game_id"]: it for it in rep_plan["items"]}
+        assert by_gid[20]["shared_with_other_game"] is True
+        assert by_gid[20]["media_hardlink_count"] == 1 and by_gid[20]["media_keep_existing_count"] == 1, by_gid[20]
+        assert by_gid[21]["shared_with_other_game"] is False and by_gid[21]["media_rename_count"] == 1, by_gid[21]
+
+        rep_exec = execute_repair_popper_109_gamenames(pg_db, pg_dest, popper_media=pg_media, dry_run=False)
+        assert rep_exec["repaired_gamenames"] == 2, rep_exec
+        assert rep_exec["created_stats"] == 2 and rep_exec["fixed_mediasearch"] == 2, rep_exec
+        assert rep_exec["media_hardlinked"] == 1 and rep_exec["media_renamed"] == 1 and rep_exec["media_kept_existing"] == 1, rep_exec
+        # Existing downloaded v0.97 wheel preserved, 10.8 PlayField kept AND hardlinked to v0.97, unshared PF BG renamed
+        assert (pg_media / "Wheel" / f"{sw_new}.png").read_bytes() == b"new-sw-wheel-downloaded"
+        assert (pg_media / "Wheel" / f"{sw_old}.png").read_bytes() == b"old-sw-wheel"
+        assert (pg_media / "PlayField" / f"{sw_old}.mp4").is_file()
+        assert (pg_media / "PlayField" / f"{sw_new}.mp4").read_bytes() == b"sw-pf-video"
+        assert (pg_media / "PlayField" / f"{sw_new}.mp4").stat().st_ino == (pg_media / "PlayField" / f"{sw_old}.mp4").stat().st_ino
+        assert not (pg_media / "BackGlass" / "Pulp Fiction SE (Chicago Gaming 2023).mp4").exists()
+        assert (pg_media / "BackGlass" / "Pulp Fiction SE v1.2.mp4").read_bytes() == b"pf-bg-video"
+        assert (pg_media / "pthumbs" / f"{sw_old}.png").is_file() and not (pg_media / "pthumbs" / f"{sw_new}.png").exists()
+
+        # Idempotent re-plan returns 0 actionable items
+        rep_after = plan_repair_popper_109_gamenames(pg_db, pg_dest, popper_media=pg_media)
+        assert rep_after["total_actionable"] == 0, rep_after
 
     print("self-test passed")
     return 0

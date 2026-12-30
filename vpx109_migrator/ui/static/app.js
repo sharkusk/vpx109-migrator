@@ -2377,6 +2377,114 @@
     }
   }
 
+  async function openPopperRepairModal() {
+    const modal = document.getElementById('popper-repair-modal');
+    const statusEl = document.getElementById('popper-repair-status');
+    const listEl = document.getElementById('popper-repair-list');
+    const applyBtn = document.getElementById('btn-popper-repair-apply');
+    if (!modal || !statusEl || !listEl) return;
+    statusEl.textContent = 'Scanning PUPDatabase.db for mismatched 10.9 GameNames…';
+    listEl.innerHTML = '';
+    if (applyBtn) {
+      applyBtn.disabled = true;
+      applyBtn.textContent = 'Apply Repair';
+    }
+    modal.classList.add('open');
+    try {
+      const res = await api('/api/popper/repair-gamenames', {
+        method: 'POST',
+        body: JSON.stringify({ dry_run: true }),
+      });
+      if (!res.has_db) {
+        statusEl.innerHTML = `<span class="warn">${esc(res.note || 'PUPDatabase.db is not configured.')}</span>`;
+        return;
+      }
+      if (!res.has_emu109) {
+        statusEl.innerHTML = `<span class="muted">No VPX 10.9 emulator found in PUPDatabase.db yet.</span>`;
+        return;
+      }
+      const items = Array.isArray(res.items) ? res.items : [];
+      const running = Array.isArray(res.popper_running) ? res.popper_running : [];
+      if (!items.length) {
+        statusEl.innerHTML = `<span class="ok">All VPX 10.9 rows in <strong>${esc(res.emu_name || 'Visual Pinball X 10.9')}</strong> already match their <code>.vpx</code> filenames and have valid defaults.</span>`;
+        return;
+      }
+      const parts = [];
+      if (res.mismatch_count > 0) parts.push(`<strong>${res.mismatch_count}</strong> GameName mismatch(es)`);
+      if (res.missing_stats_count > 0) parts.push(`<strong>${res.missing_stats_count}</strong> missing GamesStats row(s)`);
+      if (res.null_mediasearch_count > 0) parts.push(`<strong>${res.null_mediasearch_count}</strong> NULL MediaSearch field(s)`);
+      let statusHtml = `Found ${parts.join(' · ')} in <strong>${esc(res.emu_name || 'Visual Pinball X 10.9')}</strong>.`;
+      if (running.length) {
+        statusHtml += `<div class="warn" style="margin-top:4px;">Close PinUP Popper (${esc(running.join(', '))}) before applying.</div>`;
+      }
+      statusEl.innerHTML = statusHtml;
+      listEl.innerHTML = items.map((it) => {
+        const badges = [];
+        if (it.gamename_mismatch) badges.push('<span class="badge b-warn">GameName mismatch</span>');
+        if (it.missing_stats) badges.push('<span class="badge b-empty">Missing GamesStats</span>');
+        if (it.null_mediasearch) badges.push('<span class="badge b-empty">NULL MediaSearch</span>');
+        const mediaBits = [];
+        if (it.media_rename_count > 0) mediaBits.push(`${it.media_rename_count} POPMedia rename`);
+        if (it.media_hardlink_count > 0) mediaBits.push(`${it.media_hardlink_count} POPMedia hardlink (10.8 shared)`);
+        if (it.media_keep_existing_count > 0) mediaBits.push(`${it.media_keep_existing_count} existing target file(s) preserved`);
+        return `<div style="padding:8px 10px; border:1px solid var(--border); border-radius:6px; margin-bottom:6px; font-size:12.5px;">
+          <div style="display:flex; justify-content:space-between; gap:8px; align-items:center; flex-wrap:wrap;">
+            <strong>${esc(it.game_display || it.new_game_name)}</strong>
+            <span>${badges.join(' ')}</span>
+          </div>
+          ${it.gamename_mismatch ? `<div class="muted" style="margin-top:4px; font-family:ui-monospace,Consolas,monospace; font-size:11.5px; word-break:break-word;">
+            <div>Old: ${esc(it.old_game_name || '(blank)')}</div>
+            <div>New: <strong>${esc(it.new_game_name)}</strong></div>
+          </div>` : ''}
+          ${mediaBits.length ? `<div class="muted" style="margin-top:3px; font-size:11.5px;">Media: ${esc(mediaBits.join(' · '))}</div>` : ''}
+        </div>`;
+      }).join('');
+      if (applyBtn) {
+        applyBtn.disabled = running.length > 0;
+        applyBtn.textContent = `Apply Repair (${items.length})`;
+      }
+    } catch (err) {
+      statusEl.innerHTML = `<span class="err">${esc(err.message)}</span>`;
+    }
+  }
+
+  document.getElementById('btn-popper-repair-close')?.addEventListener('click', () => {
+    document.getElementById('popper-repair-modal')?.classList.remove('open');
+  });
+  document.getElementById('popper-repair-modal')?.addEventListener('click', (ev) => {
+    if (ev.target && ev.target.id === 'popper-repair-modal') {
+      ev.target.classList.remove('open');
+    }
+  });
+  document.getElementById('btn-popper-repair-apply')?.addEventListener('click', async () => {
+    hideBanner();
+    const applyBtn = document.getElementById('btn-popper-repair-apply');
+    if (applyBtn) applyBtn.disabled = true;
+    try {
+      const res = await api('/api/popper/repair-gamenames', {
+        method: 'POST',
+        body: JSON.stringify({ dry_run: false }),
+      });
+      document.getElementById('popper-repair-modal')?.classList.remove('open');
+      const bits = [];
+      if (res.repaired_gamenames > 0) bits.push(`${res.repaired_gamenames} GameName(s) aligned`);
+      if (res.media_renamed > 0) bits.push(`${res.media_renamed} POPMedia renamed`);
+      if (res.media_hardlinked > 0) bits.push(`${res.media_hardlinked} POPMedia hardlinked`);
+      if (res.media_copied > 0) bits.push(`${res.media_copied} POPMedia copied`);
+      if (res.media_kept_existing > 0) bits.push(`${res.media_kept_existing} existing media kept`);
+      if (res.created_stats > 0) bits.push(`${res.created_stats} GamesStats added`);
+      if (res.fixed_mediasearch > 0) bits.push(`${res.fixed_mediasearch} MediaSearch normalized`);
+      showBanner(
+        `Popper 10.9 repair complete: ${bits.join(', ') || 'no changes needed'}${res.backup_path ? ` (backup: ${res.backup_path})` : ''}.`,
+        'ok'
+      );
+      if (m109Tables.length > 0) runM109Scan().catch(() => {});
+    } catch (err) {
+      showBanner(err.message, 'err');
+      if (applyBtn) applyBtn.disabled = false;
+    }
+  });
+
   document.getElementById('btn-popper-launch-script')?.addEventListener('click', openPopperLaunchScriptModal);
   document.getElementById('btn-popper-script-close')?.addEventListener('click', () => {
     document.getElementById('popper-script-modal')?.classList.remove('open');
@@ -3120,6 +3228,8 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
     const b2sRemovable = targets.filter((t) => t.b2s_overlay_state === 'active').length;
     const b2sProSyncCnt = targets.filter((t) => t.b2s_needs_pro_ini_sync).length;
     const notPop = m109Tables.filter((t) => t.in_popper_109 === false).length;
+    const popFixCnt = Number(m109LastData?.popper_gamename_repair_count || 0);
+    const popBadgeTotal = notPop + popFixCnt;
     const pacCnt = targets.filter((t) => t.has_pac_only).length;
     const setTxt = (id, s) => { const x = document.getElementById(id); if (x) x.textContent = s; };
     setTxt('m109-bulk-cnt-attn', fixable > 0 ? `(${fixable})` : '');
@@ -3127,7 +3237,8 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
     setTxt('m109-bulk-cnt-b2s-rm', b2sRemovable > 0 ? `(${b2sRemovable})` : '');
     setTxt('m109-bulk-cnt-b2spro', b2sProSyncCnt > 0 ? `(${b2sProSyncCnt})` : '');
     setTxt('m109-bulk-cnt-pop', notPop > 0 ? `(${notPop} new)` : '');
-    setTxt('m109-popper-badge', notPop > 0 ? `(${notPop}) ` : '');
+    setTxt('m109-bulk-cnt-pop-fix', popFixCnt > 0 ? `(${popFixCnt} fix)` : '');
+    setTxt('m109-popper-badge', popBadgeTotal > 0 ? `(${popBadgeTotal}) ` : '');
     setTxt('m109-bulk-cnt-pac', pacCnt > 0 ? `(${pacCnt})` : '');
     const fixBtn = document.getElementById('btn-m109-act-fix');
     if (fixBtn) {
@@ -3152,7 +3263,7 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
     const pacBtn = document.getElementById('btn-m109-convert-pac');
     if (pacBtn) pacBtn.disabled = pacCnt === 0;
     const popToggle = document.getElementById('btn-m109-popper-toggle');
-    if (popToggle) popToggle.classList.toggle('has-new', notPop > 0);
+    if (popToggle) popToggle.classList.toggle('has-new', popBadgeTotal > 0);
   }
 
   function renderM109FilterPills() {
@@ -4696,6 +4807,8 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
       } else if (act === 'popper-add') {
         document.getElementById('popper-modal').classList.add('open');
         loadPopperPreview();
+      } else if (act === 'popper-repair-gamenames') {
+        openPopperRepairModal();
       } else if (act === 'popper-launch-script') {
         openPopperLaunchScriptModal();
       } else if (act === 'convert-pac') {
