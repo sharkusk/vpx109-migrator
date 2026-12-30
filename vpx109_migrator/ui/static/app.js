@@ -3768,9 +3768,19 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
             </div>
           `;
         }).join('');
+        let altBaselineNote = '';
+        if (!mf && vs.alt_baseline_at) {
+          const baseDateStr = formatEpochDate(vs.alt_baseline_at);
+          if (baseDateStr) {
+            const srcLbl = vs.alt_baseline_source === 'installed_at'
+              ? 'installed date'
+              : (vs.alt_baseline_source === 'vpx_mtime' ? '.vpx file date' : 'recorded release date');
+            altBaselineNote = ` <span class="muted" style="font-size:11.5px; font-weight:400;">(newer than ${esc(srcLbl)} ${esc(baseDateStr)})</span>`;
+          }
+        }
         altInfoHtml = `
           <div class="insp-vps-info-alt">
-            <div><strong style="color:var(--accent);">Newer Alternative VPX Release(s) (${vs.alt_newer_count || vs.alt_newer_releases.length})</strong></div>
+            <div><strong style="color:var(--accent);">Newer Alternative VPX Release(s) (${vs.alt_newer_count || vs.alt_newer_releases.length})</strong>${altBaselineNote}</div>
             ${altRows}
           </div>
         `;
@@ -4273,7 +4283,15 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
         subBits.push(`<span class="badge b-warn">${esc(uTxt)}</span>`);
       }
       if (t.vps_status && t.vps_status.alt_newer_available) {
-        subBits.push('<span class="badge b-popper">Newer alt</span>');
+        let altTip = 'Newer alternative VPX release(s) available on VPS';
+        if (!t.vps_status.matched_file && t.vps_status.alt_baseline_at) {
+          const bd = formatEpochDate(t.vps_status.alt_baseline_at);
+          const bl = t.vps_status.alt_baseline_source === 'installed_at'
+            ? 'installed date'
+            : (t.vps_status.alt_baseline_source === 'vpx_mtime' ? '.vpx file date' : 'release date');
+          if (bd) altTip = `Newer VPX release(s) on VPS since ${bl} (${bd})`;
+        }
+        subBits.push(`<span class="badge b-popper" title="${esc(altTip)}">Newer alt</span>`);
       }
       if (m109IsVpsGameOnly(t)) {
         subBits.push('<span class="badge b-empty" title="Matched to VPS game only (no specific table release linked)">VPS Game Only</span>');

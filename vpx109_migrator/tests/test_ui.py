@@ -1920,7 +1920,7 @@ def run_ui_self_test() -> int:
                     zf.writestr("tablemappings.xml", b"<Mappings></Mappings>\n")
 
                 dof_ver_path = root / "dof_version.txt"
-                dof_ver_path.write_text("2026-12-30 09:00:00", encoding="utf-8")
+                dof_ver_path.write_text("2099-01-01 09:00:00", encoding="utf-8")
                 dof_ini_path = dof_root / "migrate_vpx109.ini"
                 dof_sync_state_path = dof_root / "dof_sync_state.json"
 
@@ -1967,7 +1967,7 @@ def run_ui_self_test() -> int:
                     assert dof_chk1["ok"] is True, dof_chk1
                     assert dof_chk1["checked_now"] is True, dof_chk1
                     assert dof_chk1["throttled"] is False, dof_chk1
-                    assert dof_chk1["last_remote_version"] == "2026-12-30 09:00:00", dof_chk1
+                    assert dof_chk1["last_remote_version"] == "2099-01-01 09:00:00", dof_chk1
                     assert dof_chk1["update_available"] is True, dof_chk1
                     assert dof_sync_state_path.is_file()
                     assert dof_secret not in dof_sync_state_path.read_text(encoding="utf-8")

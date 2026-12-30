@@ -4793,8 +4793,51 @@ def run_self_test() -> int:
         )
         assert st_game_only["status"] == "game-only", st_game_only
         assert st_game_only["alt_newer_available"] is False, st_game_only
+        assert st_game_only["alt_baseline_source"] == "", st_game_only
         hint_ids = [r["file_id"] for r in st_game_only["alt_newer_releases"]]
         assert hint_ids == ["tf_vpw", "tf_vpu", "tf_author_a"], hint_ids
+
+        # Game-only fallback baseline: installed_at -> fallback_file_mtime (with UTC calendar-day tolerance)
+        st_game_inst_older = evaluate_table_vps_status(
+            real_day_cat,
+            vps_id="daytest",
+            vps_file_id="",
+            installed_at=1749859200000,  # 2025-06-14T00:00:00Z (1 day before tf_day)
+        )
+        assert st_game_inst_older["alt_newer_available"] is True, st_game_inst_older
+        assert st_game_inst_older["status"] == "alt-newer", st_game_inst_older
+        assert st_game_inst_older["alt_baseline_source"] == "installed_at", st_game_inst_older
+        assert st_game_inst_older["alt_baseline_at"] == 1749859200000, st_game_inst_older
+
+        st_game_inst_sameday = evaluate_table_vps_status(
+            real_day_cat,
+            vps_id="daytest",
+            vps_file_id="",
+            installed_at=1749945600000,  # 2025-06-15T00:00:00Z (same calendar day as tf_day)
+        )
+        assert st_game_inst_sameday["alt_newer_available"] is False, st_game_inst_sameday
+        assert st_game_inst_sameday["status"] == "game-only", st_game_inst_sameday
+
+        st_game_mtime_older = evaluate_table_vps_status(
+            real_day_cat,
+            vps_id="daytest",
+            vps_file_id="",
+            fallback_file_mtime=1749859200000,  # 2025-06-14
+        )
+        assert st_game_mtime_older["alt_newer_available"] is True, st_game_mtime_older
+        assert st_game_mtime_older["status"] == "alt-newer", st_game_mtime_older
+        assert st_game_mtime_older["alt_baseline_source"] == "vpx_mtime", st_game_mtime_older
+
+        # Explicit installed_at takes priority over older fallback_file_mtime
+        st_game_prio = evaluate_table_vps_status(
+            real_day_cat,
+            vps_id="daytest",
+            vps_file_id="",
+            installed_at=1749945600000,  # same day -> no update
+            fallback_file_mtime=1749859200000,  # older -> ignored because installed_at exists
+        )
+        assert st_game_prio["alt_newer_available"] is False, st_game_prio
+        assert st_game_prio["alt_baseline_source"] == "installed_at", st_game_prio
 
         st_no_vpu = evaluate_table_vps_status(
             vps_cat,

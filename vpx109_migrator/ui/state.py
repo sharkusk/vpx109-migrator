@@ -3124,6 +3124,7 @@ class MigratorAppState:
                 installed_updated_at=vps_upd_val,
                 installed_release_date=vps_rel_val,
                 installed_at=vps_inst_val,
+                fallback_file_mtime=(t.vpx_mtime if t.vpx_mtime > 0 else None),
                 manual_version=vps_manual_val,
                 exclude_vpu_patch=excl_vpu,
                 exclude_vr_only=excl_vr,

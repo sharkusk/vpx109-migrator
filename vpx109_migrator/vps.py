@@ -1512,6 +1512,21 @@ def format_info_title(title: str, style: str = "preserve") -> str:
     return f"{base}{suffix}"
 
 
+def _is_newer_release_day(rel_ms: int | None, baseline_ms: int) -> bool:
+    """Return True when ``rel_ms`` is strictly newer than ``baseline_ms``.
+
+    For real epoch-millisecond timestamps (>= 1 day since epoch), compares by UTC
+    calendar day so ``YYYY-MM-DD`` midnight installed/release dates do not false-trigger
+    on releases published later the same day.
+    """
+
+    if rel_ms is None or rel_ms <= baseline_ms:
+        return False
+    if rel_ms >= 86_400_000 and baseline_ms >= 86_400_000:
+        return (rel_ms // 86_400_000) > (baseline_ms // 86_400_000)
+    return rel_ms > baseline_ms
+
+
 def evaluate_table_vps_status(
     catalog: VpsCatalog | None,
     *,
@@ -1521,6 +1536,7 @@ def evaluate_table_vps_status(
     installed_updated_at: int | None = None,
     installed_release_date: int | None = None,
     installed_at: int | None = None,
+    fallback_file_mtime: int | None = None,
     manual_version: bool = False,
     exclude_vpu_patch: bool = False,
     exclude_vr_only: bool = False,
@@ -1534,6 +1550,9 @@ def evaluate_table_vps_status(
     if eff_inst_release is None:
         eff_inst_release = _int_or_none(installed_updated_at)
     eff_installed_at = _int_or_none(installed_at)
+    eff_fallback_mtime = _int_or_none(fallback_file_mtime)
+    if eff_fallback_mtime is not None and eff_fallback_mtime <= 0:
+        eff_fallback_mtime = None
 
     base_result: dict[str, Any] = {
         "linked": False,
@@ -1553,6 +1572,8 @@ def evaluate_table_vps_status(
         "alt_newer_count": 0,
         "alt_newer_releases": [],
         "alt_newer_available": False,
+        "alt_baseline_at": None,
+        "alt_baseline_source": "",
         "status": "unlinked",
     }
 
@@ -1650,46 +1671,64 @@ def evaluate_table_vps_status(
             continue
         eligible_alts.append(tf)
 
+    alt_baseline_at: int | None = None
+    alt_baseline_source = ""
     if matched_summary is not None:
-        baseline_release_at = (
-            eff_inst_release
-            if eff_inst_release is not None
-            else (matched_summary.get("release_date") or 0)
-        )
+        if eff_inst_release is not None:
+            baseline_release_at = eff_inst_release
+            alt_baseline_at = eff_inst_release
+            alt_baseline_source = "release_date"
+        else:
+            baseline_release_at = matched_summary.get("release_date") or 0
+            alt_baseline_at = baseline_release_at or None
+            alt_baseline_source = "matched_release" if baseline_release_at else ""
         newer = [
             tf
             for tf in eligible_alts
-            if (_release_date_ms(tf) or 0) > baseline_release_at
-        ]
-        newer.sort(key=lambda tf: _release_date_ms(tf) or 0, reverse=True)
-        alt_newer_count = len(newer)
-        alt_newer_releases = [_summarize_release_item(tf) for tf in newer[:5]]
-        alt_newer_available = alt_newer_count > 0
-    elif eff_inst_release is not None:
-        newer = [
-            tf
-            for tf in eligible_alts
-            if (_release_date_ms(tf) or 0) > eff_inst_release
+            if _is_newer_release_day(_release_date_ms(tf), baseline_release_at)
         ]
         newer.sort(key=lambda tf: _release_date_ms(tf) or 0, reverse=True)
         alt_newer_count = len(newer)
         alt_newer_releases = [_summarize_release_item(tf) for tf in newer[:5]]
         alt_newer_available = alt_newer_count > 0
     else:
-        # Linked game-only with no installed release timestamp: show latest VPX releases as hints,
-        # without marking the table as having an update over an unknown baseline.
-        hints = sorted(
-            eligible_alts,
-            key=lambda tf: _release_date_ms(tf) or 0,
-            reverse=True,
-        )
-        alt_newer_count = 0
-        alt_newer_releases = [_summarize_release_item(tf) for tf in hints[:5]]
-        alt_newer_available = False
+        if eff_inst_release is not None:
+            alt_baseline_at = eff_inst_release
+            alt_baseline_source = "release_date"
+        elif eff_installed_at is not None:
+            alt_baseline_at = eff_installed_at
+            alt_baseline_source = "installed_at"
+        elif eff_fallback_mtime is not None:
+            alt_baseline_at = eff_fallback_mtime
+            alt_baseline_source = "vpx_mtime"
+
+        if alt_baseline_at is not None:
+            newer = [
+                tf
+                for tf in eligible_alts
+                if _is_newer_release_day(_release_date_ms(tf), alt_baseline_at)
+            ]
+            newer.sort(key=lambda tf: _release_date_ms(tf) or 0, reverse=True)
+            alt_newer_count = len(newer)
+            alt_newer_releases = [_summarize_release_item(tf) for tf in newer[:5]]
+            alt_newer_available = alt_newer_count > 0
+        else:
+            # Linked game-only with no release, installed, or file timestamp: show latest VPX
+            # releases as hints without marking the table as having an update over an unknown baseline.
+            hints = sorted(
+                eligible_alts,
+                key=lambda tf: _release_date_ms(tf) or 0,
+                reverse=True,
+            )
+            alt_newer_count = 0
+            alt_newer_releases = [_summarize_release_item(tf) for tf in hints[:5]]
+            alt_newer_available = False
 
     base_result["alt_newer_count"] = alt_newer_count
     base_result["alt_newer_releases"] = alt_newer_releases
     base_result["alt_newer_available"] = alt_newer_available
+    base_result["alt_baseline_at"] = alt_baseline_at
+    base_result["alt_baseline_source"] = alt_baseline_source
 
     if matched_update_available:
         status = "update"
