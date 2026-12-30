@@ -8072,22 +8072,22 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
     } catch (_e) {}
   }
 
-  function countGameInstalledIn109(g) {
-    if (!m109Tables.length) return 0;
+  function getGameInstalledTablesIn109(g) {
+    if (!m109Tables.length) return [];
     const gid = (g.id || g.vps_id || '').trim().toLowerCase();
-    if (!gid) return 0;
-    let count = 0;
+    if (!gid) return [];
+    const matches = [];
     for (const t of m109Tables) {
       const vs = t.vps_status || {};
       if (String(vs.vps_id || '').trim().toLowerCase() === gid) {
-        count += 1;
+        matches.push(t);
       }
     }
-    return count;
+    return matches;
   }
 
   function isGameInstalledIn109(g) {
-    return countGameInstalledIn109(g) > 0;
+    return getGameInstalledTablesIn109(g).length > 0;
   }
 
   function renderInstallVpsResults() {
@@ -8105,10 +8105,35 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
       const mfrYr = [g.manufacturer || '', g.year || ''].filter(Boolean).join(' ');
       const romTxt = Array.isArray(g.roms) && g.roms.length ? g.roms.slice(0, 2).join(', ') : '';
       const relDate = formatEpochDate(g.latest_release_at);
-      const instCnt = countGameInstalledIn109(g);
+      const matchedTables = getGameInstalledTablesIn109(g);
+      const instCnt = matchedTables.length;
       const instBadge = instCnt > 1
         ? `<span class="badge b-ok" title="${instCnt} tables linked to this VPS game in 10.9">Installed (${instCnt})</span>`
         : (instCnt === 1 ? '<span class="badge b-ok">Installed</span>' : '');
+      let updBadge = '';
+      if (instCnt > 0) {
+        const updTbl = matchedTables.find((t) => t.vps_status && t.vps_status.matched_update_available);
+        if (updTbl) {
+          const vs = updTbl.vps_status || {};
+          const mu = vs.matched_update || vs.matched_file || {};
+          const newVer = mu.version ? formatVerBadge(mu.version) : '';
+          const curVer = vs.installed_version ? formatVerBadge(vs.installed_version) : '';
+          const tip = curVer && newVer
+            ? `Newer version available on VPS (${curVer} -> ${newVer})`
+            : 'Newer version of your installed release is available on VPS';
+          updBadge = `<span class="badge b-warn" title="${esc(tip)}">${esc(newVer ? `Update ${newVer}` : 'Update')}</span>`;
+        } else {
+          const altTbl = matchedTables.find((t) => t.vps_status && t.vps_status.alt_newer_available);
+          if (altTbl) {
+            const vs = altTbl.vps_status || {};
+            const altCnt = vs.alt_newer_count || (Array.isArray(vs.alt_newer_releases) ? vs.alt_newer_releases.length : 0);
+            const tip = altCnt > 0
+              ? `${altCnt} newer VPX release${altCnt === 1 ? '' : 's'} available on VPS`
+              : 'Newer alternative VPX release available on VPS';
+            updBadge = `<span class="badge b-popper" title="${esc(tip)}">Newer Alt</span>`;
+          }
+        }
+      }
       const vpxCnt = g.vpx_count != null ? `<span class="badge b-empty">${g.vpx_count} VPX</span>` : '';
       return `
         <button type="button" class="inst-game-row ${active}" data-inst-gid="${esc(gid)}">
@@ -8118,7 +8143,7 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
           </div>
           <div class="row" style="gap:6px; flex:0 0 auto;">
             ${relDate ? `<span class="muted" style="font-size:11.5px;">${esc(relDate)}</span>` : ''}
-            ${instBadge}${vpxCnt}
+            ${instBadge}${updBadge}${vpxCnt}
           </div>
         </button>
       `;
@@ -8228,23 +8253,83 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
     const mfrYr = [g.manufacturer || '', g.year || ''].filter(Boolean).join(' ');
     const vpsLink = g.id ? `<a href="${esc(vpsGameUrl(g.id))}" target="_blank" rel="noopener" class="vps-ext-link" title="Open table on Virtual Pinball Spreadsheet">VPS (<code>${esc(g.id)}</code>) &#8599;</a>` : '';
     const ipdbLink = g.ipdb_url ? `<a href="${esc(g.ipdb_url)}" target="_blank" rel="noopener" class="muted" style="font-size:11.5px;">IPDB #${esc(g.ipdb_id || '')} &#8599;</a>` : '';
-    const gIdLc = String(g.id || '').trim().toLowerCase();
-    const installedFileIds = new Set();
-    for (const t of m109Tables) {
+    const matchedTables = getGameInstalledTablesIn109(g);
+    const installedByFileId = new Map();
+    const altNewerFileIds = new Set();
+    const altBaselines = [];
+    for (const t of matchedTables) {
       const vs = t.vps_status || {};
-      if (gIdLc && String(vs.vps_id || '').trim().toLowerCase() === gIdLc && vs.vps_file_id) {
-        installedFileIds.add(String(vs.vps_file_id).trim().toLowerCase());
+      if (vs.vps_file_id) {
+        const fk = String(vs.vps_file_id).trim().toLowerCase();
+        if (!installedByFileId.has(fk)) installedByFileId.set(fk, []);
+        installedByFileId.get(fk).push(t);
       }
+      if (vs.alt_newer_available && Array.isArray(vs.alt_newer_releases)) {
+        for (const r of vs.alt_newer_releases) {
+          const rfid = String((r && (r.file_id || r.id)) || '').trim().toLowerCase();
+          if (rfid) altNewerFileIds.add(rfid);
+        }
+      }
+      if (vs.alt_baseline_at) {
+        altBaselines.push(Number(vs.alt_baseline_at));
+      }
+    }
+    let installedSummaryHtml = '';
+    if (matchedTables.length) {
+      const sumBits = matchedTables.map((t) => {
+        const vs = t.vps_status || {};
+        const name = m109DisplayName(t);
+        const curVer = vs.installed_version ? formatVerBadge(vs.installed_version) : '';
+        let stTag = '<span class="badge b-ok">Up-to-Date</span>';
+        if (vs.matched_update_available) {
+          const mu = vs.matched_update || vs.matched_file || {};
+          const muVer = mu.version ? formatVerBadge(mu.version) : '';
+          stTag = `<span class="badge b-warn">${esc(muVer ? `Update -> ${muVer}` : 'Update Available')}</span>`;
+        } else if (vs.alt_newer_available) {
+          stTag = '<span class="badge b-popper">Newer Alt</span>';
+        } else if (!vs.matched_file) {
+          stTag = '<span class="badge b-empty">Game Only</span>';
+        }
+        return `<span><strong>${esc(name)}</strong>${curVer ? ` <span class="muted">(${esc(curVer)})</span>` : ''} ${stTag}</span>`;
+      }).join(' &middot; ');
+      installedSummaryHtml = `<div class="muted" style="font-size:12px; background:var(--card2); border:1px solid var(--border); border-radius:6px; padding:6px 9px;">Installed in 10.9: ${sumBits}</div>`;
     }
     const rels = Array.isArray(g.table_files) ? g.table_files : [];
     const relHtml = rels.length ? rels.map((f) => {
       const fid = f.file_id || f.id || '';
+      const fidLc = String(fid).trim().toLowerCase();
       const isSel = fid === instState.selected_file_id;
-      const isInstRel = Boolean(fid && installedFileIds.has(String(fid).trim().toLowerCase()));
+      const instMatches = fidLc ? (installedByFileId.get(fidLc) || []) : [];
       const authors = Array.isArray(f.authors) && f.authors.length ? f.authors.join(', ') : 'Unknown author';
       const ver = f.version ? formatVerBadge(f.version) : 'no version';
-      const dt = formatEpochDate(f.release_date ?? f.updated_at) || '—';
-      const instRelTag = isInstRel ? '<span class="badge b-ok">Installed</span>' : '';
+      const relMs = f.release_date ?? f.updated_at ?? null;
+      const dt = formatEpochDate(relMs) || '—';
+      let instRelTag = '';
+      if (instMatches.length) {
+        const updMatch = instMatches.find((t) => t.vps_status && t.vps_status.matched_update_available);
+        if (updMatch) {
+          const curVer = (updMatch.vps_status && updMatch.vps_status.installed_version)
+            ? formatVerBadge(updMatch.vps_status.installed_version)
+            : '';
+          const curTag = curVer
+            ? `<span class="badge b-empty">Installed ${esc(curVer)}</span> `
+            : '<span class="badge b-empty">Installed</span> ';
+          const updTip = curVer
+            ? `VPS release (${ver}) is newer than your installed ${curVer}`
+            : 'VPS release is newer than your installed copy';
+          instRelTag = `${curTag}<span class="badge b-warn" title="${esc(updTip)}">Update Available</span>`;
+        } else {
+          instRelTag = '<span class="badge b-ok">Installed</span>';
+        }
+      } else if (matchedTables.length && String(f.table_format || 'VPX').toLowerCase() === 'vpx' && !f.broken) {
+        const relDay = (relMs && relMs >= 86400000) ? Math.floor(relMs / 86400000) : null;
+        const newerThanBase = altNewerFileIds.has(fidLc) || (
+          relDay !== null && altBaselines.some((b) => b >= 86400000 && relDay > Math.floor(b / 86400000))
+        );
+        if (newerThanBase) {
+          instRelTag = '<span class="badge b-popper" title="Newer than your installed build">Newer Alt</span>';
+        }
+      }
       const patchTag = f.is_vpu_patch ? '<span class="badge b-popper">VPU Patch</span>' : '';
       const fmtTag = f.table_format ? `<span class="badge b-empty">${esc(f.table_format)}</span>` : '';
       const feats = Array.isArray(f.features) && f.features.length ? f.features.map((ft) => `<span class="badge b-empty">${esc(ft)}</span>`).join(' ') : '';
@@ -8303,6 +8388,7 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
         </div>
         <div style="flex:0 0 auto; white-space:nowrap;">${vpsLink}</div>
       </div>
+      ${installedSummaryHtml}
       <div style="font-weight:600; font-size:12px; color:var(--muted); text-transform:uppercase;">Table Releases</div>
       <div style="display:flex; flex-direction:column; gap:6px; max-height:220px; overflow-y:auto;">${relHtml}</div>
       <div style="font-weight:600; font-size:12px; color:var(--muted); text-transform:uppercase; margin-top:4px;">Companion Resources</div>
