@@ -519,4 +519,19 @@ from .updater import (
     select_latest_release,
     spawn_restart_helper,
 )
+from .dof_sync import (
+    DOF_AUTO_CHECK_INTERVAL_SECS,
+    DOF_CONFIGTOOL_API_URL,
+    apply_dof_config_zip,
+    check_dof_remote_version,
+    detect_dof_config_dirs,
+    download_dof_config_zip,
+    evaluate_dof_update_available,
+    is_dof_auto_check_due,
+    load_dof_sync_state,
+    read_dof_path_from_vpx109_ini,
+    save_dof_sync_state,
+    sync_dof_config,
+    validate_dof_api_key,
+)
 from .tests.test_core import run_self_test

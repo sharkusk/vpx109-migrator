@@ -1892,6 +1892,134 @@ def run_ui_self_test() -> int:
                 state._update_api_url = orig_update_api_url
                 state._update_cache = orig_update_cache
                 state._update_cache_ts = orig_update_cache_ts
+
+            # 9j. DOF Config Tool HTTP API (/api/dof/status, /key, /check, /sync)
+            orig_dof_config_path = state.config_path
+            orig_dof_api_url = state._dof_api_url
+            orig_dof_version_url = state._dof_version_url
+            orig_dof_sync_state_override = state._dof_sync_state_path_override
+            orig_dof_config_dir = state.paths.get("dof_config_dir", "")
+            orig_dof_api_key = state._dof_api_key
+            orig_dof_api_key_src = state._dof_api_key_source
+            orig_dof_save_opt = state.options.get("save_dof_api_key", False)
+            orig_dof_sync_sec_opt = state.options.get("dof_sync_secondary", True)
+            orig_dof_chk_startup_opt = state.options.get("check_dof_updates_on_startup", True)
+            try:
+                dof_root = root / "dof_ui_test"
+                dof_primary = dof_root / "directoutputconfig"
+                dof_secondary = dof_root / "Config"
+                dof_primary.mkdir(parents=True, exist_ok=True)
+                dof_secondary.mkdir(parents=True, exist_ok=True)
+                (dof_primary / "directoutputconfig.ini").write_text("; old ui primary\n", encoding="utf-8")
+                (dof_secondary / "directoutputconfig.ini").write_text("; old ui secondary\n", encoding="utf-8")
+
+                dof_zip_path = root / "directoutputconfig.zip"
+                with zipfile.ZipFile(dof_zip_path, "w") as zf:
+                    zf.writestr("directoutputconfig.ini", b"; new ui primary\n")
+                    zf.writestr("directoutputconfig30.ini", b"; new ui 30\n")
+                    zf.writestr("tablemappings.xml", b"<Mappings></Mappings>\n")
+
+                dof_ver_path = root / "dof_version.txt"
+                dof_ver_path.write_text("2026-12-30 09:00:00", encoding="utf-8")
+                dof_ini_path = dof_root / "migrate_vpx109.ini"
+                dof_sync_state_path = dof_root / "dof_sync_state.json"
+
+                state.config_path = str(dof_ini_path)
+                state._dof_api_url = dof_zip_path.as_uri()
+                state._dof_version_url = dof_ver_path.as_uri()
+                state._dof_sync_state_path_override = dof_sync_state_path
+                state.paths["dof_config_dir"] = str(dof_primary)
+                state._dof_api_key = ""
+                state._dof_api_key_source = ""
+                state.options["save_dof_api_key"] = False
+                state.options["dof_sync_secondary"] = True
+                state.options["check_dof_updates_on_startup"] = True
+
+                with mock.patch.dict(os.environ, {"DOF_API_KEY": ""}):
+                    with urllib.request.urlopen(base + "/api/dof/status") as r:
+                        dof_st0 = json.loads(r.read().decode("utf-8"))
+                    assert dof_st0["ok"] is True, dof_st0
+                    assert dof_st0["has_dof_api_key"] is False, dof_st0
+                    assert Path(dof_st0["primary_dir"]) == dof_primary, dof_st0
+                    assert Path(dof_st0["secondary_dir"]) == dof_secondary, dof_st0
+                    assert dof_st0["same_target"] is False, dof_st0
+
+                    dof_secret = "SUPER_SECRET_DOF_KEY_XYZ"
+                    dof_key_res = post_json(
+                        "/api/dof/key",
+                        {"api_key": dof_secret, "save_to_config": True},
+                    )
+                    assert dof_key_res["ok"] is True, dof_key_res
+                    assert dof_key_res["has_dof_api_key"] is True, dof_key_res
+                    assert dof_key_res["dof_api_key_source"] == "config", dof_key_res
+
+                    with urllib.request.urlopen(base + "/api/state") as r:
+                        state_raw = r.read().decode("utf-8")
+                    assert dof_secret not in state_raw
+                    with urllib.request.urlopen(base + "/api/dof/status") as r:
+                        dof_st_raw = r.read().decode("utf-8")
+                    assert dof_secret not in dof_st_raw
+                    dof_ini_txt = dof_ini_path.read_text(encoding="utf-8")
+                    assert "save_dof_api_key = true" in dof_ini_txt
+                    assert f"dof_api_key = {dof_secret}" in dof_ini_txt
+
+                    dof_chk1 = post_json("/api/dof/check", {"auto": True})
+                    assert dof_chk1["ok"] is True, dof_chk1
+                    assert dof_chk1["checked_now"] is True, dof_chk1
+                    assert dof_chk1["throttled"] is False, dof_chk1
+                    assert dof_chk1["last_remote_version"] == "2026-12-30 09:00:00", dof_chk1
+                    assert dof_chk1["update_available"] is True, dof_chk1
+                    assert dof_sync_state_path.is_file()
+                    assert dof_secret not in dof_sync_state_path.read_text(encoding="utf-8")
+
+                    dof_chk2 = post_json("/api/dof/check", {"auto": True})
+                    assert dof_chk2["ok"] is True, dof_chk2
+                    assert dof_chk2["checked_now"] is False, dof_chk2
+                    assert dof_chk2["throttled"] is True, dof_chk2
+                    assert dof_chk2["update_available"] is True, dof_chk2
+
+                    dof_chk3 = post_json("/api/dof/check", {"auto": False, "force": True})
+                    assert dof_chk3["ok"] is True, dof_chk3
+                    assert dof_chk3["checked_now"] is True, dof_chk3
+                    assert dof_chk3["throttled"] is False, dof_chk3
+
+                    dof_sync1 = post_json("/api/dof/sync", {"sync_secondary": True})
+                    assert dof_sync1["ok"] is True, dof_sync1
+                    assert dof_sync1["file_count"] >= 2, dof_sync1
+                    assert dof_sync1["backup_dir"] and Path(dof_sync1["backup_dir"]).is_dir(), dof_sync1
+                    assert dof_sync1["synced_secondary"] is True, dof_sync1
+                    assert dof_sync1["status"]["update_available"] is False, dof_sync1
+                    assert (dof_primary / "directoutputconfig.ini").read_text(encoding="utf-8") == "; new ui primary\n"
+                    assert (dof_secondary / "directoutputconfig.ini").read_text(encoding="utf-8") == "; new ui primary\n"
+                    assert (dof_primary / "directoutputconfig30.ini").is_file()
+                    assert (dof_secondary / "directoutputconfig30.ini").is_file()
+                    assert (dof_root / "_dof_backup").is_dir()
+                    assert (
+                        Path(dof_sync1["backup_dir"]) / "directoutputconfig.ini"
+                    ).read_text(encoding="utf-8") == "; old ui primary\n"
+                    assert dof_secret not in dof_sync_state_path.read_text(encoding="utf-8")
+
+                    dof_chk4 = post_json("/api/dof/check", {"auto": False, "force": True})
+                    assert dof_chk4["ok"] is True, dof_chk4
+                    assert dof_chk4["checked_now"] is True, dof_chk4
+                    assert dof_chk4["update_available"] is False, dof_chk4
+
+                    dof_clr = post_json("/api/dof/key", {"clear": True})
+                    assert dof_clr["ok"] is True, dof_clr
+                    assert dof_clr["has_dof_api_key"] is False, dof_clr
+                    assert dof_clr["dof_api_key_source"] == "", dof_clr
+                    assert dof_secret not in dof_ini_path.read_text(encoding="utf-8")
+            finally:
+                state.config_path = orig_dof_config_path
+                state._dof_api_url = orig_dof_api_url
+                state._dof_version_url = orig_dof_version_url
+                state._dof_sync_state_path_override = orig_dof_sync_state_override
+                state.paths["dof_config_dir"] = orig_dof_config_dir
+                state._dof_api_key = orig_dof_api_key
+                state._dof_api_key_source = orig_dof_api_key_src
+                state.options["save_dof_api_key"] = orig_dof_save_opt
+                state.options["dof_sync_secondary"] = orig_dof_sync_sec_opt
+                state.options["check_dof_updates_on_startup"] = orig_dof_chk_startup_opt
         finally:
             httpd.shutdown()
             httpd.server_close()

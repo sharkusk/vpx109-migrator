@@ -46,6 +46,18 @@ from ..diagnostics import (
     inspect_vpx109_ini,
     read_ini_values,
 )
+from ..dof_sync import (
+    apply_dof_config_zip,
+    check_dof_remote_version,
+    detect_dof_config_dirs,
+    download_dof_config_zip,
+    evaluate_dof_update_available,
+    is_dof_auto_check_due,
+    load_dof_sync_state,
+    save_dof_sync_state,
+    sync_dof_config,
+    validate_dof_api_key,
+)
 from ..discovery import (
     VPX109_EXE_CANDIDATES,
     apply_config_to_args,
@@ -8618,6 +8630,208 @@ def run_self_test() -> int:
         assert pwr_plan["rom"] == "acd_170c", pwr_plan
         assert pwr_plan["script_rom"] == "acd_170c", pwr_plan
         assert not any("Missing ROM zip" in w for w in pwr_plan["warnings"]), pwr_plan["warnings"]
+
+        # 45. DirectOutput (DOF) Config Tool Sync & INI Persistence
+        # 45a. API key validation (validate_dof_api_key)
+        assert validate_dof_api_key("  valid_Key-123  ") == "valid_Key-123"
+        for bad_key, secret_frag in [
+            ("", ""),
+            ("   \t  ", ""),
+            ("secret key with space", "secret key with space"),
+            ("secret\nnewline", "secret"),
+            ("secret\rcarriage", "secret"),
+            ("S" * 257, "SSSS"),
+        ]:
+            try:
+                validate_dof_api_key(bad_key)
+                raise AssertionError(f"Expected ValueError for invalid DOF API key: {bad_key!r}")
+            except ValueError as exc:
+                if secret_frag:
+                    assert secret_frag not in str(exc), f"Error leaked key fragment: {exc}"
+
+        # 45b. Folder detection (detect_dof_config_dirs)
+        dof_det_root = u_root / "dof_detect_root"
+        dof_det_prim = dof_det_root / "directoutputconfig"
+        dof_det_sec = dof_det_root / "Config"
+        dof_det_prim.mkdir(parents=True)
+        dof_det_sec.mkdir(parents=True)
+        (dof_det_prim / "directoutputconfig.ini").write_text("[Config]\n", encoding="utf-8")
+        det_explicit = detect_dof_config_dirs(explicit_dir=dof_det_prim)
+        assert det_explicit["found"] is True, det_explicit
+        assert det_explicit["same_target"] is False, det_explicit
+        assert Path(det_explicit["primary_dir"]) == dof_det_prim, det_explicit
+        assert Path(det_explicit["secondary_dir"]) == dof_det_sec, det_explicit
+        assert det_explicit["source"] == "explicit", det_explicit
+        assert det_explicit["existing_count"] == 1, det_explicit
+
+        dof_ini_root = u_root / "dof_from_vpx_ini"
+        (dof_ini_root / "directoutputconfig").mkdir(parents=True)
+        (dof_ini_root / "directoutputconfig" / "directoutputconfig.ini").write_text("[Config]\n", encoding="utf-8")
+        dof_vpx_ini = u_root / "VPinballX_dof.ini"
+        dof_vpx_ini.write_text(f"[Plugin.DOF]\nDOFPath = {dof_ini_root}\n", encoding="utf-8")
+        det_ini = detect_dof_config_dirs(vpx109_ini=dof_vpx_ini)
+        assert det_ini["found"] is True, det_ini
+        assert Path(det_ini["dof_root"]) == dof_ini_root, det_ini
+        assert Path(det_ini["primary_dir"]) == dof_ini_root / "directoutputconfig", det_ini
+        assert det_ini["source"] == "VPinballX.ini DOFPath", det_ini
+
+        dof_sym_root = u_root / "dof_symlink_root"
+        dof_sym_cfg = dof_sym_root / "Config"
+        dof_sym_link = dof_sym_root / "directoutputconfig"
+        dof_sym_cfg.mkdir(parents=True)
+        try:
+            os.symlink(dof_sym_cfg, dof_sym_link, target_is_directory=True)
+        except (OSError, NotImplementedError):
+            pass
+        if dof_sym_link.is_symlink():
+            det_sym = detect_dof_config_dirs(explicit_dir=dof_sym_link)
+            assert det_sym["found"] is True, det_sym
+            assert det_sym["same_target"] is True, det_sym
+            assert det_sym["secondary_dir"] == "", det_sym
+
+        # 45c. Offline file:// sync_dof_config + backup + secondary sync + Zip-Slip / bad ZIP rejection
+        dof_sync_root = u_root / "dof_sync_root"
+        dof_sync_prim = dof_sync_root / "directoutputconfig"
+        dof_sync_sec = dof_sync_root / "Config"
+        dof_sync_prim.mkdir(parents=True)
+        dof_sync_sec.mkdir(parents=True)
+        (dof_sync_prim / "directoutputconfig.ini").write_text("; old primary ini\n", encoding="utf-8")
+        (dof_sync_sec / "directoutputconfig.ini").write_text("; old secondary ini\n", encoding="utf-8")
+
+        dof_valid_zip = u_root / "dof_valid.zip"
+        with zipfile.ZipFile(dof_valid_zip, "w") as zf:
+            zf.writestr("directoutputconfig.ini", b"; new ini\n")
+            zf.writestr("directoutputconfig30.ini", b"; new ini 30\n")
+            zf.writestr("directoutputshapes.xml", b"<Shapes></Shapes>\n")
+            zf.writestr("tablemappings.xml", b"<Mappings></Mappings>\n")
+
+        sync_res = sync_dof_config(
+            "TEST_DOF_KEY_45C",
+            dof_sync_prim,
+            secondary_dir=dof_sync_sec,
+            sync_secondary=True,
+            api_url=dof_valid_zip.as_uri(),
+        )
+        assert sync_res["ok"] is True, sync_res
+        assert sync_res["file_count"] == 4, sync_res
+        assert sync_res["synced_secondary"] is True, sync_res
+        assert Path(sync_res["secondary_dir"]) == dof_sync_sec, sync_res
+        assert sync_res["backup_dir"], sync_res
+        backup_dir_45c = Path(sync_res["backup_dir"])
+        assert backup_dir_45c.is_dir() and backup_dir_45c.parent == dof_sync_root / "_dof_backup"
+        assert (backup_dir_45c / "directoutputconfig.ini").read_text(encoding="utf-8") == "; old primary ini\n"
+        assert (backup_dir_45c / "secondary" / "directoutputconfig.ini").read_text(encoding="utf-8") == "; old secondary ini\n"
+        for target_dir in (dof_sync_prim, dof_sync_sec):
+            assert (target_dir / "directoutputconfig.ini").read_text(encoding="utf-8") == "; new ini\n"
+            assert (target_dir / "directoutputconfig30.ini").read_text(encoding="utf-8") == "; new ini 30\n"
+            assert (target_dir / "directoutputshapes.xml").read_text(encoding="utf-8") == "<Shapes></Shapes>\n"
+            assert (target_dir / "tablemappings.xml").read_text(encoding="utf-8") == "<Mappings></Mappings>\n"
+
+        dof_slip_zip = u_root / "dof_zip_slip.zip"
+        with zipfile.ZipFile(dof_slip_zip, "w") as zf:
+            zf.writestr("../escaped.ini", b"; escaped\n")
+        dof_slip_bytes = dof_slip_zip.read_bytes()
+        try:
+            apply_dof_config_zip(dof_slip_bytes, dof_sync_prim)
+            raise AssertionError("Expected ValueError for Zip-Slip member in apply_dof_config_zip")
+        except ValueError:
+            pass
+        try:
+            sync_dof_config("TEST_DOF_KEY_45C", dof_sync_prim, api_url=dof_slip_zip.as_uri())
+            raise AssertionError("Expected ValueError for Zip-Slip member in sync_dof_config")
+        except ValueError:
+            pass
+        assert not (dof_sync_root / "escaped.ini").exists()
+
+        dof_bad_zip = u_root / "dof_invalid_response.txt"
+        dof_bad_zip.write_text("Invalid API Key", encoding="utf-8")
+        secret_bad_key = "SECRET_DOF_KEY_NO_ECHO_45C"
+        for fn in (
+            lambda: download_dof_config_zip(secret_bad_key, api_url=dof_bad_zip.as_uri()),
+            lambda: sync_dof_config(secret_bad_key, dof_sync_prim, api_url=dof_bad_zip.as_uri()),
+        ):
+            try:
+                fn()
+                raise AssertionError("Expected ValueError or RuntimeError for non-ZIP DOF response")
+            except (ValueError, RuntimeError) as exc:
+                assert secret_bad_key not in str(exc), f"Exception echoed API key: {exc}"
+
+        # 45d. Daily auto-check throttle & sync state
+        dof_now = 1767080000.0
+        dof_state_path = u_root / "dof_sync_state.json"
+        fresh_dof_state = load_dof_sync_state(dof_state_path)
+        assert is_dof_auto_check_due(fresh_dof_state, now=dof_now) is True
+        fresh_dof_state["last_checked_at"] = dof_now - 3600.0
+        assert is_dof_auto_check_due(fresh_dof_state, now=dof_now) is False
+        fresh_dof_state["last_checked_at"] = dof_now - 90000.0
+        assert is_dof_auto_check_due(fresh_dof_state, now=dof_now) is True
+
+        assert evaluate_dof_update_available("2026-12-30 09:00:00", {"last_synced_version": "2026-12-29 09:00:00"}) is True
+        assert evaluate_dof_update_available("2026-12-30 09:00:00", {"last_synced_version": "2026-12-30 09:00:00"}) is False
+        assert evaluate_dof_update_available("", {"last_synced_version": "2026-12-30 09:00:00"}) is False
+
+        save_dof_sync_state(
+            dof_state_path,
+            {
+                "last_checked_at": dof_now,
+                "last_remote_version": "2026-12-30 09:00:00",
+                "last_synced_at": dof_now - 120.0,
+                "last_synced_version": "2026-12-30 09:00:00",
+                "last_file_count": 4,
+                "dof_api_key": "DO_NOT_PERSIST_SECRET_KEY",
+            },
+        )
+        raw_dof_state_txt = dof_state_path.read_text(encoding="utf-8")
+        assert "DO_NOT_PERSIST_SECRET_KEY" not in raw_dof_state_txt
+        assert "dof_api_key" not in raw_dof_state_txt
+        loaded_dof_state = load_dof_sync_state(dof_state_path)
+        assert loaded_dof_state["last_checked_at"] == dof_now
+        assert loaded_dof_state["last_remote_version"] == "2026-12-30 09:00:00"
+        assert loaded_dof_state["last_synced_at"] == dof_now - 120.0
+        assert loaded_dof_state["last_synced_version"] == "2026-12-30 09:00:00"
+        assert loaded_dof_state["last_file_count"] == 4
+
+        # 45e. INI persistence (render_config_ini / load_config_ini)
+        ini_45_save = u_root / "dof_save_key.ini"
+        ini_45_save_txt = render_config_ini(
+            {},
+            str(u_root / "VP109" / "Tables"),
+            dof_config_dir=str(dof_sync_prim),
+            dof_sync_secondary=True,
+            check_dof_updates_on_startup=False,
+            save_dof_api_key=True,
+            dof_api_key="test_secret_key_12345",
+        )
+        assert "dof_api_key = test_secret_key_12345" in ini_45_save_txt
+        assert "save_dof_api_key = true" in ini_45_save_txt
+        assert "check_dof_updates_on_startup = false" in ini_45_save_txt
+        assert "dof_sync_secondary = true" in ini_45_save_txt
+        assert f"dof_config_dir = {dof_sync_prim}" in ini_45_save_txt
+        ini_45_save.write_text(ini_45_save_txt, encoding="utf-8")
+        cfg_45_save = load_config_ini(ini_45_save)
+        assert cfg_45_save.paths.get("dof_config_dir") == str(dof_sync_prim), cfg_45_save.paths
+        assert cfg_45_save.options.get("save_dof_api_key") is True, cfg_45_save.options
+        assert cfg_45_save.options.get("dof_api_key") == "test_secret_key_12345", cfg_45_save.options
+        assert cfg_45_save.options.get("check_dof_updates_on_startup") is False, cfg_45_save.options
+        assert cfg_45_save.options.get("dof_sync_secondary") is True, cfg_45_save.options
+
+        ini_45_nosave = u_root / "dof_nosave_key.ini"
+        ini_45_nosave_txt = render_config_ini(
+            {},
+            str(u_root / "VP109" / "Tables"),
+            dof_config_dir=str(dof_sync_prim),
+            save_dof_api_key=False,
+            dof_api_key="test_secret_key_12345",
+        )
+        assert "test_secret_key_12345" not in ini_45_nosave_txt
+        assert "save_dof_api_key = false" in ini_45_nosave_txt
+        assert not any(
+            ln.strip().startswith("dof_api_key") for ln in ini_45_nosave_txt.splitlines()
+        ), ini_45_nosave_txt
+        ini_45_nosave.write_text(ini_45_nosave_txt, encoding="utf-8")
+        cfg_45_nosave = load_config_ini(ini_45_nosave)
+        assert cfg_45_nosave.options.get("save_dof_api_key") is False, cfg_45_nosave.options
+        assert "dof_api_key" not in cfg_45_nosave.options, cfg_45_nosave.options
 
     print("self-test passed")
     return 0

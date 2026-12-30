@@ -276,6 +276,9 @@ def _default_options() -> dict[str, Any]:
         "imported_files_action": "keep",
         "update_include_prereleases": False,
         "check_updates_on_startup": True,
+        "dof_sync_secondary": True,
+        "check_dof_updates_on_startup": True,
+        "save_dof_api_key": False,
     }
 
 
@@ -317,6 +320,10 @@ def _merge_options(base: dict[str, Any], incoming: dict[str, Any]) -> dict[str, 
         opts["update_include_prereleases"] = not bool(incoming["update_stable_only"])
     opts["update_include_prereleases"] = bool(opts.get("update_include_prereleases", False))
     opts["check_updates_on_startup"] = bool(opts.get("check_updates_on_startup", True))
+    opts["dof_sync_secondary"] = bool(opts.get("dof_sync_secondary", True))
+    opts["check_dof_updates_on_startup"] = bool(opts.get("check_dof_updates_on_startup", True))
+    opts["save_dof_api_key"] = bool(opts.get("save_dof_api_key", False))
+    opts.pop("dof_api_key", None)
     return opts
 
 

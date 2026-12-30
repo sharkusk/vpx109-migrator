@@ -1053,6 +1053,15 @@
     background:rgba(63,185,80,.28);
     border-color:var(--ok);
   }
+  button.badge.b-popper.update-pill {
+    background:rgba(88,166,255,.18);
+    color:#79c0ff;
+    border-color:rgba(88,166,255,.42);
+  }
+  button.badge.b-popper.update-pill:hover:not(:disabled) {
+    background:rgba(88,166,255,.28);
+    border-color:#79c0ff;
+  }
   .update-ext-link {
     color:var(--accent);
     font-size:12px;
@@ -1109,6 +1118,12 @@
     font-size:12px;
     line-height:1.4;
   }
-  #settings-update-hint.is-err {
+  #settings-update-hint.is-err,
+  #settings-dof-hint.is-err {
     color:#f2cc60;
+  }
+  .sv-subbox.dof-box-highlight {
+    border-color:rgba(88,166,255,.75);
+    box-shadow:0 0 0 2px rgba(88,166,255,.24);
+    transition:border-color .2s ease, box-shadow .2s ease;
   }

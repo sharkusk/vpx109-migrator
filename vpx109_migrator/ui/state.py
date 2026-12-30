@@ -67,6 +67,7 @@ class MigratorAppState:
         self.paths["import_archive_dir"] = ""
         self.paths["central_rom_dir"] = ""
         self.paths["vpx109_exe"] = ""
+        self.paths["dof_config_dir"] = ""
         self.config_loaded: bool = False
         self._last_suggested_dest: str = ""
         self.provenance: dict[str, str] = {}
@@ -76,6 +77,11 @@ class MigratorAppState:
         self.rom_overrides: dict[str, str] = {}
         self.pup_overrides: dict[str, str] = {}
         self.pac_key: str = ""  # In-memory only; never persisted to migration_state.json or reports
+        self._dof_api_key: str = ""  # In-memory only; persisted to INI only when save_dof_api_key=True
+        self._dof_api_key_source: str = ""
+        self._dof_api_url: str = core.DOF_CONFIGTOOL_API_URL
+        self._dof_version_url: str | None = None
+        self._dof_sync_state_path_override: Path | None = None
 
         self.last_plans: list[core.TablePlan] = []
         self.last_cabinet: core.Cabinet | None = None
@@ -258,6 +264,8 @@ class MigratorAppState:
                 self.paths["central_rom_dir"] = ""
             if "vpx109_exe" not in self.paths:
                 self.paths["vpx109_exe"] = ""
+            if "dof_config_dir" not in self.paths:
+                self.paths["dof_config_dir"] = ""
             vpm_raw = (self.paths.get("source_vpinmame") or "").strip()
             dmd_ini_p = (Path(vpm_raw) / "DmdDevice.ini") if vpm_raw else None
             extra_dirs = tuple(
@@ -269,6 +277,7 @@ class MigratorAppState:
                 extra_search_dirs=extra_dirs,
             )
             resolved_exe, resolved_exe_src = self._resolved_vpx109_exe(dest_path)
+            eff_dof_key, eff_dof_src = self._effective_dof_api_key()
             return {
                 "paths": dict(self.paths),
                 "path_meta": _describe_paths(self.paths, self.provenance),
@@ -278,6 +287,8 @@ class MigratorAppState:
                 "resume_hint": self._resume_hint(),
                 "has_pac_key": bool(resolved_pk),
                 "pac_key_source": resolved_pk_src,
+                "has_dof_api_key": bool(eff_dof_key),
+                "dof_api_key_source": eff_dof_src,
                 "vpx109_exe": str(resolved_exe) if resolved_exe else "",
                 "vpx109_exe_source": resolved_exe_src,
                 "media_hardlink_issue": self._media_hardlink_issue(),
@@ -298,7 +309,9 @@ class MigratorAppState:
             self.paths["import_archive_dir"] = loaded.paths.get("import_archive_dir", "")
             self.paths["central_rom_dir"] = loaded.paths.get("central_rom_dir", "")
             self.paths["vpx109_exe"] = loaded.paths.get("vpx109_exe", "")
+            self.paths["dof_config_dir"] = loaded.paths.get("dof_config_dir", "")
             self.options = _merge_options(_default_options(), loaded.options)
+            self.options.pop("dof_api_key", None)
             # Never auto-enable destructive display overwrite when loading saved INI in Web UI
             self.options["force_dmd_ini"] = False
             cfg_pk = str(loaded.options.get("pac_key") or "").strip()
@@ -307,6 +320,16 @@ class MigratorAppState:
                     self.pac_key = core.validate_pac_key(cfg_pk)
                 except ValueError:
                     pass
+            cfg_dof_key = str(loaded.options.get("dof_api_key") or "").strip()
+            if cfg_dof_key:
+                try:
+                    self._dof_api_key = core.validate_dof_api_key(cfg_dof_key)
+                    self._dof_api_key_source = "config"
+                except ValueError:
+                    pass
+            elif self._dof_api_key_source == "config":
+                self._dof_api_key = ""
+                self._dof_api_key_source = ""
             self.exclude = set(loaded.exclude)
             self.exclude_entries = list(loaded.exclude_entries)
             self.rom_overrides = dict(loaded.rom_overrides)
@@ -337,7 +360,15 @@ class MigratorAppState:
                 self.paths["central_rom_dir"] = (paths.get("central_rom_dir") or "").strip()
             if "vpx109_exe" in paths:
                 self.paths["vpx109_exe"] = (paths.get("vpx109_exe") or "").strip()
+            if "dof_config_dir" in paths:
+                self.paths["dof_config_dir"] = (paths.get("dof_config_dir") or "").strip()
             self.options = _merge_options(self.options, options)
+            self.options.pop("dof_api_key", None)
+            save_dof_key = bool(self.options.get("save_dof_api_key", False))
+            if save_dof_key and self._dof_api_key:
+                self._dof_api_key_source = "config"
+            elif not save_dof_key and self._dof_api_key_source == "config":
+                self._dof_api_key_source = "session" if self._dof_api_key else ""
 
             discovered: dict[str, core.DiscoveredPath] = {}
             for key, _lbl, kind in core.PATH_CONFIG_KEYS:
@@ -383,6 +414,7 @@ class MigratorAppState:
                 import_archive_dir=self.paths.get("import_archive_dir", ""),
                 central_rom_dir=self.paths.get("central_rom_dir", ""),
                 vpx109_exe=self.paths.get("vpx109_exe", ""),
+                dof_config_dir=self.paths.get("dof_config_dir", ""),
                 title_sort_style=str(self.options.get("title_sort_style", "preserve") or "preserve"),
                 library_sort_tables=bool(self.options.get("library_sort_tables", False)),
                 vps_sync_fields=self.options.get("vps_sync_fields"),
@@ -394,6 +426,12 @@ class MigratorAppState:
                     self.options.get("update_include_prereleases", False)
                 ),
                 check_updates_on_startup=bool(self.options.get("check_updates_on_startup", True)),
+                dof_sync_secondary=bool(self.options.get("dof_sync_secondary", True)),
+                check_dof_updates_on_startup=bool(
+                    self.options.get("check_dof_updates_on_startup", True)
+                ),
+                save_dof_api_key=save_dof_key,
+                dof_api_key=(self._dof_api_key if save_dof_key else ""),
                 exclude=self.exclude_entries or sorted(self.exclude),
                 rom_overrides=self.rom_overrides,
                 pup_overrides=self.pup_overrides,
@@ -756,6 +794,7 @@ class MigratorAppState:
                 "import_archive_dir",
                 "central_rom_dir",
                 "vpx109_exe",
+                "dof_config_dir",
             ):
                 if extra_key in paths:
                     val = (paths.get(extra_key) or "").strip()
@@ -815,6 +854,7 @@ class MigratorAppState:
             resolved_exe, resolved_exe_src = self._resolved_vpx109_exe(
                 Path(dest_raw) if dest_raw else None
             )
+            eff_dof_key, eff_dof_src = self._effective_dof_api_key()
             payload: dict[str, Any] = {
                 "config_path": self.config_path,
                 "config_exists": config_exists,
@@ -830,6 +870,8 @@ class MigratorAppState:
                 "has_browse": self.has_browse,
                 "has_pac_key": bool(resolved_pk),
                 "pac_key_source": resolved_pk_src,
+                "has_dof_api_key": bool(eff_dof_key),
+                "dof_api_key_source": eff_dof_src,
                 "vpx109_exe": str(resolved_exe) if resolved_exe else "",
                 "vpx109_exe_source": resolved_exe_src,
                 "media_hardlink_issue": self._media_hardlink_issue(),
@@ -874,6 +916,8 @@ class MigratorAppState:
                 self.paths["dest_tables"] = (paths.get("dest_tables") or "").strip() or core.DEFAULT_DEST_TABLES
             if "report" in paths:
                 self.paths["report"] = (paths.get("report") or "").strip()
+            if "dof_config_dir" in paths:
+                self.paths["dof_config_dir"] = (paths.get("dof_config_dir") or "").strip()
             self.options = _merge_options(self.options, options)
             if pac_key is not None:
                 raw_pk = str(pac_key).strip()
@@ -5906,6 +5950,302 @@ class MigratorAppState:
             timer.start()
 
         return {**applied, "restarting": will_restart}
+
+    def _allow_open_path(self, raw_path: str | Path | None) -> None:
+        raw = str(raw_path or "").strip()
+        if not raw:
+            return
+        try:
+            self.allowed_open_paths.add(str(Path(raw).resolve()))
+        except OSError:
+            pass
+
+    def _effective_dof_api_key(self, override_key: str | None = None) -> tuple[str, str]:
+        with self.lock:
+            if override_key is not None and str(override_key).strip():
+                return str(override_key).strip(), "session"
+            if self._dof_api_key:
+                return self._dof_api_key, (self._dof_api_key_source or "session")
+        env_key = os.environ.get("DOF_API_KEY", "").strip()
+        if env_key:
+            return env_key, "env"
+        return "", ""
+
+    def _dof_sync_state_path(self) -> Path:
+        with self.lock:
+            if self._dof_sync_state_path_override is not None:
+                return Path(self._dof_sync_state_path_override)
+            cfg_raw = (self.config_path or "").strip()
+            if cfg_raw:
+                return Path(cfg_raw).parent / "dof_sync_state.json"
+            return self.app_root / "dof_sync_state.json"
+
+    def _detect_dof_dirs(self, explicit_override: str | None = None) -> dict[str, Any]:
+        with self.lock:
+            exp_raw = (
+                str(explicit_override).strip()
+                if explicit_override is not None and str(explicit_override).strip()
+                else (self.paths.get("dof_config_dir") or "").strip()
+            )
+            dest_raw = (self.paths.get("dest_tables") or "").strip()
+            dest_p = Path(dest_raw) if dest_raw else None
+            if (
+                self.last_vpx109_ini_check is not None
+                and self.last_vpx109_ini_check.ini_path is not None
+            ):
+                vpx109_ini: Path | None = self.last_vpx109_ini_check.ini_path
+            else:
+                vpx109_ini = core.find_vpx109_ini(None, dest_p)
+            src_vpx_raw = (self.paths.get("source_vpx") or "").strip()
+            if src_vpx_raw:
+                vpx_root: Path | None = Path(src_vpx_raw)
+            elif dest_p is not None:
+                vpx_root = dest_p.parent
+            else:
+                vpx_root = None
+            scan_root_p = Path(self.scan_root) if (self.scan_root or "").strip() else None
+
+        return core.detect_dof_config_dirs(
+            explicit_dir=Path(exp_raw) if exp_raw else None,
+            vpx109_ini=vpx109_ini,
+            vpx_root=vpx_root,
+            scan_root=scan_root_p,
+        )
+
+    def dof_status(self, *, dof_config_dir: str | None = None) -> dict[str, Any]:
+        """Return non-blocking DOF Config Tool detection, key source, and update state."""
+        dirs = self._detect_dof_dirs(dof_config_dir)
+        sync_state = core.load_dof_sync_state(self._dof_sync_state_path())
+        with self.lock:
+            eff_key, eff_src = self._effective_dof_api_key()
+            save_key = bool(self.options.get("save_dof_api_key", False))
+            sync_sec = bool(self.options.get("dof_sync_secondary", True))
+            check_startup = bool(self.options.get("check_dof_updates_on_startup", True))
+            self._allow_open_path(dirs.get("primary_dir"))
+            self._allow_open_path(dirs.get("secondary_dir"))
+
+        remote_ver = str(sync_state.get("last_remote_version") or "").strip()
+        local_last_updated = str(dirs.get("last_updated") or "").strip()
+        update_available = core.evaluate_dof_update_available(
+            remote_ver,
+            sync_state,
+            local_last_updated=local_last_updated,
+        )
+        return {
+            "ok": True,
+            "found": bool(dirs.get("found", False)),
+            "dof_root": str(dirs.get("dof_root") or ""),
+            "primary_dir": str(dirs.get("primary_dir") or ""),
+            "secondary_dir": str(dirs.get("secondary_dir") or ""),
+            "same_target": bool(dirs.get("same_target", False)),
+            "source": str(dirs.get("source") or ""),
+            "existing_count": int(dirs.get("existing_count") or 0),
+            "existing_files": list(dirs.get("existing_files") or []),
+            "last_updated": local_last_updated,
+            "has_dof_api_key": bool(eff_key),
+            "dof_api_key_source": eff_src,
+            "save_dof_api_key": save_key,
+            "dof_sync_secondary": sync_sec,
+            "check_dof_updates_on_startup": check_startup,
+            "update_available": bool(update_available),
+            "last_checked_at": float(sync_state.get("last_checked_at") or 0.0),
+            "last_remote_version": remote_ver,
+            "last_synced_at": float(sync_state.get("last_synced_at") or 0.0),
+            "last_synced_version": str(sync_state.get("last_synced_version") or ""),
+            "throttled": False,
+            "error": "",
+        }
+
+    def dof_set_api_key(
+        self,
+        *,
+        api_key: str = "",
+        clear: bool = False,
+        save_to_config: bool | None = None,
+    ) -> dict[str, Any]:
+        """Store or clear the DOF Config Tool API key in session and optionally migrate_vpx109.ini."""
+        with self.lock:
+            cfg_raw = (self.config_path or "").strip()
+            cfg_path = Path(cfg_raw) if cfg_raw else None
+            if clear:
+                self._dof_api_key = ""
+                self._dof_api_key_source = ""
+                self.options["save_dof_api_key"] = False
+                if cfg_path is not None and cfg_path.is_file():
+                    self.save_config(cfg_path, dict(self.paths), dict(self.options))
+            else:
+                if api_key or save_to_config is None:
+                    cleaned = core.validate_dof_api_key(api_key)
+                    self._dof_api_key = cleaned
+                    self._dof_api_key_source = "session"
+                if save_to_config is not None:
+                    self.options["save_dof_api_key"] = bool(save_to_config)
+                    if not self.options["save_dof_api_key"] and self._dof_api_key_source == "config":
+                        self._dof_api_key_source = "session" if self._dof_api_key else ""
+                should_save = bool(self.options.get("save_dof_api_key", False)) or (
+                    save_to_config is False and cfg_path is not None and cfg_path.is_file()
+                )
+                if should_save and cfg_path is not None:
+                    self.save_config(cfg_path, dict(self.paths), dict(self.options))
+        return self.dof_status()
+
+    def dof_check_updates(
+        self,
+        *,
+        api_key: str | None = None,
+        auto: bool = False,
+        dof_config_dir: str | None = None,
+    ) -> dict[str, Any]:
+        """Check DOF Config Tool for remote config updates, respecting daily auto-check throttling."""
+        state_path = self._dof_sync_state_path()
+        sync_state = core.load_dof_sync_state(state_path)
+        with self.lock:
+            if api_key is not None and str(api_key).strip():
+                try:
+                    cleaned = core.validate_dof_api_key(str(api_key))
+                except ValueError as exc:
+                    return {
+                        **self.dof_status(dof_config_dir=dof_config_dir),
+                        "ok": False,
+                        "checked_now": False,
+                        "throttled": False,
+                        "error": str(exc),
+                    }
+                self._dof_api_key = cleaned
+                self._dof_api_key_source = "session"
+            eff_key, _eff_src = self._effective_dof_api_key(api_key)
+            check_startup = bool(self.options.get("check_dof_updates_on_startup", True))
+            version_url = self._dof_version_url or self._dof_api_url
+
+        if auto and (
+            not check_startup
+            or not eff_key
+            or not core.is_dof_auto_check_due(sync_state)
+        ):
+            return {
+                **self.dof_status(dof_config_dir=dof_config_dir),
+                "checked_now": False,
+                "throttled": True,
+            }
+
+        if not eff_key:
+            return {
+                **self.dof_status(dof_config_dir=dof_config_dir),
+                "ok": False,
+                "checked_now": False,
+                "throttled": False,
+                "error": "Enter your DOF Config Tool API key first.",
+            }
+
+        try:
+            remote_ver = core.check_dof_remote_version(eff_key, api_url=version_url)
+        except (ValueError, RuntimeError, OSError) as exc:
+            return {
+                **self.dof_status(dof_config_dir=dof_config_dir),
+                "ok": False,
+                "checked_now": True,
+                "throttled": False,
+                "error": str(exc),
+            }
+
+        sync_state["last_checked_at"] = time.time()
+        sync_state["last_remote_version"] = remote_ver
+        core.save_dof_sync_state(state_path, sync_state)
+        return {
+            **self.dof_status(dof_config_dir=dof_config_dir),
+            "checked_now": True,
+            "throttled": False,
+        }
+
+    def dof_sync_config(
+        self,
+        *,
+        api_key: str | None = None,
+        dof_config_dir: str | None = None,
+        save_api_key: bool | None = None,
+        sync_secondary: bool | None = None,
+    ) -> dict[str, Any]:
+        """Download and safely extract the cabinet's DOF Config Tool archive."""
+        explicit_key = str(api_key).strip() if (api_key is not None and str(api_key).strip()) else ""
+        with self.lock:
+            eff_key, _eff_src = self._effective_dof_api_key(api_key)
+            if not eff_key:
+                raise ValueError("Enter your DOF Config Tool API key first.")
+            eff_key = core.validate_dof_api_key(eff_key)
+            eff_sync_sec = (
+                bool(sync_secondary)
+                if sync_secondary is not None
+                else bool(self.options.get("dof_sync_secondary", True))
+            )
+            api_url = self._dof_api_url
+            version_url = self._dof_version_url or (
+                self._dof_api_url
+                if not str(self._dof_api_url).lower().startswith("file://")
+                else None
+            )
+
+        dirs = self._detect_dof_dirs(dof_config_dir)
+        primary_str = str(dirs.get("primary_dir") or "").strip()
+        if not primary_str:
+            raise ValueError(
+                "DOF Config folder could not be detected. Set your DOF Config Folder path in Settings."
+            )
+        secondary_str = str(dirs.get("secondary_dir") or "").strip()
+        res = core.sync_dof_config(
+            eff_key,
+            Path(primary_str),
+            secondary_dir=(Path(secondary_str) if secondary_str else None),
+            sync_secondary=eff_sync_sec,
+            api_url=api_url,
+        )
+
+        state_path = self._dof_sync_state_path()
+        sync_state = core.load_dof_sync_state(state_path)
+        now = time.time()
+        sync_state["last_synced_at"] = now
+        sync_state["last_checked_at"] = now
+        sync_state["last_file_count"] = int(res.get("file_count") or 0)
+        remote_ver = str(sync_state.get("last_remote_version") or "").strip()
+        if version_url:
+            try:
+                fetched_ver = core.check_dof_remote_version(eff_key, api_url=version_url)
+                if fetched_ver:
+                    remote_ver = fetched_ver
+            except Exception:
+                pass
+        if remote_ver:
+            sync_state["last_remote_version"] = remote_ver
+        sync_state["last_synced_version"] = (
+            remote_ver or str(res.get("updated_at") or "").strip()
+        )
+        core.save_dof_sync_state(state_path, sync_state)
+
+        with self.lock:
+            if explicit_key:
+                self._dof_api_key = eff_key
+                self._dof_api_key_source = "session"
+            if dof_config_dir is not None and str(dof_config_dir).strip():
+                self.paths["dof_config_dir"] = str(dof_config_dir).strip()
+            if save_api_key is not None:
+                self.options["save_dof_api_key"] = bool(save_api_key)
+                if not self.options["save_dof_api_key"] and self._dof_api_key_source == "config":
+                    self._dof_api_key_source = "session" if self._dof_api_key else ""
+            cfg_raw = (self.config_path or "").strip()
+            cfg_path = Path(cfg_raw) if cfg_raw else None
+            if cfg_path is not None:
+                want_save = bool(self.options.get("save_dof_api_key", False))
+                should_persist = (
+                    (save_api_key is True)
+                    or (save_api_key is False and cfg_path.is_file())
+                    or (want_save and bool(explicit_key))
+                )
+                if should_persist:
+                    self.save_config(cfg_path, dict(self.paths), dict(self.options))
+            self._allow_open_path(res.get("primary_dir"))
+            self._allow_open_path(res.get("secondary_dir"))
+            self._allow_open_path(res.get("backup_dir"))
+
+        return {**res, "status": self.dof_status(dof_config_dir=dof_config_dir)}
 
 
 def _spawn_win32_vpx_focus_helper(

@@ -378,6 +378,11 @@ def make_handler(state: MigratorAppState, shutdown_fn: Any) -> type[BaseHTTPRequ
             if path == "/api/updates/status":
                 self._send_json(state.get_update_status())
                 return
+            if path == "/api/dof/status":
+                qs = parse_qs(parsed.query)
+                dof_dir_ov = (qs.get("dof_config_dir") or [""])[0].strip() or None
+                self._send_json(state.dof_status(dof_config_dir=dof_dir_ov))
+                return
             self._send_json({"error": "Not found"}, HTTPStatus.NOT_FOUND)
 
         def do_POST(self) -> None:
@@ -1384,6 +1389,51 @@ def make_handler(state: MigratorAppState, shutdown_fn: Any) -> type[BaseHTTPRequ
                             ),
                             restart=bool(body.get("restart", True)),
                             shutdown_fn=shutdown_fn,
+                        )
+                    except (ValueError, RuntimeError, FileNotFoundError, OSError) as exc:
+                        self._send_json({"error": str(exc)}, HTTPStatus.BAD_REQUEST)
+                        return
+                    self._send_json(res)
+                    return
+                if path == "/api/dof/key":
+                    res = state.dof_set_api_key(
+                        api_key=str(body.get("api_key") or ""),
+                        clear=bool(body.get("clear", False)),
+                        save_to_config=(
+                            bool(body["save_to_config"])
+                            if "save_to_config" in body and body["save_to_config"] is not None
+                            else None
+                        ),
+                    )
+                    self._send_json(res)
+                    return
+                if path == "/api/dof/check":
+                    res = state.dof_check_updates(
+                        api_key=(str(body["api_key"]) if body.get("api_key") else None),
+                        auto=bool(body.get("auto", False)),
+                        dof_config_dir=(
+                            str(body["dof_config_dir"]) if body.get("dof_config_dir") else None
+                        ),
+                    )
+                    self._send_json(res)
+                    return
+                if path == "/api/dof/sync":
+                    try:
+                        res = state.dof_sync_config(
+                            api_key=(str(body["api_key"]) if body.get("api_key") else None),
+                            dof_config_dir=(
+                                str(body["dof_config_dir"]) if body.get("dof_config_dir") else None
+                            ),
+                            save_api_key=(
+                                bool(body["save_api_key"])
+                                if "save_api_key" in body and body["save_api_key"] is not None
+                                else None
+                            ),
+                            sync_secondary=(
+                                bool(body["sync_secondary"])
+                                if "sync_secondary" in body and body["sync_secondary"] is not None
+                                else None
+                            ),
                         )
                     except (ValueError, RuntimeError, FileNotFoundError, OSError) as exc:
                         self._send_json({"error": str(exc)}, HTTPStatus.BAD_REQUEST)

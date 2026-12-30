@@ -15,6 +15,10 @@
   let updateModalBusy = false;
   let updateCheckSeq = 0;
   let lastUpdateCheckSilent = true;
+  let dofStatus = null;
+  let dofEditingKey = false;
+  let dofBusy = false;
+  let dofLastSilent = true;
   const SECTION1_PATH_KEYS = new Set([
     'dest_tables',
     'vpx109_exe',
@@ -23,6 +27,7 @@
     'central_rom_dir',
     'downloads_dir',
     'import_archive_dir',
+    'dof_config_dir',
     'report',
   ]);
 
@@ -75,6 +80,7 @@
       central_rom_dir: 'path-central_rom_dir',
       downloads_dir: 'path-downloads_dir',
       import_archive_dir: 'path-import_archive_dir',
+      dof_config_dir: 'path-dof_config_dir',
       report: 'path-report',
     };
     const mappedId = idMap[key];
@@ -172,6 +178,7 @@
     setVal('path-central_rom_dir', p.central_rom_dir);
     setVal('path-downloads_dir', p.downloads_dir);
     setVal('path-import_archive_dir', p.import_archive_dir);
+    setVal('path-dof_config_dir', p.dof_config_dir);
     setVal('path-report', p.report);
     const dlInp = document.getElementById('path-downloads_dir');
     if (dlInp) {
@@ -239,6 +246,7 @@
       central_rom_dir: getSettingPath('central_rom_dir'),
       downloads_dir: getSettingPath('downloads_dir'),
       import_archive_dir: getSettingPath('import_archive_dir'),
+      dof_config_dir: getSettingPath('dof_config_dir'),
       report: getSettingPath('report'),
     };
     document.querySelectorAll('#paths-grid input[data-path-key]').forEach(inp => {
@@ -446,6 +454,9 @@
       imported_files_action: normalizeImportedFilesAction((document.getElementById('opt-imported_files_action') || {}).value),
       update_include_prereleases: Boolean((document.getElementById('opt-update_include_prereleases') || {}).checked),
       check_updates_on_startup: Boolean((document.getElementById('opt-check_updates_on_startup') || {}).checked),
+      save_dof_api_key: Boolean((document.getElementById('opt-save_dof_api_key') || {}).checked),
+      dof_sync_secondary: Boolean((document.getElementById('opt-dof_sync_secondary') || {}).checked ?? true),
+      check_dof_updates_on_startup: Boolean((document.getElementById('opt-check_dof_updates_on_startup') || {}).checked ?? true),
     };
   }
 
@@ -465,7 +476,7 @@
       const card = r.closest('.mode-card');
       if (card) card.classList.toggle('active', r.checked);
     });
-    for (const k of ['copy_media', 'update_media', 'skip_menu_media', 'recursive', 'include_tests', 'split_parents', 'empty_vpreg', 'migrate_dmd_positions', 'force_dmd_ini', 'pup_off_fallback', 'save_vni_key', 'remove_pac', 'hardlink_media', 'html_report', 'update_include_prereleases', 'check_updates_on_startup']) {
+    for (const k of ['copy_media', 'update_media', 'skip_menu_media', 'recursive', 'include_tests', 'split_parents', 'empty_vpreg', 'migrate_dmd_positions', 'force_dmd_ini', 'pup_off_fallback', 'save_vni_key', 'remove_pac', 'hardlink_media', 'html_report', 'update_include_prereleases', 'check_updates_on_startup', 'save_dof_api_key', 'dof_sync_secondary', 'check_dof_updates_on_startup']) {
       const el = document.getElementById('opt-' + k);
       if (el) {
         if (k === 'update_include_prereleases' && !(k in o) && ('update_stable_only' in o)) {
@@ -627,6 +638,8 @@
       if (effDl) return effDl;
       fallbacks = ['path-downloads_dir', 'path-dest_tables', 'scan_root'];
     } else if (targetKey === 'path-vpx109_exe' || targetKey === 'vpx109_exe') {
+      fallbacks = ['path-dest_tables', 'scan_root', 'source_vpx'];
+    } else if (targetKey === 'path-dof_config_dir' || targetKey === 'dof_config_dir') {
       fallbacks = ['path-dest_tables', 'scan_root', 'source_vpx'];
     }
     for (const k of fallbacks) {
@@ -1886,6 +1899,16 @@
         checkForAppUpdates({ force: false, silent: true }).catch(() => {});
       }
     }).catch(() => {});
+    const fallbackDofAuto = Boolean(collectOptions().check_dof_updates_on_startup);
+    loadDofStatus({ silent: true }).then((st) => {
+      const opts = (appState && appState.options) || {};
+      const shouldAuto = ('check_dof_updates_on_startup' in opts)
+        ? Boolean(opts.check_dof_updates_on_startup)
+        : (st && 'check_dof_updates_on_startup' in st ? Boolean(st.check_dof_updates_on_startup) : fallbackDofAuto);
+      if (st && st.has_dof_api_key && shouldAuto) {
+        checkDofUpdates({ auto: true, silent: true }).catch(() => {});
+      }
+    }).catch(() => {});
   }
 
   async function unlockForRescan() {
@@ -1989,6 +2012,9 @@
         refreshTabSummaries();
         return;
       }
+      if (t.id === 'opt-dof_api_key') {
+        return;
+      }
       markSettingsDirty(true);
       if (t.id === 'path-import_archive_dir' || t.id === 'path-downloads_dir') {
         updateInstallImportedActionHint();
@@ -2001,9 +2027,15 @@
         refreshTabSummaries();
         return;
       }
+      if (t.id === 'opt-dof_api_key') {
+        return;
+      }
       markSettingsDirty(true);
       if (t.id === 'path-import_archive_dir' || t.id === 'path-downloads_dir') {
         updateInstallImportedActionHint();
+      }
+      if (t.id === 'path-dof_config_dir' || t.id === 'opt-dof_sync_secondary') {
+        syncSettingsToServer({ force: true }).then(() => loadDofStatus({ silent: true })).catch(() => {});
       }
       if (t.closest('#settings-shared-paths-panel') || t.closest('#settings-108-details')) {
         refreshPathStatuses();
@@ -2049,6 +2081,7 @@
       }
       renderMediaHardlinkIssue(res);
       markSettingsDirty(true);
+      loadDofStatus({ silent: true }).catch(() => {});
       showBanner(successMsg || 'Auto-detection complete. Review paths below and click Save Settings.', 'ok');
     } catch (err) {
       showBanner(err.message, 'err');
@@ -2084,6 +2117,7 @@
         det108.open = Boolean(!res.has_109_tables || !res.config_exists);
       }
       markSettingsDirty(false);
+      loadDofStatus({ silent: true }).catch(() => {});
       showBanner('Loaded settings from ' + (res.config_path || cfgPath), 'ok');
     } catch (err) {
       showBanner(err.message, 'err');
@@ -2118,6 +2152,7 @@
       updatePathStatusBadges(appState.path_meta || {}, appState.paths || pathsPayload);
       renderMediaHardlinkIssue(appState);
       markSettingsDirty(false);
+      loadDofStatus({ silent: true }).catch(() => {});
       showBanner('Saved settings to ' + (res.saved || cfgPath), 'ok');
     } catch (err) {
       showBanner(err.message, 'err');
@@ -4572,6 +4607,15 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
         const rmPac = Boolean((document.getElementById('opt-remove_pac') || {}).checked ?? true);
         const saveKey = Boolean((document.getElementById('opt-save_vni_key') || {}).checked);
         openM109Preview(`Convert Encrypted .pac (${stems.length})`, 'Decrypts .pac files in vni/ into native .pal + .vni via tools/pac_convert.py.', '/api/manage109/convert-pac', { pac_key: pk, stems, remove_pac: rmPac, save_vni_key: saveKey }, false);
+      } else if (act === 'dof-sync') {
+        if (dofStatus && dofStatus.has_dof_api_key && dofStatus.primary_dir) {
+          runDofConfigSync();
+        } else {
+          focusSettingsDofBox({
+            bannerText: 'Enter your DOF Config Tool API key in Settings to download updates.',
+            focusKey: !(dofStatus && dofStatus.has_dof_api_key),
+          });
+        }
       } else if (act === 'delete-tables') {
         const stems = targets.map((t) => t.folder_name || t.stem);
         if (!stems.length) { showBanner('No 10.9 tables selected or visible to delete.', 'info'); return; }
@@ -11240,6 +11284,418 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
   document.getElementById('opt-update_include_prereleases')?.addEventListener('change', () => {
     checkForAppUpdates({ force: true, silent: true }).catch(() => {});
   });
+
+  // DirectOutput (DOF) Config Tool Updater
+  function getDofApiKey() {
+    const el = document.getElementById('opt-dof_api_key');
+    return el ? el.value.trim() : '';
+  }
+
+  function clearDofApiKeyInput() {
+    const el = document.getElementById('opt-dof_api_key');
+    if (el) el.value = '';
+  }
+
+  function fmtDofTimestamp(val) {
+    if (val == null || val === '' || val === 0) return '';
+    if (typeof val === 'number' || /^\d+(\.\d+)?$/.test(String(val).trim())) {
+      const n = Number(val);
+      if (!Number.isFinite(n) || n <= 0) return '';
+      const ms = n < 1e12 ? n * 1000 : n;
+      const d = new Date(ms);
+      return Number.isNaN(d.getTime()) ? '' : d.toLocaleString();
+    }
+    const d = new Date(String(val).trim());
+    return Number.isNaN(d.getTime()) ? String(val).trim() : d.toLocaleString();
+  }
+
+  function focusSettingsDofBox(opts = {}) {
+    switchTab('settings');
+    const box = document.getElementById('settings-dof-box');
+    if (box) {
+      box.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      box.classList.add('dof-box-highlight');
+      setTimeout(() => box.classList.remove('dof-box-highlight'), 2000);
+    }
+    if (opts.bannerText) {
+      showBanner(opts.bannerText, opts.bannerKind || 'info');
+    }
+    setTimeout(() => {
+      if (opts.focusKey) {
+        const keyInput = document.getElementById('opt-dof_api_key');
+        const keyRow = document.getElementById('dof-key-input-row');
+        if (keyInput && keyRow && keyRow.style.display !== 'none') {
+          keyInput.focus();
+          return;
+        }
+      }
+      if (dofStatus && dofStatus.update_available) {
+        document.getElementById('btn-dof-sync')?.focus();
+      }
+    }, 220);
+  }
+
+  function renderDofUI(status, opts = {}) {
+    const st = status || dofStatus || {};
+    const isChecking = Boolean(opts.checking);
+    const isSyncing = Boolean(opts.syncing);
+    const silent = ('silent' in opts) ? Boolean(opts.silent) : dofLastSilent;
+
+    const pillBtn = document.getElementById('btn-dof-update-badge');
+    const statusBadge = document.getElementById('settings-dof-status');
+    const checkBtn = document.getElementById('btn-dof-check');
+    const syncBtn = document.getElementById('btn-dof-sync');
+    const keyBadge = document.getElementById('dof-key-badge');
+    const changeBtn = document.getElementById('btn-dof-key-change');
+    const clearBtn = document.getElementById('btn-dof-key-clear');
+    const inputRow = document.getElementById('dof-key-input-row');
+    const applyBtn = document.getElementById('btn-dof-key-apply');
+    const cancelBtn = document.getElementById('btn-dof-key-cancel');
+    const hintEl = document.getElementById('settings-dof-hint');
+
+    const hasKey = Boolean(st.has_dof_api_key);
+    const showInput = !hasKey || dofEditingKey;
+
+    if (pillBtn) {
+      if (st.update_available) {
+        pillBtn.style.display = '';
+        pillBtn.textContent = '\u2B06 DOF Update';
+        pillBtn.title = st.last_remote_version
+          ? `New DOF Config Tool update (${st.last_remote_version}) available \u2014 click to update`
+          : 'New DOF Config Tool update available \u2014 click to update';
+      } else {
+        pillBtn.style.display = 'none';
+      }
+    }
+
+    if (inputRow) {
+      inputRow.style.display = showInput ? '' : 'none';
+    }
+    if (keyBadge) {
+      if (!showInput) {
+        const src = String(st.dof_api_key_source || '').toLowerCase();
+        if (src === 'config') {
+          keyBadge.textContent = 'API key saved in migrate_vpx109.ini';
+        } else if (src === 'env') {
+          keyBadge.textContent = 'API key from DOF_API_KEY env';
+        } else {
+          keyBadge.textContent = 'API key set (session)';
+        }
+        keyBadge.style.display = 'inline-block';
+      } else {
+        keyBadge.style.display = 'none';
+      }
+    }
+    if (changeBtn) {
+      changeBtn.style.display = (!showInput) ? '' : 'none';
+      changeBtn.disabled = dofBusy;
+    }
+    if (clearBtn) {
+      clearBtn.style.display = (!showInput) ? '' : 'none';
+      clearBtn.disabled = dofBusy;
+    }
+    if (cancelBtn) {
+      cancelBtn.style.display = (hasKey && dofEditingKey) ? '' : 'none';
+      cancelBtn.disabled = dofBusy;
+    }
+    if (applyBtn) {
+      applyBtn.disabled = dofBusy;
+    }
+
+    if (checkBtn) {
+      checkBtn.disabled = dofBusy || isChecking || isSyncing;
+      checkBtn.textContent = isChecking ? 'Checking\u2026' : 'Check DOF Updates';
+    }
+    if (syncBtn) {
+      syncBtn.disabled = dofBusy || isChecking || isSyncing;
+      syncBtn.textContent = isSyncing ? 'Updating\u2026' : 'Update DOF Config Now';
+    }
+
+    if (statusBadge) {
+      if (isSyncing) {
+        statusBadge.className = 'badge b-empty';
+        statusBadge.textContent = 'Updating\u2026';
+      } else if (isChecking) {
+        statusBadge.className = 'badge b-empty';
+        statusBadge.textContent = 'Checking\u2026';
+      } else if (st.update_available) {
+        statusBadge.className = 'badge b-ok';
+        statusBadge.textContent = 'Update available';
+      } else if (st.error && !silent) {
+        statusBadge.className = 'badge b-warn';
+        statusBadge.textContent = 'Check failed';
+      } else if (!hasKey || !st.found) {
+        statusBadge.className = 'badge b-empty';
+        statusBadge.textContent = 'Not configured';
+      } else if (st.last_checked_at || st.last_synced_at) {
+        statusBadge.className = 'badge b-ok';
+        statusBadge.textContent = 'Up to date';
+      } else {
+        statusBadge.className = 'badge b-empty';
+        statusBadge.textContent = 'Not checked';
+      }
+    }
+
+    if (hintEl) {
+      hintEl.classList.remove('is-err');
+      if (isSyncing) {
+        hintEl.textContent = 'Downloading and installing DOF Config Tool files from configtool.vpuniverse.com\u2026';
+      } else if (isChecking) {
+        hintEl.textContent = 'Checking configtool.vpuniverse.com for DOF config updates\u2026';
+      } else if (st.error && !silent) {
+        hintEl.classList.add('is-err');
+        hintEl.textContent = `DOF Config Tool error: ${st.error}`;
+      } else {
+        const parts = [];
+        const primaryDir = String(st.primary_dir || '').trim();
+        const secondaryDir = String(st.secondary_dir || '').trim();
+        const syncSecEl = document.getElementById('opt-dof_sync_secondary');
+        const syncSec = syncSecEl ? Boolean(syncSecEl.checked) : Boolean(st.dof_sync_secondary);
+        if (primaryDir) {
+          let targetHtml = `Target: <code>${esc(primaryDir)}</code>`;
+          if (st.same_target && secondaryDir) {
+            targetHtml += ' <span class="muted">(junction to Config)</span>';
+          } else if (secondaryDir && syncSec) {
+            targetHtml += ` + <code>${esc(secondaryDir)}</code>`;
+          }
+          parts.push(targetHtml);
+          const cnt = Number(st.existing_count || 0);
+          parts.push(`${cnt} .ini/.xml file${cnt === 1 ? '' : 's'}`);
+        } else {
+          parts.push('Target: <span class="muted">not detected (set DOF Config Folder Override above)</span>');
+        }
+        const syncedStr = fmtDofTimestamp(st.last_synced_at) || (st.last_updated ? String(st.last_updated) : '');
+        if (syncedStr) {
+          const verNote = st.last_synced_version ? ` (${esc(st.last_synced_version)})` : '';
+          parts.push(`Last synced ${esc(syncedStr)}${verNote}`);
+        }
+        const checkedStr = fmtDofTimestamp(st.last_checked_at);
+        if (checkedStr) {
+          parts.push(`Last checked ${esc(checkedStr)}${st.throttled ? ' (cached)' : ''}`);
+        }
+        if (st.update_available && st.last_remote_version) {
+          parts.push(`Remote version: <code>${esc(st.last_remote_version)}</code>`);
+        }
+        parts.push('Existing configs backed up to <code>_dof_backup/</code> before overwriting.');
+        hintEl.innerHTML = parts.join(' &middot; ');
+      }
+    }
+  }
+
+  async function loadDofStatus(opts = {}) {
+    const silent = opts.silent !== false;
+    try {
+      const st = await api('/api/dof/status');
+      dofStatus = st;
+      const savedOpts = (appState && appState.options) || {};
+      if (!('save_dof_api_key' in savedOpts) && 'save_dof_api_key' in st) {
+        const el = document.getElementById('opt-save_dof_api_key');
+        if (el) el.checked = Boolean(st.save_dof_api_key);
+      }
+      if (!('check_dof_updates_on_startup' in savedOpts) && 'check_dof_updates_on_startup' in st) {
+        const el = document.getElementById('opt-check_dof_updates_on_startup');
+        if (el) el.checked = Boolean(st.check_dof_updates_on_startup);
+      }
+      if (!('dof_sync_secondary' in savedOpts) && 'dof_sync_secondary' in st) {
+        const el = document.getElementById('opt-dof_sync_secondary');
+        if (el) el.checked = Boolean(st.dof_sync_secondary);
+      }
+      renderDofUI(st, { silent });
+      return st;
+    } catch (_err) {
+      if (!silent) {
+        renderDofUI(dofStatus, { silent: false });
+      }
+      return null;
+    }
+  }
+
+  async function applyDofKey() {
+    if (dofBusy) return;
+    const key = getDofApiKey();
+    if (!key) {
+      showBanner('Enter your DOF Config Tool API key first.', 'warn');
+      document.getElementById('opt-dof_api_key')?.focus();
+      return;
+    }
+    clearDofApiKeyInput();
+    dofEditingKey = false;
+    dofBusy = true;
+    dofLastSilent = false;
+    renderDofUI(dofStatus, { silent: false });
+    const saveToConfig = Boolean((document.getElementById('opt-save_dof_api_key') || {}).checked);
+    try {
+      const res = await api('/api/dof/key', {
+        method: 'POST',
+        body: JSON.stringify({ api_key: key, clear: false, save_to_config: saveToConfig }),
+      });
+      dofStatus = res;
+      dofBusy = false;
+      renderDofUI(res, { silent: false });
+      if (res && res.dof_api_key_source === 'config') {
+        showBanner('DOF Config Tool API key saved to migrate_vpx109.ini.', 'ok');
+      } else {
+        showBanner('DOF Config Tool API key set for this session.', 'ok');
+      }
+    } catch (err) {
+      dofBusy = false;
+      renderDofUI(Object.assign({}, dofStatus || {}, { error: err.message }), { silent: false });
+      showBanner(`Failed to set DOF API key: ${err.message}`, 'err');
+    }
+  }
+
+  async function clearDofKey() {
+    if (dofBusy) return;
+    clearDofApiKeyInput();
+    dofEditingKey = false;
+    dofBusy = true;
+    dofLastSilent = false;
+    renderDofUI(dofStatus, { silent: false });
+    const saveToConfig = Boolean((document.getElementById('opt-save_dof_api_key') || {}).checked);
+    try {
+      const res = await api('/api/dof/key', {
+        method: 'POST',
+        body: JSON.stringify({ api_key: '', clear: true, save_to_config: saveToConfig }),
+      });
+      dofStatus = res;
+      dofBusy = false;
+      renderDofUI(res, { silent: false });
+      showBanner('DOF Config Tool API key cleared.', 'info');
+    } catch (err) {
+      dofBusy = false;
+      renderDofUI(Object.assign({}, dofStatus || {}, { error: err.message }), { silent: false });
+      showBanner(`Failed to clear DOF API key: ${err.message}`, 'err');
+    }
+  }
+
+  async function checkDofUpdates(opts = {}) {
+    const auto = Boolean(opts.auto);
+    const silent = ('silent' in opts) ? Boolean(opts.silent) : auto;
+    dofLastSilent = silent;
+
+    const typedKey = auto ? '' : getDofApiKey();
+    if (typedKey) {
+      clearDofApiKeyInput();
+      dofEditingKey = false;
+    }
+    const cfgDir = getSettingPath('dof_config_dir') || null;
+    if (!silent) {
+      dofBusy = true;
+      renderDofUI(dofStatus, { checking: true, silent });
+    }
+    try {
+      const res = await api('/api/dof/check', {
+        method: 'POST',
+        body: JSON.stringify({
+          api_key: typedKey || null,
+          auto,
+          dof_config_dir: cfgDir,
+        }),
+      });
+      dofStatus = res;
+      dofBusy = false;
+      renderDofUI(res, { checking: false, silent });
+      if (!silent) {
+        if (res && res.error) {
+          showBanner(`DOF update check failed: ${res.error}`, 'warn');
+        } else if (res && res.update_available) {
+          showBanner('New DOF Config Tool update available! Click "Update DOF Config Now" to download.', 'ok');
+        } else {
+          showBanner('DOF Config Tool files are up to date.', 'info');
+        }
+      }
+      return res;
+    } catch (err) {
+      dofBusy = false;
+      if (!silent) {
+        const errSt = Object.assign({}, dofStatus || {}, { ok: false, error: err.message });
+        dofStatus = errSt;
+        renderDofUI(errSt, { checking: false, silent: false });
+        showBanner(`DOF update check failed: ${err.message}`, 'err');
+      } else {
+        renderDofUI(dofStatus, { checking: false, silent: true });
+      }
+      return null;
+    }
+  }
+
+  async function runDofConfigSync() {
+    if (dofBusy) return;
+    dofLastSilent = false;
+    const typedKey = getDofApiKey();
+    if (typedKey) {
+      clearDofApiKeyInput();
+      dofEditingKey = false;
+    }
+    const cfgDir = getSettingPath('dof_config_dir') || null;
+    const saveApiKey = Boolean((document.getElementById('opt-save_dof_api_key') || {}).checked);
+    const syncSecondary = Boolean((document.getElementById('opt-dof_sync_secondary') || {}).checked ?? true);
+
+    dofBusy = true;
+    renderDofUI(dofStatus, { syncing: true, silent: false });
+    showBanner('Downloading & updating DirectOutput (DOF) config files from configtool.vpuniverse.com...', 'info');
+    try {
+      const res = await api('/api/dof/sync', {
+        method: 'POST',
+        body: JSON.stringify({
+          api_key: typedKey || null,
+          dof_config_dir: cfgDir,
+          save_api_key: saveApiKey,
+          sync_secondary: syncSecondary,
+        }),
+      });
+      if (res && res.status) {
+        dofStatus = res.status;
+      }
+      dofBusy = false;
+      renderDofUI(dofStatus, { syncing: false, silent: false });
+      const fileCount = Number((res && res.file_count) || 0);
+      const sizeStr = (res && (res.zip_human || (res.zip_bytes ? fmtBytes(res.zip_bytes) : ''))) || '';
+      const secNote = (res && res.synced_secondary && res.secondary_dir) ? ` + ${res.secondary_dir}` : '';
+      const bakNote = (res && res.backup_dir) ? ` (backup: ${res.backup_dir})` : '';
+      showBanner(
+        `Updated ${fileCount} DOF config file${fileCount === 1 ? '' : 's'}${sizeStr ? ` (${sizeStr})` : ''} in ${(res && res.primary_dir) || 'DOF config folder'}${secNote}${bakNote}.`,
+        'ok'
+      );
+      return res;
+    } catch (err) {
+      dofBusy = false;
+      const errSt = Object.assign({}, dofStatus || {}, { ok: false, error: err.message });
+      dofStatus = errSt;
+      renderDofUI(errSt, { syncing: false, silent: false });
+      showBanner(`DOF Config update failed: ${err.message}`, 'err');
+      return null;
+    }
+  }
+
+  document.getElementById('btn-dof-update-badge')?.addEventListener('click', () => {
+    focusSettingsDofBox();
+  });
+  document.getElementById('btn-dof-check')?.addEventListener('click', () => {
+    checkDofUpdates({ auto: false, silent: false });
+  });
+  document.getElementById('btn-dof-sync')?.addEventListener('click', () => {
+    runDofConfigSync();
+  });
+  document.getElementById('btn-dof-key-apply')?.addEventListener('click', applyDofKey);
+  document.getElementById('opt-dof_api_key')?.addEventListener('keydown', (ev) => {
+    if (ev.key === 'Enter') {
+      ev.preventDefault();
+      applyDofKey();
+    }
+  });
+  document.getElementById('btn-dof-key-change')?.addEventListener('click', () => {
+    dofEditingKey = true;
+    clearDofApiKeyInput();
+    renderDofUI(dofStatus);
+    document.getElementById('opt-dof_api_key')?.focus();
+  });
+  document.getElementById('btn-dof-key-cancel')?.addEventListener('click', () => {
+    dofEditingKey = false;
+    clearDofApiKeyInput();
+    renderDofUI(dofStatus);
+  });
+  document.getElementById('btn-dof-key-clear')?.addEventListener('click', clearDofKey);
 
   document.getElementById('btn-quit').addEventListener('click', async () => {
     try {
