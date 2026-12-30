@@ -5083,8 +5083,14 @@ class MigratorAppState:
         else:
             popen_kwargs: dict[str, Any]
             if sys.platform == "win32":
+                child_env = dict(os.environ)
+                # Allow SDL3 / Windows GameInput to deliver analog plunger & joystick
+                # axis events immediately even before Windows transfers foreground focus
+                # from the browser to Visual Pinball Player.
+                child_env["SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS"] = "1"
                 popen_kwargs = {
-                    "creationflags": getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+                    "creationflags": getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0),
+                    "env": child_env,
                 }
             else:
                 popen_kwargs = {"start_new_session": True}
@@ -5327,33 +5333,51 @@ def _spawn_win32_vpx_focus_helper(
         from ctypes import wintypes
 
         user32 = ctypes.windll.user32  # type: ignore[attr-defined]
+        kernel32 = ctypes.windll.kernel32  # type: ignore[attr-defined]
         user32.AllowSetForegroundWindow(int(pid))
     except Exception:
         return
 
-    def _focus_hwnd(hwnd: int) -> None:
+    VK_MENU = 0x12
+    KEYEVENTF_EXTENDEDKEY = 0x0001
+    KEYEVENTF_KEYUP = 0x0002
+    SW_SHOW = 5
+
+    def _focus_hwnd(hwnd: int) -> bool:
         try:
             fg_hwnd = int(user32.GetForegroundWindow())
             if fg_hwnd == hwnd:
-                return
+                return True
+            cur_tid = int(kernel32.GetCurrentThreadId())
             fg_tid = int(user32.GetWindowThreadProcessId(fg_hwnd, None)) if fg_hwnd else 0
             tgt_tid = int(user32.GetWindowThreadProcessId(hwnd, None))
-            attached = False
-            if fg_tid and tgt_tid and fg_tid != tgt_tid:
-                attached = bool(user32.AttachThreadInput(fg_tid, tgt_tid, True))
+            att_cur_fg = False
+            att_cur_tgt = False
+            if fg_tid and cur_tid and fg_tid != cur_tid:
+                att_cur_fg = bool(user32.AttachThreadInput(cur_tid, fg_tid, True))
+            if tgt_tid and cur_tid and tgt_tid != cur_tid:
+                att_cur_tgt = bool(user32.AttachThreadInput(cur_tid, tgt_tid, True))
             try:
+                # Synthetic Alt press/release unlocks Windows' foreground lock when
+                # invoked from a background process (browser holds the lock).
+                user32.keybd_event(VK_MENU, 0, KEYEVENTF_EXTENDEDKEY, 0)
+                user32.keybd_event(VK_MENU, 0, KEYEVENTF_EXTENDEDKEY | KEYEVENTF_KEYUP, 0)
                 user32.AllowSetForegroundWindow(int(pid))
+                user32.ShowWindow(hwnd, SW_SHOW)
                 user32.BringWindowToTop(hwnd)
                 user32.SetForegroundWindow(hwnd)
                 user32.SwitchToThisWindow(hwnd, True)
             finally:
-                if attached:
-                    user32.AttachThreadInput(fg_tid, tgt_tid, False)
+                if att_cur_tgt:
+                    user32.AttachThreadInput(cur_tid, tgt_tid, False)
+                if att_cur_fg:
+                    user32.AttachThreadInput(cur_tid, fg_tid, False)
+            return int(user32.GetForegroundWindow()) == hwnd
         except Exception:
-            pass
+            return False
 
     def _find_vpx_hwnd() -> tuple[int, bool]:
-        matches: list[tuple[int, str]] = []
+        matches: list[tuple[int, str, int]] = []
         enum_cb_type = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
 
         def _cb(hwnd: int, _lparam: int) -> bool:
@@ -5370,7 +5394,11 @@ def _spawn_win32_vpx_focus_helper(
                     buf = ctypes.create_unicode_buffer(length + 1)
                     user32.GetWindowTextW(hwnd, buf, length + 1)
                     title = buf.value
-                matches.append((int(hwnd), title))
+                rect = wintypes.RECT()
+                area = 0
+                if user32.GetWindowRect(hwnd, ctypes.byref(rect)):
+                    area = max(0, int(rect.right - rect.left)) * max(0, int(rect.bottom - rect.top))
+                matches.append((int(hwnd), title, area))
             except Exception:
                 pass
             return True
@@ -5379,10 +5407,13 @@ def _spawn_win32_vpx_focus_helper(
             user32.EnumWindows(enum_cb_type(_cb), 0)
         except Exception:
             return 0, False
-        for hwnd, title in matches:
-            if "visual pinball player" in title.casefold():
-                return hwnd, True
+        player_matches = [m for m in matches if "visual pinball player" in m[1].casefold()]
+        if player_matches:
+            # Prefer the largest Player window (playfield) over auxiliary windows
+            player_matches.sort(key=lambda m: m[2], reverse=True)
+            return player_matches[0][0], True
         if matches:
+            matches.sort(key=lambda m: m[2], reverse=True)
             return matches[0][0], False
         return 0, False
 
@@ -5400,10 +5431,12 @@ def _spawn_win32_vpx_focus_helper(
                     focused = True
                     break
             time.sleep(0.25)
-        # Re-assert once after secondary windows (Backglass / ScoreView) finish opening
+        # Re-assert after secondary windows (Backglass / ScoreView / B2S / VPMU) finish opening
         if focused and proc.poll() is None:
-            time.sleep(1.0)
-            if proc.poll() is None:
+            for delay_s in (1.0, 2.0):
+                time.sleep(delay_s)
+                if proc.poll() is not None:
+                    return
                 hwnd, _is_player = _find_vpx_hwnd()
                 if hwnd:
                     _focus_hwnd(hwnd)

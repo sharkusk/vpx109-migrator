@@ -7113,7 +7113,7 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
   const INSTALL_KIND_OPTIONS = [
     ['vpx', 'VPX Table (.vpx)'],
     ['vpu_patch', 'VPU Patch (.dif)'],
-    ['b2s', 'Backglass (.directb2s)'],
+    ['directb2s', 'Backglass (.directb2s)'],
     ['b2spro', 'Backglass (B2SPro)'],
     ['b2spro_displays', 'B2SPro DMD Position'],
     ['rom', 'ROM (.zip)'],
@@ -8003,11 +8003,111 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
     }
   }
 
+  const INSTALL_SINGLE_SLOT_GROUPS = [
+    { key: 'backglass', label: 'Backglass', kinds: new Set(['directb2s', 'b2s', 'b2spro']) },
+    { key: 'vpx', label: 'VPX Table', kinds: new Set(['vpx']) },
+    { key: 'nix', label: 'Nixie .nix', kinds: new Set(['nix']) },
+    { key: 'ini', label: 'Table .ini', kinds: new Set(['ini']) },
+    { key: 'pov', label: 'POV', kinds: new Set(['pov']) },
+  ];
+
+  function groupInstallSingleSlotItems(items) {
+    return INSTALL_SINGLE_SLOT_GROUPS.map((grp) => ({
+      key: grp.key,
+      label: grp.label,
+      items: (items || []).filter((it) => grp.kinds.has(String(it.kind || '').toLowerCase())),
+    }));
+  }
+
+  function formatInstallVariantPillLabel(it) {
+    const subpath = (it.archive_subpath || '').trim();
+    const name = it.display_name || '';
+    const full = subpath ? `${subpath}/${name}` : name;
+    if (full.length > 48 && /\.directb2s$/i.test(full)) {
+      return full.slice(0, -'.directb2s'.length);
+    }
+    return full;
+  }
+
+  function renderInstallVariantPicker() {
+    const box = document.getElementById('inst-variant-picker');
+    if (!box) return;
+    const multiGroups = groupInstallSingleSlotItems(instState.items || []).filter(
+      (g) => g.items.length > 1
+    );
+    if (!multiGroups.length) {
+      box.style.display = 'none';
+      box.innerHTML = '';
+      return;
+    }
+    box.style.display = '';
+    box.innerHTML = multiGroups.map((grp) => {
+      const checkedCnt = grp.items.filter((it) => it.enabled !== false).length;
+      let statusBadge = '';
+      if (checkedCnt > 1) {
+        statusBadge = ` <span class="badge b-warn">${checkedCnt} selected &mdash; pick one</span>`;
+      } else if (checkedCnt === 0) {
+        statusBadge = ' <span class="badge b-empty">None selected</span>';
+      }
+      const pills = grp.items.map((it) => {
+        const isAct = it.enabled !== false;
+        const fullName = it.archive_subpath ? `${it.archive_subpath}/${it.display_name || ''}` : (it.display_name || '');
+        const pillText = formatInstallVariantPillLabel(it);
+        return `<button type="button" class="inst-rom-alias-chip ${isAct ? 'active' : ''}" data-var-group="${esc(grp.key)}" data-var-id="${esc(it.id || '')}" title="${esc(fullName)}">${esc(pillText)}</button>`;
+      }).join('');
+      return `
+        <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap; margin-bottom:6px;">
+          <div class="inst-rom-alias-lbl">Choose ${esc(grp.label)} variant (${grp.items.length} in archive):${statusBadge}</div>
+        </div>
+        <div class="inst-rom-alias-chips" style="margin-bottom:6px;">${pills}</div>
+      `;
+    }).join('');
+
+    box.querySelectorAll('button[data-var-id]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        selectInstallVariant(btn.dataset.varGroup || '', btn.dataset.varId || '');
+      });
+    });
+  }
+
+  async function selectInstallVariant(groupKey, chosenId) {
+    if (!groupKey || !chosenId) return;
+    const grp = groupInstallSingleSlotItems(instState.items || []).find((g) => g.key === groupKey);
+    if (!grp) return;
+    const changes = [];
+    const changedMap = new Map();
+    grp.items.forEach((it) => {
+      const wantEnabled = it.id === chosenId;
+      const curEnabled = it.enabled !== false;
+      if (curEnabled !== wantEnabled && it.id) {
+        changedMap.set(it.id, wantEnabled);
+        changes.push({ item_id: it.id, enabled: wantEnabled });
+      }
+    });
+    if (!changes.length) return;
+    instState.items = (instState.items || []).map((it) =>
+      changedMap.has(it.id) ? Object.assign({}, it, { enabled: changedMap.get(it.id) }) : it
+    );
+    renderInstallVpuBanner();
+    renderInstallStagedTable();
+    let lastRes = null;
+    try {
+      for (const ch of changes) {
+        lastRes = await api('/api/install/session/update', {
+          method: 'POST',
+          body: JSON.stringify(ch),
+        });
+      }
+      if (lastRes) applyInstallSessionData(lastRes);
+    } catch (_e) {}
+  }
+
   function renderInstallStagedTable() {
     const tbody = document.getElementById('inst-staged-tbody');
     if (!tbody) return;
     const items = instState.items || [];
     const masterChk = document.getElementById('inst-staged-all');
+    renderInstallVariantPicker();
     if (!items.length) {
       if (masterChk) {
         masterChk.checked = false;
@@ -8022,18 +8122,22 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
     tbody.innerHTML = items.map((it) => {
       const id = it.id || '';
       const checked = it.enabled !== false ? 'checked' : '';
+      const normKind = it.kind === 'b2s' ? 'directb2s' : it.kind;
       const kindOpts = INSTALL_KIND_OPTIONS.map(([k, lbl]) =>
-        `<option value="${esc(k)}" ${it.kind === k ? 'selected' : ''}>${esc(lbl)}</option>`
+        `<option value="${esc(k)}" ${normKind === k ? 'selected' : ''}>${esc(lbl)}</option>`
       ).join('');
       const showSlot = it.kind === 'media';
       const slotOpts = INSTALL_MEDIA_SLOTS.map(([k, lbl]) =>
         `<option value="${esc(k)}" ${(it.slot || '') === k ? 'selected' : ''}>${esc(lbl)}</option>`
       ).join('');
+      const subpathHtml = it.archive_subpath
+        ? `<span class="muted">${esc(it.archive_subpath)}/</span>`
+        : '';
       return `
         <tr data-staged-id="${esc(id)}">
           <td class="chk-col"><input type="checkbox" class="inst-item-chk" data-item-id="${esc(id)}" ${checked}></td>
           <td>
-            <div><strong>${esc(it.display_name || '')}</strong></div>
+            <div>${subpathHtml}<strong>${esc(it.display_name || '')}</strong></div>
             ${it.note ? `<div class="sub">${esc(it.note)}</div>` : ''}
           </td>
           <td><span class="muted" style="font-size:11.5px;">${esc(it.origin_archive || 'local')}</span></td>
@@ -8381,6 +8485,16 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
         }</div>`
       : '';
 
+    const dupTargets = Array.isArray(p.duplicate_targets) ? p.duplicate_targets : [];
+    const dupHtml = p.blocked_by_duplicate_targets && dupTargets.length
+      ? `<div class="insp-alert" style="margin:0 0 8px 0;"><strong>Install Blocked &mdash; Multiple Variants Selected:</strong><ul>${dupTargets.map((dt) => {
+          const srcs = Array.isArray(dt.sources) ? dt.sources : [];
+          return `<li><code>${esc(dt.dest || '')}</code> &larr; ${srcs.map((s) => `<code>${esc(s)}</code>`).join(', ')}</li>`;
+        }).join('')}</ul>Uncheck all but one variant per target before installing.</div>`
+      : (p.blocked_by_duplicate_targets
+          ? '<div class="insp-alert" style="margin:0 0 8px 0;"><strong>Install Blocked &mdash; Multiple Variants Selected:</strong> Uncheck duplicate variants targeting the same destination file before installing.</div>'
+          : '');
+
     const cleanupActs = Array.isArray(p.import_cleanup_actions) ? p.import_cleanup_actions : [];
     const cleanupHtml = cleanupActs.length
       ? `<div style="margin-top:10px;"><strong>After Install &mdash; Imported Files Cleanup (${cleanupActs.length}):</strong></div>
@@ -8400,6 +8514,7 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
 
     detEl.innerHTML = `
       ${collisionHtml}
+      ${dupHtml}
       <div><strong>Table Folder:</strong> <code>${esc(p.folder_name || '')}</code> &middot; <strong>VPX:</strong> <code>${esc(p.vpx_filename || '')}</code>${p.rom ? ` &middot; <strong>ROM:</strong> <code>${esc(p.rom)}</code>` : ''}</div>
       ${vpuHtml}
       ${romVarHtml}
@@ -8409,7 +8524,7 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
       <div style="max-height:36vh; overflow-y:auto;">${actsHtml}</div>
       ${cleanupHtml}
     `;
-    if (goBtn) goBtn.disabled = Boolean(p.blocked_by_collision) || acts.length === 0;
+    if (goBtn) goBtn.disabled = Boolean(p.blocked_by_collision) || Boolean(p.blocked_by_duplicate_targets) || acts.length === 0;
   }
 
   async function openInstallPreviewModal() {

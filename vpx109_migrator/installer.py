@@ -324,6 +324,7 @@ class StagedItem:
     display_name: str
     origin_archive: str = ""
     origin_path: str = ""
+    archive_subpath: str = ""
     kind: str = "other"
     size: int = 0
     slot: str = ""
@@ -527,6 +528,7 @@ def _classify_single_file(
     item_id: str,
     origin_archive: str = "",
     origin_path: str = "",
+    archive_subpath: str = "",
     stop_root: Path | None = None,
 ) -> StagedItem:
     ext = file_path.suffix.casefold()
@@ -582,6 +584,7 @@ def _classify_single_file(
         display_name=file_path.name,
         origin_archive=origin_archive,
         origin_path=origin_path,
+        archive_subpath=archive_subpath,
         kind=kind,
         size=size,
         slot=slot,
@@ -662,12 +665,18 @@ def _scan_directory_for_staged_items(
             return
 
         for f in files:
+            subpath = (
+                f.parent.relative_to(root_dir).as_posix()
+                if f.parent != root_dir
+                else ""
+            )
             items.append(
                 _classify_single_file(
                     f,
                     item_id=_next_id("item"),
                     origin_archive=origin_archive,
                     origin_path=origin_path,
+                    archive_subpath=subpath,
                     stop_root=root_dir,
                 )
             )
@@ -763,7 +772,102 @@ def classify_staged_paths(
         )
 
     _reclassify_nix_referenced_items(items)
+    _select_single_slot_defaults(items)
     return items, warnings
+
+
+_SINGLE_SLOT_BACKGLASS_KINDS: frozenset[str] = frozenset({"directb2s", "b2s", "b2spro"})
+_BG_3S_RE = re.compile(r"\b3[\s_-]*scr(?:een)?\b|\b3s\b|fulldmd")
+_BG_2S_WIDE_RE = re.compile(r"\b2[\s_-]*scr(?:een)?[\s_-]*wide\b|\bwide\b")
+_BG_2S_RE = re.compile(r"\b2[\s_-]*scr(?:een)?\b|\b2s\b")
+_VPX_VR_ONLY_RE = re.compile(r"\bvr[\s_-]*only\b")
+
+
+def _append_staged_note(item: StagedItem, extra: str) -> None:
+    if not item.note:
+        item.note = extra
+    elif extra not in item.note:
+        item.note = f"{item.note}; {extra}"
+
+
+def _staged_item_label_cf(item: StagedItem) -> str:
+    if item.archive_subpath:
+        return f"{item.archive_subpath}/{item.display_name}".casefold()
+    return item.display_name.casefold()
+
+
+def _select_single_slot_defaults(items: list[StagedItem]) -> None:
+    """Keep only one best default enabled per single-slot destination group."""
+
+    if not items:
+        return
+
+    backglasses = [it for it in items if it.kind in _SINGLE_SLOT_BACKGLASS_KINDS]
+    if len(backglasses) > 1:
+        is_vpmu = False
+        for it in items:
+            if it.kind == "vpx" and it.source_path.is_file():
+                try:
+                    script, _reason = extract_script(it.source_path, None)
+                    if script and parse_script(script).uses_vpmu:
+                        is_vpmu = True
+                        break
+                except Exception:
+                    pass
+
+        def _bg_rank_key(it: StagedItem) -> tuple[int, int, str]:
+            txt = f"{it.archive_subpath} {it.display_name}".casefold()
+            is_3s = bool(_BG_3S_RE.search(txt))
+            is_2s_wide = bool(_BG_2S_WIDE_RE.search(txt))
+            is_2s = bool(_BG_2S_RE.search(txt)) and not is_2s_wide
+            if is_vpmu:
+                if is_2s:
+                    rank = 0
+                elif not is_3s and not is_2s_wide:
+                    rank = 1
+                elif is_2s_wide:
+                    rank = 2
+                else:
+                    rank = 3
+            else:
+                if is_3s:
+                    rank = 0
+                elif not is_2s and not is_2s_wide:
+                    rank = 1
+                elif is_2s:
+                    rank = 2
+                else:
+                    rank = 3
+            ext_rank = 0 if it.kind == "b2spro" else 1
+            return (rank, ext_rank, _staged_item_label_cf(it))
+
+        ranked_bg = sorted(backglasses, key=_bg_rank_key)
+        ranked_bg[0].enabled = True
+        for alt in ranked_bg[1:]:
+            alt.enabled = False
+            _append_staged_note(alt, "Alternate backglass variant (unchecked - check to use instead)")
+
+    vpx_items = [it for it in items if it.kind == "vpx"]
+    if len(vpx_items) > 1:
+        def _vpx_rank_key(it: StagedItem) -> tuple[int, str]:
+            txt = f"{it.archive_subpath} {it.display_name}".casefold()
+            is_vr_only = bool(_VPX_VR_ONLY_RE.search(txt))
+            return (1 if is_vr_only else 0, _staged_item_label_cf(it))
+
+        ranked_vpx = sorted(vpx_items, key=_vpx_rank_key)
+        ranked_vpx[0].enabled = True
+        for alt in ranked_vpx[1:]:
+            alt.enabled = False
+            _append_staged_note(alt, "Alternate variant (unchecked - check to use instead)")
+
+    for single_kind in ("nix", "ini", "pov"):
+        grp = [it for it in items if it.kind == single_kind]
+        if len(grp) > 1:
+            ranked_grp = sorted(grp, key=_staged_item_label_cf)
+            ranked_grp[0].enabled = True
+            for alt in ranked_grp[1:]:
+                alt.enabled = False
+                _append_staged_note(alt, "Alternate variant (unchecked - check to use instead)")
 
 
 # ---------------------------------------------------------------------------
@@ -2373,7 +2477,7 @@ def plan_table_install(
             continue
 
         src = it.source_path
-        if it.kind == "directb2s":
+        if it.kind in {"directb2s", "b2s"}:
             actions.append(
                 {
                     "action": "COPY",
@@ -2850,6 +2954,83 @@ def plan_table_install(
     else:
         warnings.append("No files staged to install or upgrade.")
 
+    # Duplicate destination target guard across checked items
+    active_by_src: dict[str, StagedItem] = {
+        str(it.source_path).casefold(): it for it in active
+    }
+    dest_buckets: dict[str, dict[str, Any]] = {}
+    for act in actions:
+        if act.get("action") not in {"COPY", "VPU_PATCH"}:
+            continue
+        dst_raw = str(act.get("dest") or "").strip()
+        if not dst_raw:
+            continue
+        dst_p = Path(dst_raw)
+        try:
+            rel_p = dst_p.relative_to(dest_dir)
+        except ValueError:
+            continue
+        dst_name = rel_p.as_posix()
+        if not dst_name or dst_name == ".":
+            continue
+        src_raw = str(act.get("source") or "").strip()
+        matched_it = active_by_src.get(src_raw.casefold()) if src_raw else None
+        if matched_it is not None:
+            src_label = (
+                f"{matched_it.archive_subpath}/{matched_it.display_name}"
+                if matched_it.archive_subpath
+                else matched_it.display_name
+            )
+        elif src_raw:
+            src_label = Path(src_raw).name
+        else:
+            src_label = ""
+        key = dst_name.casefold()
+        bucket = dest_buckets.get(key)
+        if bucket is None:
+            dest_buckets[key] = {
+                "dest": dst_name,
+                "kind": str(act.get("kind") or ""),
+                "sources": [src_label] if src_label else [],
+                "count": 1,
+            }
+        else:
+            bucket["count"] += 1
+            if src_label:
+                bucket["sources"].append(src_label)
+
+    if staged_dif is None and len(staged_vpx_items) > 1:
+        vpx_key = vpx_filename.casefold()
+        vpx_sources = [
+            (
+                f"{it.archive_subpath}/{it.display_name}"
+                if it.archive_subpath
+                else it.display_name
+            )
+            for it in staged_vpx_items
+        ]
+        dest_buckets[vpx_key] = {
+            "dest": vpx_filename,
+            "kind": "vpx",
+            "sources": vpx_sources,
+            "count": len(staged_vpx_items),
+        }
+
+    duplicate_targets: list[dict[str, Any]] = []
+    for bucket in dest_buckets.values():
+        if bucket["count"] > 1:
+            dup_entry = {
+                "dest": bucket["dest"],
+                "kind": bucket["kind"],
+                "sources": list(bucket["sources"]),
+            }
+            duplicate_targets.append(dup_entry)
+            warnings.append(
+                f"Multiple files are checked for {dup_entry['dest']} "
+                f"({', '.join(dup_entry['sources'])}); uncheck all but one variant before installing."
+            )
+    blocked_by_duplicate_targets = bool(duplicate_targets)
+
     # Path length validation
     warnings.extend(_check_planned_path_lengths(actions, dest_dir))
     if dest_dir.is_dir():
@@ -2915,6 +3096,8 @@ def plan_table_install(
         "is_upgrade": is_upgrade,
         "blocked_by_collision": blocked_by_collision,
         "folder_collision": folder_collision,
+        "duplicate_targets": duplicate_targets,
+        "blocked_by_duplicate_targets": blocked_by_duplicate_targets,
         "vpx_filename": vpx_filename,
         "rom": effective_rom,
         "script_rom": alias_lhs,
@@ -2982,6 +3165,10 @@ def execute_table_install(
     if plan.get("blocked_by_collision"):
         raise ValueError(
             "Destination folder already exists. Choose a unique variant folder name or switch to Upgrade mode."
+        )
+    if plan.get("blocked_by_duplicate_targets"):
+        raise ValueError(
+            "Multiple variant files are checked for the same destination target. Uncheck all but one variant before installing."
         )
 
     dest_tables = Path(plan["dest_tables"])

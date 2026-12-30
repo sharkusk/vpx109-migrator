@@ -7406,5 +7406,120 @@ def run_self_test() -> int:
             assert "Image: ./backglass/backglass.webp" in nix2_txt, nix2_txt
             assert "Image: ./medias/(ScoreView) Pulp Fiction Rewrite (Chicago Gaming 2023).webp" in nix2_txt, nix2_txt
             assert (pf_tdir2 / "medias" / "(ScoreView) Pulp Fiction Rewrite (Chicago Gaming 2023).webp").is_file()
+
+            # 41. Multi-variant archive selection, archive_subpath, and duplicate target guard
+            mv_var_root = pf_root.parent / "multi_variant_backglass"
+            mv_var_dest = mv_var_root / "VP109" / "Tables"
+            mv_var_dest.mkdir(parents=True)
+
+            gtf_vpmu_vpx = build_compound_file(
+                {"GameStg": {"GameData": b'ExecuteGlobal GetTextFile("cgc.vbs")\nSet Controller = CreateObject("VPMU.Controller")\n'}}
+            )
+            gtf_std_vpx = build_compound_file(
+                {"GameStg": {"GameData": b'ExecuteGlobal GetTextFile("controller.vbs")\nController.GameName = "gtf_100"\n'}}
+            )
+
+            # 41a. VPMU table: auto-selects 2-screen (not 2-screen wide, not 3-screen)
+            gtf_vpmu_zip = mv_var_root / "Galactic_Tank_Force_VPMU.zip"
+            with zipfile.ZipFile(gtf_vpmu_zip, "w") as zf:
+                zf.writestr("Galactic Tank Force.vpx", gtf_vpmu_vpx)
+                zf.writestr("Gal Tank force (2-screen wide).directb2s", b"BG_2S_WIDE")
+                zf.writestr("Gal Tank force (2-screen).directb2s", b"BG_2S")
+                zf.writestr("Gal Tank force (3-screen).directb2s", b"BG_3S")
+            gtf_vpmu_items, gtf_vpmu_warns = classify_staged_paths(
+                [gtf_vpmu_zip], staging_root=mv_var_root / "stage_vpmu"
+            )
+            assert not gtf_vpmu_warns, gtf_vpmu_warns
+            gtf_vpmu_bgs = {it.display_name: it for it in gtf_vpmu_items if it.kind == "directb2s"}
+            assert len(gtf_vpmu_bgs) == 3, gtf_vpmu_bgs
+            assert gtf_vpmu_bgs["Gal Tank force (2-screen).directb2s"].enabled is True
+            assert gtf_vpmu_bgs["Gal Tank force (2-screen wide).directb2s"].enabled is False
+            assert gtf_vpmu_bgs["Gal Tank force (3-screen).directb2s"].enabled is False
+            assert "Alternate backglass variant" in gtf_vpmu_bgs["Gal Tank force (3-screen).directb2s"].note
+
+            gtf_vpmu_plan = plan_table_install(
+                mv_var_dest,
+                gtf_vpmu_items,
+                folder_name="Galactic Tank Force VPMU",
+                update_popper=False,
+            )
+            assert gtf_vpmu_plan["blocked_by_duplicate_targets"] is False, gtf_vpmu_plan
+            assert gtf_vpmu_plan["duplicate_targets"] == [], gtf_vpmu_plan["duplicate_targets"]
+            gtf_vpmu_exec = execute_table_install(gtf_vpmu_plan, run_scoreview_setup=False)
+            assert gtf_vpmu_exec["ok"] is True, gtf_vpmu_exec
+            assert (mv_var_dest / "Galactic Tank Force VPMU" / "Galactic Tank Force VPMU.directb2s").read_bytes() == b"BG_2S"
+
+            # 41b. Standard non-VPMU table: auto-selects 3-screen
+            gtf_std_zip = mv_var_root / "Galactic_Tank_Force_Std.zip"
+            with zipfile.ZipFile(gtf_std_zip, "w") as zf:
+                zf.writestr("Galactic Tank Force.vpx", gtf_std_vpx)
+                zf.writestr("Gal Tank force (2-screen wide).directb2s", b"BG_2S_WIDE")
+                zf.writestr("Gal Tank force (2-screen).directb2s", b"BG_2S")
+                zf.writestr("Gal Tank force (3-screen).directb2s", b"BG_3S")
+            gtf_std_items, _ = classify_staged_paths(
+                [gtf_std_zip], staging_root=mv_var_root / "stage_std"
+            )
+            gtf_std_bgs = {it.display_name: it for it in gtf_std_items if it.kind == "directb2s"}
+            assert gtf_std_bgs["Gal Tank force (3-screen).directb2s"].enabled is True
+            assert gtf_std_bgs["Gal Tank force (2-screen).directb2s"].enabled is False
+            assert gtf_std_bgs["Gal Tank force (2-screen wide).directb2s"].enabled is False
+
+            gtf_std_plan = plan_table_install(
+                mv_var_dest,
+                gtf_std_items,
+                folder_name="Galactic Tank Force Std",
+                update_popper=False,
+            )
+            assert gtf_std_plan["blocked_by_duplicate_targets"] is False
+            gtf_std_exec = execute_table_install(gtf_std_plan, run_scoreview_setup=False)
+            assert gtf_std_exec["ok"] is True
+            assert (mv_var_dest / "Galactic Tank Force Std" / "Galactic Tank Force Std.directb2s").read_bytes() == b"BG_3S"
+
+            # 41c. Manually enabling 2 backglasses (including kind="b2s") triggers duplicate target block
+            gtf_std_bgs["Gal Tank force (2-screen).directb2s"].enabled = True
+            gtf_std_bgs["Gal Tank force (2-screen).directb2s"].kind = "b2s"
+            gtf_dup_plan = plan_table_install(
+                mv_var_dest,
+                gtf_std_items,
+                folder_name="Galactic Tank Force Dup",
+                update_popper=False,
+            )
+            assert gtf_dup_plan["blocked_by_duplicate_targets"] is True, gtf_dup_plan
+            assert len(gtf_dup_plan["duplicate_targets"]) == 1, gtf_dup_plan["duplicate_targets"]
+            dup0 = gtf_dup_plan["duplicate_targets"][0]
+            assert dup0["dest"] == "Galactic Tank Force Dup.directb2s", dup0
+            assert "Gal Tank force (2-screen).directb2s" in dup0["sources"], dup0
+            assert "Gal Tank force (3-screen).directb2s" in dup0["sources"], dup0
+            assert any("Multiple files are checked for Galactic Tank Force Dup.directb2s" in w for w in gtf_dup_plan["warnings"]), gtf_dup_plan["warnings"]
+            try:
+                execute_table_install(gtf_dup_plan, run_scoreview_setup=False)
+                raise AssertionError("execute_table_install should reject blocked_by_duplicate_targets")
+            except ValueError:
+                pass
+
+            # 41d. Subfolder variants populate archive_subpath and non-VR VPX is preferred
+            sub_zip = mv_var_root / "Subfolder_Variants.zip"
+            with zipfile.ZipFile(sub_zip, "w") as zf:
+                zf.writestr("vr only/Galactic Tank Force VR.vpx", gtf_std_vpx)
+                zf.writestr("standard/Galactic Tank Force.vpx", gtf_std_vpx)
+                zf.writestr("2-screen/gtf.directb2s", b"SUB_2S")
+                zf.writestr("3-screen/gtf.directb2s", b"SUB_3S")
+            sub_items, _ = classify_staged_paths(
+                [sub_zip], staging_root=mv_var_root / "stage_sub"
+            )
+            sub_by_key = {(it.archive_subpath, it.display_name): it for it in sub_items}
+            assert sub_by_key[("2-screen", "gtf.directb2s")].enabled is False
+            assert sub_by_key[("3-screen", "gtf.directb2s")].enabled is True
+            assert sub_by_key[("standard", "Galactic Tank Force.vpx")].enabled is True
+            assert sub_by_key[("vr only", "Galactic Tank Force VR.vpx")].enabled is False
+            # Enabling both VPX items triggers duplicate target block
+            sub_by_key[("vr only", "Galactic Tank Force VR.vpx")].enabled = True
+            sub_dup_plan = plan_table_install(
+                mv_var_dest,
+                sub_items,
+                folder_name="Galactic Tank Force Sub",
+                update_popper=False,
+            )
+            assert sub_dup_plan["blocked_by_duplicate_targets"] is True, sub_dup_plan
     print("self-test passed")
     return 0
