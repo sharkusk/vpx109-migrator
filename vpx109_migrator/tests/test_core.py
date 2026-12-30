@@ -8429,5 +8429,57 @@ def run_self_test() -> int:
         assert b_norm_items[0]["old_folder"] == "The Beatles (Stern 2018)"
         assert b_norm_items[0]["new_folder"] == "Beatles, The (Stern 2018)"
 
+        # 44e. Aliased PuP-Pack folder (e.g. AC/DC LUCI pupvideos/acd_170hc -> pupvideos/acd_170h):
+        #      Manage 10.9 detects mismatch & 1-click fixes it, and sync_rom_alias_assets renames it.
+        acdc_tables = u_root / "acdc_pup_alias_tables"
+        acdc_dir = acdc_tables / "AC-DC LUCI (Stern 2013)"
+        (acdc_dir / "pinmame" / "roms").mkdir(parents=True)
+        (acdc_dir / "pupvideos" / "acd_170hc").mkdir(parents=True)
+        (acdc_dir / "pupvideos" / "acd_170hc" / "screens.pup").write_text(
+            "ScreenNum,ScreenDes,PlayList,PlayFile,Loopit,Active,Priority,CustomPos\r\n"
+            "2,Backglass,Music,song.mp4,1,ForceOn,,\r\n",
+            encoding="utf-8",
+        )
+        (acdc_dir / "pupvideos" / "acd_170hc" / "triggers.pup").write_text(
+            "ID,Active,Descript,Trigger,ScreenNum,PlayList,PlayFile,Volume,Priority,Length,Counter,RestSeconds,Loop,Defaults\r\n"
+            "1,1,Song 1,S1,2,Music,song.mp4,80,1,,,,0,0\r\n",
+            encoding="utf-8",
+        )
+        # Also place a synthetic FullDMD folder at pupvideos/acd_170h to ensure it gets replaced cleanly
+        (acdc_dir / "pupvideos" / "acd_170h").mkdir(parents=True)
+        (acdc_dir / "pupvideos" / "acd_170h" / ".vpx109-fulldmd-pup").write_text("synthetic\n", encoding="utf-8")
+        (acdc_dir / "pinmame" / "roms" / "acd_170hc.zip").write_bytes(b"PK\x05\x06" + b"\x00" * 18)
+        (acdc_dir / "pinmame" / "alias.txt").write_text("acd_170h,acd_170hc\r\n", encoding="utf-8")
+        (acdc_dir / "AC-DC LUCI (Stern 2013).vpx").write_bytes(
+            build_compound_file(
+                {"GameStg": {"GameData": b'ExecuteGlobal GetTextFile("sam.vbs")\r\nConst cGameName = "acd_170h"\r\n'}}
+            )
+        )
+        acdc_ctx = build_manage109_context(acdc_tables)
+        acdc_scanned = scan_109_tables(acdc_tables, acdc_ctx)
+        assert len(acdc_scanned) == 1
+        acdc_tbl = acdc_scanned[0]
+        assert acdc_tbl.needs_attention is True, acdc_tbl
+        assert "pupvideos/acd_170hc/" in acdc_tbl.attention_reason or any(
+            "pupvideos/acd_170hc/" in d for d in acdc_tbl.fix_details
+        ), (acdc_tbl.attention_reason, acdc_tbl.fix_details)
+        acdc_plans = plan_109_display_actions(acdc_scanned, acdc_ctx, fulldmd_mode="keep")
+        acdc_exec = execute_109_plans(acdc_plans, dry_run=False)
+        assert acdc_exec["counts"]["failed"] == 0, acdc_exec
+        assert (acdc_dir / "pupvideos" / "acd_170h" / "triggers.pup").is_file()
+        assert not (acdc_dir / "pupvideos" / "acd_170hc").exists()
+        assert not (acdc_dir / "pupvideos" / "acd_170h" / ".vpx109-fulldmd-pup").exists()
+
+        # Verify sync_rom_alias_assets directly renames pupvideos/<rhs> -> pupvideos/<lhs>
+        from ..installer import sync_rom_alias_assets
+
+        acdc_dir2 = u_root / "acdc_sync_direct"
+        (acdc_dir2 / "pupvideos" / "acd_170hc").mkdir(parents=True)
+        (acdc_dir2 / "pupvideos" / "acd_170hc" / "screens.pup").write_text("S\r\n", encoding="utf-8")
+        synced_pup = sync_rom_alias_assets(acdc_dir2, "acd_170h", "acd_170hc")
+        assert any("pupvideos/acd_170h/" in s for s in synced_pup), synced_pup
+        assert (acdc_dir2 / "pupvideos" / "acd_170h" / "screens.pup").is_file()
+        assert not (acdc_dir2 / "pupvideos" / "acd_170hc").exists()
+
     print("self-test passed")
     return 0

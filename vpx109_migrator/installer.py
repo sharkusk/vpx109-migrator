@@ -28,6 +28,7 @@ from .discovery import (
 from .executor import hardlink_execution_issue
 from .manage109 import build_manage109_context, execute_109_plans, plan_109_display_actions, scan_109_tables
 from .media_sync import SYNC_SLOTS
+from .pup import FULLDMD_PUP_MARKER
 from .models import (
     AUDIO_EXT,
     B2SPRO_DISPLAYS_SUFFIX,
@@ -1519,13 +1520,14 @@ def _remove_alias_lhs(alias_path: Path, lhs_rom: str) -> bool:
 
 
 def sync_rom_alias_assets(dest_dir: Path, script_rom: str, target_rom: str) -> list[str]:
-    """Mirror colorization (Serum/VNI), NVRAM, CFG, and AltSound from ``target_rom`` to ``script_rom``.
+    """Mirror colorization (Serum/VNI), NVRAM, CFG, AltSound, and PuP-Pack from ``target_rom`` to ``script_rom``.
 
     VPX 10.9's ``libpinmame`` loads ``pinmame/roms/<target_rom>.zip`` via ``alias.txt``
     (``<script_rom>,<target_rom>``), but still broadcasts ``gameId = "pinmame::<script_rom>"``
-    to VNI/Serum/AltSound plugins and saves NVRAM/CFG under ``<script_rom>``. Mirroring
-    existing ``<target_rom>`` assets non-destructively under ``<script_rom>`` ensures
-    colorized DMDs and high scores work immediately without modifying the ``.vpx`` script.
+    to VNI/Serum/AltSound/PuP plugins and saves NVRAM/CFG under ``<script_rom>``. Mirroring
+    existing ``<target_rom>`` assets (and renaming an aliased ``pupvideos/<target_rom>/`` pack
+    in place) ensures colorized DMDs, high scores, and PuP-Pack music/videos work immediately
+    without modifying the ``.vpx`` script.
     """
 
     lhs = (script_rom or "").strip()
@@ -1658,6 +1660,30 @@ def sync_rom_alias_assets(dest_dir: Path, script_rom: str, target_rom: str) -> l
             dst_as = as_root / lhs
             _copy_dir_tree_atomic(src_as, dst_as)
             mirrored.append(f"altsound/{lhs}/")
+
+    # 5) PuP-Pack (pupvideos/<rhs>/ -> pupvideos/<lhs>/ via instant in-place rename;
+    #    replaces a synthetic migrator FullDMD folder at <lhs> if one was generated)
+    pup_root = _find_child_ci(dest_dir, "pupvideos", want_dir=True)
+    if pup_root is not None:
+        src_pup = _find_child_ci(pup_root, rhs, want_dir=True)
+        if src_pup is not None and _find_child_ci(src_pup, FULLDMD_PUP_MARKER, want_dir=False) is None:
+            dst_pup_existing = _find_child_ci(pup_root, lhs, want_dir=True)
+            dst_pup = pup_root / lhs
+            if dst_pup_existing is None:
+                try:
+                    src_pup.rename(dst_pup)
+                    mirrored.append(f"pupvideos/{lhs}/ (renamed from {src_pup.name}/)")
+                except OSError:
+                    pass
+            elif _find_child_ci(dst_pup_existing, FULLDMD_PUP_MARKER, want_dir=False) is not None:
+                try:
+                    shutil.rmtree(dst_pup_existing)
+                    src_pup.rename(dst_pup)
+                    mirrored.append(
+                        f"pupvideos/{lhs}/ (renamed from {src_pup.name}/, replaced synthetic FullDMD)"
+                    )
+                except OSError:
+                    pass
 
     return mirrored
 

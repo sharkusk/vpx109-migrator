@@ -2284,6 +2284,10 @@ def scan_109_tables(
             attention_reason = ""
             fix_details.clear()
 
+        rom_alias_lhs, rom_alias_target, rom_variant_candidates, rom_variant_offer = _inspect_table_rom_alias(
+            table_dir, rom, info_meta
+        )
+
         if uses_vpinmame and rom:
             alias_tgt, need_alias_txt, need_tgt_zip = _builtin_alias_status(table_dir, rom)
             if alias_tgt and (need_alias_txt or need_tgt_zip):
@@ -2302,6 +2306,15 @@ def scan_109_tables(
                 _flag_fix(
                     f"ROM '{rom}' needs pinmame/alias.txt -> '{alias_tgt}' for VPX 10.9 PinMAME",
                     *alias_details,
+                )
+
+            pup_alias_hit = _aliased_pup_mismatch(table_dir, rom, rom_alias_target)
+            if pup_alias_hit is not None:
+                src_pup_dir, _, replace_synth = pup_alias_hit
+                synth_note = " (replacing synthetic FullDMD folder)" if replace_synth else ""
+                _flag_fix(
+                    f"PuP-Pack folder 'pupvideos/{src_pup_dir.name}/' does not match script ROM '{rom}'",
+                    f"Rename pupvideos/{src_pup_dir.name}/ -> pupvideos/{rom}/{synth_note} so VPX 10.9's PuP plugin loads this table's PuP-Pack and songs when aliased via pinmame/alias.txt.",
                 )
 
         if has_pac_only:
@@ -2368,9 +2381,6 @@ def scan_109_tables(
                     "rect": [pup_rect[0], pup_rect[1], pup_rect[2], pup_rect[3]],
                 }
 
-        rom_alias_lhs, rom_alias_target, rom_variant_candidates, rom_variant_offer = _inspect_table_rom_alias(
-            table_dir, rom, info_meta
-        )
         tbl_obj = Table109Status(
             stem=stem,
             table_dir=table_dir,
@@ -2583,6 +2593,38 @@ def scan_109_tables(
         stats_out["force_full"] = 1 if force_full else 0
 
     return results
+
+
+def _aliased_pup_mismatch(
+    table_dir: Path,
+    rom: str,
+    alias_target: str,
+) -> tuple[Path, Path, bool] | None:
+    """Detect a real ``pupvideos/<alias_target>/`` pack stranded under an aliased ROM name.
+
+    VPX 10.9's ``libpinmame`` broadcasts the script ROM name (``rom``) to the PuP plugin
+    even when ``pinmame/alias.txt`` maps ``rom,alias_target``. Returns
+    ``(src_pup_dir, dst_pup_dir, replace_synthetic)`` when ``pupvideos/<alias_target>/``
+    should be renamed to ``pupvideos/<rom>/``.
+    """
+    lhs = (rom or "").strip()
+    rhs = (alias_target or "").strip()
+    if not lhs or not rhs or lhs.casefold() == rhs.casefold():
+        return None
+    pup_root = _find_child_ci(table_dir, "pupvideos", want_dir=True)
+    if pup_root is None or not pup_root.is_dir():
+        return None
+    src_pup = _find_child_ci(pup_root, rhs, want_dir=True)
+    if src_pup is None or not src_pup.is_dir():
+        return None
+    if _find_child_ci(src_pup, FULLDMD_PUP_MARKER, want_dir=False) is not None:
+        return None
+    dst_existing = _find_child_ci(pup_root, lhs, want_dir=True)
+    if dst_existing is None:
+        return (src_pup, pup_root / lhs, False)
+    if _find_child_ci(dst_existing, FULLDMD_PUP_MARKER, want_dir=False) is not None:
+        return (src_pup, dst_existing, True)
+    return None
 
 
 def _builtin_alias_status(table_dir: Path, rom: str) -> tuple[str | None, bool, bool]:
@@ -2838,6 +2880,28 @@ def plan_109_display_actions(
                             f"copied from {old_zip.name} for PinMAME alias {alias_tgt}",
                         )
                     )
+            pup_alias_hit = _aliased_pup_mismatch(tdir, tbl.rom, tbl.rom_alias_target)
+            if pup_alias_hit is not None:
+                src_pup_dir, dst_pup_dir, replace_synth = pup_alias_hit
+                if replace_synth:
+                    plan.transfers.append(
+                        Transfer(
+                            "REMOVE",
+                            None,
+                            dst_pup_dir,
+                            "pup_fulldmd_cleanup",
+                            f"remove synthetic FullDMD folder pupvideos/{dst_pup_dir.name}/ replaced by real PuP-Pack",
+                        )
+                    )
+                plan.transfers.append(
+                    Transfer(
+                        "MOVE",
+                        src_pup_dir,
+                        src_pup_dir.parent / tbl.rom,
+                        "pup",
+                        f"rename aliased PuP-Pack pupvideos/{src_pup_dir.name}/ -> pupvideos/{tbl.rom}/ for VPX 10.9",
+                    )
+                )
         cstem = tbl.companion_stem or tbl.stem
         cw, ch, dx, dy, dw, dh = _read_existing_cutout(tdir, cstem, tbl.rom, tbl.pup_dir, ctx)
         cutout = (dx, dy, dw, dh)
