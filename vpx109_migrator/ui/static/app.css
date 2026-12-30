@@ -760,6 +760,17 @@
   .inst-comp-list {
     display:flex; flex-direction:column; gap:5px; max-height:210px; overflow-y:auto;
   }
+  .inst-ws-header {
+    display:flex; justify-content:space-between; align-items:flex-start; gap:10px;
+    flex-wrap:nowrap; margin-bottom:8px;
+  }
+  .inst-mode-header {
+    flex:1 1 auto; min-width:0; display:flex; flex-wrap:wrap; align-items:center;
+    gap:6px 8px; overflow-wrap:anywhere;
+  }
+  .inst-ws-header-actions {
+    flex:0 0 auto; display:flex; align-items:center; gap:6px; white-space:nowrap;
+  }
   .inst-complete-card {
     background:rgba(63,185,80,.10); border:1px solid rgba(63,185,80,.42); border-radius:8px;
     padding:12px 14px; margin-bottom:10px; display:flex; flex-direction:column; gap:8px; font-size:12.5px;

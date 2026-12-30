@@ -490,12 +490,15 @@
     </section>
 
     <section class="panel inst-workspace" id="inst-workspace-pane">
-      <div class="panel-header" style="margin-bottom:8px;">
-        <div id="inst-mode-header" class="row" style="gap:8px;">
+      <div class="inst-ws-header">
+        <div id="inst-mode-header" class="inst-mode-header">
           <span class="badge b-popper">New Table Install</span>
           <span class="muted" style="font-size:12.5px;">Stage a VPS release or local files below.</span>
         </div>
-        <button id="btn-inst-clear" type="button" class="btn-sm">Clear / Cancel Session</button>
+        <div class="inst-ws-header-actions">
+          <button id="btn-inst-mode-new-copy" type="button" class="btn-sm" style="display:none;">Install as New Copy</button>
+          <button id="btn-inst-clear" type="button" class="btn-sm">Clear / Cancel Session</button>
+        </div>
       </div>
 
       <div id="inst-complete-card" class="inst-complete-card" style="display:none;"></div>

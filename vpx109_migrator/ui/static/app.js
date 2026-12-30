@@ -7865,19 +7865,34 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
   function renderInstallModeHeader() {
     const el = document.getElementById('inst-mode-header');
     const fnEl = document.getElementById('inst-folder-name');
+    const newCopyBtn = document.getElementById('btn-inst-mode-new-copy');
+    const clearBtn = document.getElementById('btn-inst-clear');
+    const isCompleted = Boolean(instState.last_completed);
+    const isUpg = Boolean(instState.mode === 'upgrade' && instState.existing_folder);
     if (fnEl) {
-      const isUpg = Boolean(instState.mode === 'upgrade' && instState.existing_folder);
-      fnEl.readOnly = isUpg;
-      fnEl.title = isUpg
-        ? 'Locked to existing table folder while upgrading — click "Install as New Copy Instead" to install into a new folder'
+      fnEl.readOnly = isUpg && !isCompleted;
+      fnEl.title = (isUpg && !isCompleted)
+        ? 'Locked to existing table folder while upgrading — click "Install as New Copy" to install into a new folder'
         : '';
     }
+    if (newCopyBtn) {
+      newCopyBtn.style.display = (isUpg && !isCompleted) ? '' : 'none';
+    }
+    if (clearBtn) {
+      clearBtn.textContent = isCompleted ? 'Done' : 'Clear / Cancel Session';
+      clearBtn.classList.toggle('btn-ok', isCompleted);
+      clearBtn.title = isCompleted
+        ? 'Finish and clear completed session'
+        : 'Clear staged files and cancel the current session';
+    }
     if (!el) return;
-    if (instState.mode === 'upgrade' && instState.existing_folder) {
-      el.innerHTML = `<span class="badge b-warn">Upgrading: ${esc(instState.existing_folder)}</span><span class="muted" style="font-size:12px;">Existing ROMs, NVRAM, .pov &amp; .ini are preserved.</span><button id="btn-inst-mode-new-copy" type="button" class="btn-sm" style="margin-left:auto;">Install as New Copy Instead</button>`;
-      el.querySelector('#btn-inst-mode-new-copy')?.addEventListener('click', () => {
-        switchInstallToNewCopy();
-      });
+    if (isCompleted) {
+      const done = instState.last_completed || {};
+      const doneFolder = done.folder_name || instState.existing_folder || '';
+      const lbl = done.is_upgrade ? 'Upgraded' : 'Installed';
+      el.innerHTML = `<span class="badge b-ok">${lbl}${doneFolder ? `: ${esc(doneFolder)}` : ''}</span>`;
+    } else if (isUpg) {
+      el.innerHTML = `<span class="badge b-warn">Upgrading: ${esc(instState.existing_folder)}</span><span class="muted" style="font-size:12px;">Existing ROMs, NVRAM, .pov &amp; .ini are preserved.</span>`;
     } else if (instState.vps_game) {
       el.innerHTML = `<span class="badge b-popper">New Table Install</span><span class="muted" style="font-size:12px;">${esc(instState.vps_game.name || '')}</span>`;
     } else {
@@ -9399,6 +9414,7 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
       applyInstallSessionData(res);
     } catch (_e) {}
   });
+  document.getElementById('btn-inst-mode-new-copy')?.addEventListener('click', () => switchInstallToNewCopy());
   document.getElementById('btn-inst-clear')?.addEventListener('click', () => resetInstallWorkspace(true));
   document.getElementById('btn-inst-watch-toggle')?.addEventListener('click', async () => {
     const nextWatch = !instState.watching;
@@ -9456,6 +9472,7 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
       instState.vpu_patch_info = null;
       instState.folder_collision = null;
       renderInstallCompleteCard(r);
+      renderInstallModeHeader();
       renderInstallVpuBanner();
       renderInstallStagedTable();
       renderInstallCollisionBanner();
