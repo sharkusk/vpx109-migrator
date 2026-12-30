@@ -18,6 +18,7 @@
     'source_popper_media',
     'central_rom_dir',
     'downloads_dir',
+    'import_archive_dir',
     'report',
   ]);
 
@@ -69,6 +70,7 @@
       popper_media: 'set-source_popper_media',
       central_rom_dir: 'path-central_rom_dir',
       downloads_dir: 'path-downloads_dir',
+      import_archive_dir: 'path-import_archive_dir',
       report: 'path-report',
     };
     const mappedId = idMap[key];
@@ -88,6 +90,20 @@
 
   function getEffectiveDownloadsDir() {
     return getSettingPath('downloads_dir') || String((appState && appState.default_downloads_dir) || '').trim();
+  }
+
+  function getEffectiveImportArchiveDir() {
+    const explicit = getSettingPath('import_archive_dir');
+    if (explicit) return explicit;
+    const dl = getEffectiveDownloadsDir();
+    if (!dl) return '';
+    const sep = (dl.includes('\\') && !dl.includes('/')) ? '\\' : '/';
+    return dl.replace(/[\\/]+$/, '') + sep + '_imported_archive';
+  }
+
+  function normalizeImportedFilesAction(raw) {
+    const v = String(raw || '').trim().toLowerCase();
+    return (v === 'archive' || v === 'delete' || v === 'keep') ? v : 'keep';
   }
 
   function getCabinetProfile() {
@@ -151,10 +167,14 @@
     setVal('set-source_popper_media', p.source_popper_media);
     setVal('path-central_rom_dir', p.central_rom_dir);
     setVal('path-downloads_dir', p.downloads_dir);
+    setVal('path-import_archive_dir', p.import_archive_dir);
     setVal('path-report', p.report);
     const dlInp = document.getElementById('path-downloads_dir');
     if (dlInp) {
       dlInp.placeholder = (appState && appState.default_downloads_dir) || 'Downloads folder';
+    }
+    if (typeof updateInstallImportedActionHint === 'function') {
+      updateInstallImportedActionHint();
     }
     renderPathFields(meta || (appState && appState.path_meta) || {}, p, true);
     updatePathStatusBadges(meta || (appState && appState.path_meta) || {}, p);
@@ -214,6 +234,7 @@
       source_popper_media: getSettingPath('source_popper_media'),
       central_rom_dir: getSettingPath('central_rom_dir'),
       downloads_dir: getSettingPath('downloads_dir'),
+      import_archive_dir: getSettingPath('import_archive_dir'),
       report: getSettingPath('report'),
     };
     document.querySelectorAll('#paths-grid input[data-path-key]').forEach(inp => {
@@ -418,6 +439,7 @@
       html_report: Boolean((document.getElementById('opt-html_report') || {}).checked ?? true),
       vps_sync_fields: getSettingsVpsSyncFields(),
       vps_fill_blank_only: Boolean((document.getElementById('opt-vps_fill_blank_only') || {}).checked),
+      imported_files_action: normalizeImportedFilesAction((document.getElementById('opt-imported_files_action') || {}).value),
     };
   }
 
@@ -472,6 +494,16 @@
     const syncFields = ('vps_sync_fields' in o) ? normalizeVpsSyncFields(o.vps_sync_fields) : [...VPS_META_DEFAULT_KEYS];
     const fillBlank = ('vps_fill_blank_only' in o) ? Boolean(o.vps_fill_blank_only) : false;
     setSettingsVpsSyncFields(syncFields, fillBlank);
+    const impAct = normalizeImportedFilesAction(o.imported_files_action);
+    const impActEl = document.getElementById('opt-imported_files_action');
+    if (impActEl) impActEl.value = impAct;
+    if (typeof instState !== 'undefined' && !instState.imported_action_override) {
+      const instImpEl = document.getElementById('inst-imported-action');
+      if (instImpEl) instImpEl.value = impAct;
+      if (typeof updateInstallImportedActionHint === 'function') {
+        updateInstallImportedActionHint();
+      }
+    }
     syncDependentScanOptions();
     renderMediaHardlinkIssue(appState);
     refreshTabSummaries();
@@ -578,6 +610,10 @@
       const defDl = String((appState && appState.default_downloads_dir) || '').trim();
       if (defDl) return defDl;
       fallbacks = ['path-dest_tables', 'scan_root'];
+    } else if (targetKey === 'path-import_archive_dir' || targetKey === 'import_archive_dir') {
+      const effDl = getEffectiveDownloadsDir();
+      if (effDl) return effDl;
+      fallbacks = ['path-downloads_dir', 'path-dest_tables', 'scan_root'];
     } else if (targetKey === 'path-vpx109_exe' || targetKey === 'vpx109_exe') {
       fallbacks = ['path-dest_tables', 'scan_root', 'source_vpx'];
     }
@@ -1470,6 +1506,7 @@
           <div class="modal-asset-list">
             ${elig.map(it => {
               const db = (retPop && it.has_popper_108) ? ' <span class="badge b-popper">remove 10.8 Popper row</span>' : '';
+              const noteBadge = it.note ? ` <span class="badge b-ok">${esc(it.note)}</span>` : '';
               const items = (it.items && it.items.length)
                 ? it.items
                 : (it.files || []).map(fn => ({ name: fn, rel: fn, kind: 'file', size: '' }));
@@ -1481,7 +1518,7 @@
               const sh = (it.kept_shared && it.kept_shared.length)
                 ? `<div class="muted" style="font-size:11.5px; margin-top:4px;">Kept shared in 10.8: ${it.kept_shared.map(x => `<code>${esc(x)}</code>`).join(', ')}</div>`
                 : '';
-              return `<details class="modal-asset-item"><summary><strong>${esc(it.stem)}</strong> &mdash; ${it.file_count} item(s), ${esc(it.size)}${db}</summary><ul class="xfer-list">${filesLi}</ul>${sh}</details>`;
+              return `<details class="modal-asset-item"><summary><strong>${esc(it.stem)}</strong> &mdash; ${it.file_count} item(s), ${esc(it.size)}${noteBadge}${db}</summary><ul class="xfer-list">${filesLi}</ul>${sh}</details>`;
             }).join('')}
           </div>
         `
@@ -1931,6 +1968,9 @@
         return;
       }
       markSettingsDirty(true);
+      if (t.id === 'path-import_archive_dir' || t.id === 'path-downloads_dir') {
+        updateInstallImportedActionHint();
+      }
     });
     settingsTabEl.addEventListener('change', (ev) => {
       const t = ev.target;
@@ -1940,11 +1980,22 @@
         return;
       }
       markSettingsDirty(true);
+      if (t.id === 'path-import_archive_dir' || t.id === 'path-downloads_dir') {
+        updateInstallImportedActionHint();
+      }
       if (t.closest('#settings-shared-paths-panel') || t.closest('#settings-108-details')) {
         refreshPathStatuses();
       }
     });
   }
+  document.getElementById('opt-imported_files_action')?.addEventListener('change', (ev) => {
+    markSettingsDirty(true);
+    if (!instState.imported_action_override) {
+      const instSel = document.getElementById('inst-imported-action');
+      if (instSel) instSel.value = normalizeImportedFilesAction(ev.currentTarget.value);
+      updateInstallImportedActionHint();
+    }
+  });
 
   async function runSettingsDiscover(scanRootVal, successMsg) {
     hideBanner();
@@ -7118,8 +7169,30 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
     folder_touched: false,
     folder_collision: null,
     last_plan: null,
+    imported_action_override: false,
+    import_archive_dir: '',
   };
   let instFolderCheckTimer = null;
+
+  function getInstallImportedAction() {
+    const sel = document.getElementById('inst-imported-action');
+    if (sel) return normalizeImportedFilesAction(sel.value);
+    return normalizeImportedFilesAction(collectOptions().imported_files_action);
+  }
+
+  function updateInstallImportedActionHint() {
+    const hintEl = document.getElementById('inst-imported-action-hint');
+    if (!hintEl) return;
+    const act = getInstallImportedAction();
+    if (act === 'archive') {
+      const archDir = getEffectiveImportArchiveDir() || instState.import_archive_dir || '<Downloads>/_imported_archive';
+      hintEl.textContent = '\u2192 ' + archDir;
+    } else if (act === 'delete') {
+      hintEl.textContent = 'Deletes staged source file(s)/archive(s) after install succeeds';
+    } else {
+      hintEl.textContent = '';
+    }
+  }
 
   function syncInstallPopperToggle() {
     const popChk = document.getElementById('inst-update-popper');
@@ -7310,6 +7383,30 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
     const archHtml = archivedList.length
       ? `<div class="muted" style="font-size:12px;"><strong>Archived previous .vpx:</strong> ${archivedList.map((p) => `<code>${esc(p)}</code>`).join(', ')}</div>`
       : '';
+    const cleanedImports = Array.isArray(r.cleaned_imports) ? r.cleaned_imports : [];
+    const okCleanups = cleanedImports.filter((c) => c && c.ok !== false);
+    const failCleanups = cleanedImports.filter((c) => c && c.ok === false);
+    const archOk = okCleanups.filter((c) => String(c.action || '').toUpperCase() === 'ARCHIVE_IMPORT');
+    const delOk = okCleanups.filter((c) => String(c.action || '').toUpperCase() === 'DELETE_IMPORT');
+    const cleanupParts = [];
+    if (archOk.length) {
+      const firstDest = String(archOk[0].dest || '');
+      const destDir = firstDest ? firstDest.replace(/[\\/][^\\/]+$/, '') : (r.import_archive_dir || getEffectiveImportArchiveDir());
+      cleanupParts.push(
+        destDir
+          ? `Archived ${archOk.length} imported file(s) to <code>${esc(destDir)}</code>`
+          : `Archived ${archOk.length} imported file(s)`
+      );
+    }
+    if (delOk.length) {
+      cleanupParts.push(`Deleted ${delOk.length} imported file(s)`);
+    }
+    const cleanedHtml = cleanupParts.length
+      ? `<div class="muted" style="font-size:12px;"><strong>Imported files cleanup:</strong> ${cleanupParts.join('; ')}</div>`
+      : '';
+    const cleanedFailHtml = failCleanups.length
+      ? `<div class="insp-alert" style="margin:0;"><strong>Imported files cleanup errors (${failCleanups.length}):</strong><ul>${failCleanups.map((c) => `<li><code>${esc(c.source || '')}</code>: ${esc(c.error || 'Cleanup failed')}</li>`).join('')}</ul></div>`
+      : '';
     const warnHtml = warns.length
       ? `<div class="insp-alert" style="margin:0;"><strong>Warnings:</strong><ul>${warns.map((w) => `<li>${esc(w)}</li>`).join('')}</ul></div>`
       : '';
@@ -7327,6 +7424,8 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
         <div><strong>Popper DB:</strong> ${esc(popTxt)}</div>
       </div>
       ${archHtml}
+      ${cleanedHtml}
+      ${cleanedFailHtml}
       ${warnHtml}
       <div class="row" style="justify-content:flex-end; gap:8px; flex-wrap:wrap;">
         <button type="button" class="btn-ok btn-sm" id="btn-inst-done-play" title="${esc((appState && appState.vpx109_exe) ? `Launch in VPX 10.9 (${appState.vpx109_exe})` : 'Launch in VPX 10.9 (configure VPinballX_BGFX64.exe in Settings if not auto-detected)')}">&#9654; Play in VPX 10.9</button>
@@ -7385,12 +7484,16 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
     instState.folder_touched = false;
     instState.folder_collision = null;
     instState.last_plan = null;
+    instState.imported_action_override = false;
     const fnEl = document.getElementById('inst-folder-name');
     if (fnEl) fnEl.value = '';
     const presChk = document.getElementById('inst-preserve-rom');
     if (presChk) presChk.checked = true;
     const aliasInp = document.getElementById('inst-rom-alias-target');
     if (aliasInp) aliasInp.value = '';
+    const impSel = document.getElementById('inst-imported-action');
+    if (impSel) impSel.value = normalizeImportedFilesAction(collectOptions().imported_files_action);
+    updateInstallImportedActionHint();
     renderInstallCompleteCard(null);
     renderInstallModeHeader();
     renderInstallVpsDetail();
@@ -7415,6 +7518,14 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
     if (s.downloads_dir) {
       refreshTabSummaries();
     }
+    if (s.import_archive_dir !== undefined) {
+      instState.import_archive_dir = s.import_archive_dir || '';
+    }
+    if (s.imported_files_action !== undefined) {
+      const impSel = document.getElementById('inst-imported-action');
+      if (impSel) impSel.value = normalizeImportedFilesAction(s.imported_files_action);
+    }
+    updateInstallImportedActionHint();
     if ('has_7zip' in s || 'sevenzip' in s || 'extractor' in s) {
       renderInstall7ZipBadge('has_7zip' in s ? s.has_7zip : (s.sevenzip ?? s.extractor));
     }
@@ -7777,6 +7888,8 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
           central_rom_dir: getEffectiveCentralRomDir(),
           library_sort_tables: Boolean(collectOptions().library_sort_tables),
           title_sort_style: getTitleSortStyle(),
+          imported_files_action: getInstallImportedAction(),
+          import_archive_dir: getSettingPath('import_archive_dir'),
         }),
       });
       applyInstallSessionData(res);
@@ -7823,12 +7936,16 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
     instState.rom_alias_target = '';
     instState.rom_variant_candidates = [];
     instState.preserve_rom_touched = false;
+    instState.imported_action_override = false;
     renderInstallCompleteCard(null);
     renderInstallCollisionBanner();
     const aliasInp = document.getElementById('inst-rom-alias-target');
     if (aliasInp) aliasInp.value = '';
     const fnEl = document.getElementById('inst-folder-name');
     if (fnEl) fnEl.value = folder;
+    const impSel = document.getElementById('inst-imported-action');
+    if (impSel) impSel.value = normalizeImportedFilesAction(collectOptions().imported_files_action);
+    updateInstallImportedActionHint();
     syncInstallPopperToggle();
     switchTab('install');
     const scrollTarget = document.getElementById('inst-workspace-pane') || document.getElementById('inst-select-pane');
@@ -7850,6 +7967,8 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
           central_rom_dir: getEffectiveCentralRomDir(),
           library_sort_tables: Boolean(collectOptions().library_sort_tables),
           title_sort_style: getTitleSortStyle(),
+          imported_files_action: getInstallImportedAction(),
+          import_archive_dir: getSettingPath('import_archive_dir'),
         }),
       });
       applyInstallSessionData(res);
@@ -8153,6 +8272,8 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
       update_popper: Boolean(document.getElementById('inst-update-popper')?.checked),
       sync_media_to_popper: Boolean(document.getElementById('inst-sync-popper-media')?.checked),
       popper_playlists: Array.from(instState.selected_playlists),
+      imported_files_action: getInstallImportedAction(),
+      import_archive_dir: getSettingPath('import_archive_dir'),
       items: instState.items.map((it) => ({
         id: it.id,
         enabled: it.enabled !== false,
@@ -8244,6 +8365,23 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
         }</div>`
       : '';
 
+    const cleanupActs = Array.isArray(p.import_cleanup_actions) ? p.import_cleanup_actions : [];
+    const cleanupHtml = cleanupActs.length
+      ? `<div style="margin-top:10px;"><strong>After Install &mdash; Imported Files Cleanup (${cleanupActs.length}):</strong></div>
+         <div style="max-height:20vh; overflow-y:auto;">
+           <ul class="xfer-list">${cleanupActs.map((ca) => {
+             const act = String(ca.action || '').toUpperCase();
+             const src = String(ca.source || '');
+             const srcName = src.split(/[\\/]/).filter(Boolean).pop() || src;
+             const noteHtml = ca.note ? ` <span class="muted">&mdash; ${esc(ca.note)}</span>` : '';
+             if (act === 'DELETE_IMPORT') {
+               return `<li><span class="act act-remove">DELETE</span> <code>${esc(src)}</code>${ca.is_dir ? ' <span class="muted">(folder)</span>' : ''}${noteHtml}</li>`;
+             }
+             return `<li><span class="act act-archive">ARCHIVE</span> <code title="${esc(src)}">${esc(srcName)}</code> &rarr; <code>${esc(ca.dest || '')}</code>${ca.is_dir ? ' <span class="muted">(folder)</span>' : ''}${noteHtml}</li>`;
+           }).join('')}</ul>
+         </div>`
+      : '';
+
     detEl.innerHTML = `
       ${collisionHtml}
       <div><strong>Table Folder:</strong> <code>${esc(p.folder_name || '')}</code> &middot; <strong>VPX:</strong> <code>${esc(p.vpx_filename || '')}</code>${p.rom ? ` &middot; <strong>ROM:</strong> <code>${esc(p.rom)}</code>` : ''}</div>
@@ -8253,6 +8391,7 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
       ${warnsHtml}
       <div style="margin-top:8px;"><strong>Planned Operations (${acts.length}):</strong></div>
       <div style="max-height:36vh; overflow-y:auto;">${actsHtml}</div>
+      ${cleanupHtml}
     `;
     if (goBtn) goBtn.disabled = Boolean(p.blocked_by_collision) || acts.length === 0;
   }
@@ -8353,7 +8492,21 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
           local_only: true,
           library_sort_tables: Boolean(collectOptions().library_sort_tables),
           title_sort_style: getTitleSortStyle(),
+          imported_files_action: getInstallImportedAction(),
+          import_archive_dir: getSettingPath('import_archive_dir'),
         }),
+      });
+      applyInstallSessionData(res);
+    } catch (_e) {}
+  });
+  document.getElementById('inst-imported-action')?.addEventListener('change', async (ev) => {
+    instState.imported_action_override = true;
+    const imported_files_action = normalizeImportedFilesAction(ev.currentTarget.value);
+    updateInstallImportedActionHint();
+    try {
+      const res = await api('/api/install/session/update', {
+        method: 'POST',
+        body: JSON.stringify({ imported_files_action }),
       });
       applyInstallSessionData(res);
     } catch (_e) {}

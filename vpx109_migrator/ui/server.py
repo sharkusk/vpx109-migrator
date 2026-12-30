@@ -850,6 +850,16 @@ def make_handler(state: MigratorAppState, shutdown_fn: Any) -> type[BaseHTTPRequ
                             if ("library_sort_tables" in body and body["library_sort_tables"] is not None)
                             else None
                         ),
+                        imported_files_action=(
+                            str(body["imported_files_action"])
+                            if ("imported_files_action" in body and body["imported_files_action"] is not None)
+                            else None
+                        ),
+                        import_archive_dir=(
+                            str(body["import_archive_dir"])
+                            if ("import_archive_dir" in body and body["import_archive_dir"] is not None)
+                            else None
+                        ),
                         paths=[str(p) for p in (paths_arg or [])],
                     )
                     self._send_json(res)
@@ -880,47 +890,50 @@ def make_handler(state: MigratorAppState, shutdown_fn: Any) -> type[BaseHTTPRequ
                             enabled=bool(body["enabled"]) if "enabled" in body else None,
                         )
                     else:
-                        with state.lock:
-                            sess = state.install_session
-                            if sess is not None:
-                                if "enable_all" in body:
-                                    en_val = bool(body["enable_all"])
-                                    for it in sess.get("staged_items") or []:
-                                        it.enabled = en_val
-                                if "base_vpx_override" in body:
-                                    sess["base_vpx_override"] = str(body.get("base_vpx_override") or "").strip()
-                                if "preserve_existing_rom" in body:
-                                    sess["preserve_existing_rom"] = bool(body["preserve_existing_rom"])
-                                    sess["last_plan"] = None
-                                if "rom_alias_target" in body:
-                                    sess["rom_alias_target"] = str(body.get("rom_alias_target") or "").strip()
-                                    sess["last_plan"] = None
-                                if "library_sort_tables" in body and body["library_sort_tables"] is not None:
-                                    sess["library_sort_tables"] = bool(body["library_sort_tables"])
-                                    sess["last_plan"] = None
-                                if "mode" in body:
-                                    m_val = str(body.get("mode") or "new").strip().casefold()
-                                    sess["mode"] = "upgrade" if m_val == "upgrade" else "new"
-                                    if sess["mode"] == "new" and "existing_folder" not in body:
-                                        sess["existing_folder"] = ""
-                                    sess["last_plan"] = None
-                                if "existing_folder" in body:
-                                    ef_val = str(body.get("existing_folder") or "").strip()
-                                    sess["existing_folder"] = ef_val
-                                    if ef_val:
-                                        sess["mode"] = "upgrade"
-                                        if "folder_name" not in body:
-                                            sess["folder_name"] = ef_val
-                                    elif sess.get("mode") == "upgrade" and "mode" not in body:
-                                        sess["mode"] = "new"
-                                    sess["last_plan"] = None
-                                if "folder_name" in body:
-                                    fn_val = str(body.get("folder_name") or "").strip()
-                                    sess["folder_name"] = fn_val
-                                    if sess.get("mode") == "upgrade" and fn_val and "existing_folder" not in body:
-                                        sess["existing_folder"] = fn_val
-                                    sess["last_plan"] = None
-                        res = state.install_session_status()
+                        res = state.install_session_update(
+                            enable_all=bool(body["enable_all"]) if "enable_all" in body else None,
+                            base_vpx_override=(
+                                str(body.get("base_vpx_override") or "")
+                                if "base_vpx_override" in body
+                                else None
+                            ),
+                            preserve_existing_rom=(
+                                bool(body["preserve_existing_rom"])
+                                if "preserve_existing_rom" in body
+                                else None
+                            ),
+                            rom_alias_target=(
+                                str(body.get("rom_alias_target") or "")
+                                if "rom_alias_target" in body
+                                else None
+                            ),
+                            library_sort_tables=(
+                                bool(body["library_sort_tables"])
+                                if ("library_sort_tables" in body and body["library_sort_tables"] is not None)
+                                else None
+                            ),
+                            mode=(str(body.get("mode") or "new") if "mode" in body else None),
+                            existing_folder=(
+                                str(body.get("existing_folder") or "")
+                                if "existing_folder" in body
+                                else None
+                            ),
+                            folder_name=(
+                                str(body.get("folder_name") or "")
+                                if "folder_name" in body
+                                else None
+                            ),
+                            imported_files_action=(
+                                str(body["imported_files_action"])
+                                if ("imported_files_action" in body and body["imported_files_action"] is not None)
+                                else None
+                            ),
+                            import_archive_dir=(
+                                str(body["import_archive_dir"])
+                                if ("import_archive_dir" in body and body["import_archive_dir"] is not None)
+                                else None
+                            ),
+                        )
                     self._send_json(res)
                     return
                 if path == "/api/install/session/watch":
@@ -973,6 +986,16 @@ def make_handler(state: MigratorAppState, shutdown_fn: Any) -> type[BaseHTTPRequ
                             if ("hardlink_media" in body and body["hardlink_media"] is not None)
                             else None
                         ),
+                        imported_files_action=(
+                            str(body["imported_files_action"])
+                            if ("imported_files_action" in body and body["imported_files_action"] is not None)
+                            else None
+                        ),
+                        import_archive_dir=(
+                            str(body["import_archive_dir"])
+                            if ("import_archive_dir" in body and body["import_archive_dir"] is not None)
+                            else None
+                        ),
                     )
                     self._send_json(res)
                     return
@@ -1019,6 +1042,16 @@ def make_handler(state: MigratorAppState, shutdown_fn: Any) -> type[BaseHTTPRequ
                         hardlink_media=(
                             bool(body["hardlink_media"])
                             if ("hardlink_media" in body and body["hardlink_media"] is not None)
+                            else None
+                        ),
+                        imported_files_action=(
+                            str(body["imported_files_action"])
+                            if ("imported_files_action" in body and body["imported_files_action"] is not None)
+                            else None
+                        ),
+                        import_archive_dir=(
+                            str(body["import_archive_dir"])
+                            if ("import_archive_dir" in body and body["import_archive_dir"] is not None)
                             else None
                         ),
                     )

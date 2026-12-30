@@ -102,6 +102,7 @@ from ..installer import (
     execute_table_install,
     extract_folder_variant_suffix,
     list_rom_variant_candidates,
+    normalize_imported_files_action,
     plan_table_install,
     resolve_central_roms,
     suggest_folder_name,
@@ -2166,6 +2167,80 @@ def run_self_test() -> int:
         assert rp_move.retired_count == 1 and not rp_pup.exists() and rp_move.batch_dir is not None
         restore_retired_table(rp_move.batch_dir, "PupRetire", popper_db=None, dest_tables=rp_dest)
         assert (rp_pup / "bg.mp4").is_file()
+
+        # 7c. Retiring 10.8 tables after upgrading (.vpx size change, new .vpx filename) or renaming in 10.9
+        ur_root = cabinet_path / "retire_upgraded_test"
+        ur_tables = ur_root / "Visual Pinball" / "Tables"
+        ur_dest = ur_root / "VP109" / "Tables"
+        ur_db = ur_root / "PinUPSystem" / "PUPDatabase.db"
+        ur_tables.mkdir(parents=True)
+        ur_dest.mkdir(parents=True)
+        ur_db.parent.mkdir(parents=True)
+        for nm, payload in (
+            ("24 (Stern 2009).vpx", b"old_24_vpx"),
+            ("Back to the Future (Data East 1990).vpx", b"old_bttf_vpx"),
+            ("The Addams Family (Bally 1992).vpx", b"old_taf_vpx"),
+            ("NotMigrated (Bally 1990).vpx", b"unmigrated_vpx"),
+        ):
+            (ur_tables / nm).write_bytes(payload)
+        # 1) Same filename, upgraded (different size)
+        (ur_dest / "24 (Stern 2009)").mkdir(parents=True)
+        (ur_dest / "24 (Stern 2009)" / "24 (Stern 2009).vpx").write_bytes(b"upgraded_24_vpx_much_larger")
+        # 2) Same folder, upgraded to new .vpx filename (old .vpx removed)
+        (ur_dest / "Back to the Future (Data East 1990)").mkdir(parents=True)
+        (ur_dest / "Back to the Future (Data East 1990)" / "Back To The Future (Data East 1990)_Bigus(MOD)2.3.vpx").write_bytes(b"upgraded_bttf_bigus")
+        # 3) Folder renamed via Library Sort in 10.9
+        (ur_dest / "Addams Family, The (Bally 1992)").mkdir(parents=True)
+        (ur_dest / "Addams Family, The (Bally 1992)" / "The Addams Family (Bally 1992).vpx").write_bytes(b"upgraded_taf")
+        # Seed Popper DB with 10.8 + upgraded 10.9 entries
+        uconn = sqlite3.connect(str(ur_db))
+        try:
+            uconn.executescript(
+                """
+                CREATE TABLE Emulators (EMUID INTEGER PRIMARY KEY, EmuName TEXT, DirGames TEXT, DirMedia TEXT, DirRoms TEXT, LaunchScript TEXT, KeepDisplays TEXT);
+                CREATE TABLE Games (GameID INTEGER PRIMARY KEY, EMUID INTEGER, GameName TEXT, GameFileName TEXT, GameDisplay TEXT, DateAdded TEXT);
+                CREATE TABLE GamesStats (GameID INTEGER, NumberPlays INTEGER, LastPlayed TEXT, TimePlayedSecs INTEGER);
+                """
+            )
+            uconn.execute("INSERT INTO Emulators VALUES (1, 'Visual Pinball X', ?, '', '', '', '')", (str(ur_tables),))
+            uconn.execute("INSERT INTO Emulators VALUES (2, 'Visual Pinball X 10.9', ?, '', '', '', '')", (str(ur_dest),))
+            uconn.execute("INSERT INTO Games VALUES (10, 1, '24 (Stern 2009)', '24 (Stern 2009).vpx', '24', '2024-01-01')")
+            uconn.execute("INSERT INTO Games VALUES (11, 1, 'Back to the Future (Data East 1990)', 'Back to the Future (Data East 1990).vpx', 'BTTF', '2024-01-01')")
+            uconn.execute("INSERT INTO Games VALUES (12, 1, 'The Addams Family (Bally 1992)', 'The Addams Family (Bally 1992).vpx', 'TAF', '2024-01-01')")
+            uconn.execute("INSERT INTO Games VALUES (20, 2, '24 (Stern 2009)', '24 (Stern 2009)\\24 (Stern 2009).vpx', '24', '2026-01-01')")
+            uconn.execute("INSERT INTO Games VALUES (21, 2, 'Back to the Future (Data East 1990)', 'Back to the Future (Data East 1990)\\Back To The Future (Data East 1990)_Bigus(MOD)2.3.vpx', 'BTTF', '2026-01-01')")
+            uconn.execute("INSERT INTO Games VALUES (22, 2, 'Addams Family, The (Bally 1992)', 'Addams Family, The (Bally 1992)\\The Addams Family (Bally 1992).vpx', 'TAF', '2026-01-01')")
+            uconn.commit()
+        finally:
+            uconn.close()
+        ur_args = build_parser().parse_args(["--source-vpx", str(ur_root / "Visual Pinball"), "--dest", str(ur_dest), "--no-media"])
+        ur_cab = Cabinet.open(ur_args)
+        ur_plans = [
+            analyze_table(ur_tables / nm, ur_cab, {})
+            for nm in (
+                "24 (Stern 2009).vpx",
+                "Back to the Future (Data East 1990).vpx",
+                "The Addams Family (Bally 1992).vpx",
+                "NotMigrated (Bally 1990).vpx",
+            )
+        ]
+        ur_ret = execute_retire_tables(
+            [p.stem for p in ur_plans],
+            ur_plans,
+            ur_cab,
+            popper_db=ur_db,
+            dry_run=True,
+        )
+        ur_by_stem = {it.stem: it for it in ur_ret.items}
+        assert ur_by_stem["24 (Stern 2009)"].eligible is True, ur_by_stem["24 (Stern 2009)"]
+        assert ur_by_stem["24 (Stern 2009)"].popper_109_game_id == 20, ur_by_stem["24 (Stern 2009)"]
+        assert "Upgraded in 10.9" in ur_by_stem["24 (Stern 2009)"].note
+        assert ur_by_stem["Back to the Future (Data East 1990)"].eligible is True, ur_by_stem["Back to the Future (Data East 1990)"]
+        assert ur_by_stem["Back to the Future (Data East 1990)"].popper_109_game_id == 21, ur_by_stem["Back to the Future (Data East 1990)"]
+        assert "_Bigus(MOD)2.3.vpx" in ur_by_stem["Back to the Future (Data East 1990)"].note
+        assert ur_by_stem["The Addams Family (Bally 1992)"].eligible is True, ur_by_stem["The Addams Family (Bally 1992)"]
+        assert ur_by_stem["The Addams Family (Bally 1992)"].popper_109_game_id == 22, ur_by_stem["The Addams Family (Bally 1992)"]
+        assert ur_by_stem["NotMigrated (Bally 1990)"].eligible is False, ur_by_stem["NotMigrated (Bally 1990)"]
 
         # 8. FullDMD pup-video mode: ROM + Menu .mp4 -> PuP-Pack + displays.pup + Priority.PUP=40;
         #    non-ROM / static PNG -> .nix fallback; never touches real PuP-Pack; marker-only cleanup
@@ -6899,5 +6974,139 @@ def run_self_test() -> int:
         assert (norm_dest / t_incomplete.name / "Raw_Messy_Filename_v1.vpx").is_file()
         assert (norm_dest / cc1_target / "CC_VPW.vpx").is_file()
         assert (norm_dest / cc2_target / "CC_VR.vpx").is_file()
+
+        # 36. Post-install cleanup of imported files (origin_path, archive + collision, delete, safety guard, INI round-trip)
+        assert normalize_imported_files_action("archive") == "archive"
+        assert normalize_imported_files_action(" DELETE ") == "delete"
+        assert normalize_imported_files_action("bogus") == "keep"
+        assert normalize_imported_files_action(None) == "keep"
+
+        with tempfile.TemporaryDirectory() as cl_tmp_dir:
+            cleanup_root = Path(cl_tmp_dir) / "import_cleanup_test"
+            cleanup_dl = cleanup_root / "downloads"
+            cleanup_arch = cleanup_root / "import_archive"
+            cleanup_dest = cleanup_root / "Tables109"
+            cleanup_roms = cleanup_root / "CentralRoms"
+            cleanup_dl.mkdir(parents=True, exist_ok=True)
+            cleanup_arch.mkdir(parents=True, exist_ok=True)
+            cleanup_dest.mkdir(parents=True, exist_ok=True)
+            cleanup_roms.mkdir(parents=True, exist_ok=True)
+
+            # INI round-trip for import_archive_dir and imported_files_action
+            cleanup_ini = cleanup_root / "cleanup_cfg.ini"
+            cleanup_ini.write_text(
+                render_config_ini(
+                    {},
+                    dest_tables=str(cleanup_dest),
+                    downloads_dir=str(cleanup_dl),
+                    import_archive_dir=str(cleanup_arch),
+                    imported_files_action="archive",
+                ),
+                encoding="utf-8",
+            )
+            loaded_cleanup_cfg = load_config_ini(cleanup_ini)
+            assert loaded_cleanup_cfg.paths.get("import_archive_dir") == str(cleanup_arch), loaded_cleanup_cfg.paths
+            assert loaded_cleanup_cfg.options.get("imported_files_action") == "archive", loaded_cleanup_cfg.options
+
+            # origin_path tracking + archive cleanup with filename collision preservation
+            cl_vpx_bytes = build_compound_file(
+                {
+                    "TableInfo": {"TableName": "Cleanup Test".encode("utf-16-le")},
+                    "GameStg": {"GameData": b'Const cGameName = "cl_rom"\n'},
+                }
+            )
+            cl_zip = cleanup_dl / "Cleanup_Table.zip"
+            with zipfile.ZipFile(cl_zip, "w") as zf:
+                zf.writestr("Cleanup_Table.vpx", cl_vpx_bytes)
+                zf.writestr("Cleanup_Table.directb2s", "<DirectB2SData></DirectB2SData>")
+
+            # Pre-populate collision file in archive dir
+            existing_arch_file = cleanup_arch / cl_zip.name
+            existing_arch_file.write_bytes(b"PRIOR_ARCHIVE_CONTENT")
+
+            cl_items, cl_warn = classify_staged_paths([cl_zip], staging_root=cleanup_root / "stage_arch")
+            assert not cl_warn, cl_warn
+            assert len(cl_items) == 2
+            assert all(it.origin_path == str(cl_zip.resolve()) for it in cl_items), [it.to_dict() for it in cl_items]
+            assert cl_items[0].to_dict()["origin_path"] == str(cl_zip.resolve())
+
+            cl_arch_plan = plan_table_install(
+                cleanup_dest,
+                cl_items,
+                folder_name="Cleanup Test (Test 2026)",
+                update_popper=False,
+                imported_files_action="archive",
+                import_archive_dir=cleanup_arch,
+                downloads_dir=cleanup_dl,
+            )
+            assert cl_arch_plan["imported_files_action"] == "archive"
+            assert len(cl_arch_plan["import_cleanup_actions"]) == 1
+            assert cl_arch_plan["import_cleanup_actions"][0]["action"] == "ARCHIVE_IMPORT"
+
+            cl_arch_res = execute_table_install(cl_arch_plan, run_scoreview_setup=False)
+            assert cl_arch_res["ok"] is True
+            assert cl_arch_res["imported_files_action"] == "archive"
+            assert not cl_zip.exists(), "Original zip should be moved to archive"
+            assert existing_arch_file.read_bytes() == b"PRIOR_ARCHIVE_CONTENT", "Existing archive file must not be overwritten"
+            assert len(cl_arch_res["cleaned_imports"]) == 1
+            moved_entry = cl_arch_res["cleaned_imports"][0]
+            assert moved_entry["ok"] is True and moved_entry["action"] == "ARCHIVE_IMPORT", moved_entry
+            moved_dest = Path(moved_entry["dest"])
+            assert moved_dest.is_file() and moved_dest != existing_arch_file
+            assert moved_dest.parent.resolve() == cleanup_arch.resolve()
+
+            # Loose file delete cleanup
+            loose_vpx = cleanup_dl / "Loose_Delete_Table.vpx"
+            loose_vpx.write_bytes(cl_vpx_bytes)
+            loose_items, loose_warn = classify_staged_paths([loose_vpx], staging_root=cleanup_root / "stage_del")
+            assert not loose_warn, loose_warn
+            assert len(loose_items) == 1
+            assert loose_items[0].origin_path == str(loose_vpx.resolve())
+
+            del_plan = plan_table_install(
+                cleanup_dest,
+                loose_items,
+                folder_name="Loose Delete Table (Test 2026)",
+                update_popper=False,
+                imported_files_action="delete",
+                downloads_dir=cleanup_dl,
+            )
+            assert len(del_plan["import_cleanup_actions"]) == 1
+            assert del_plan["import_cleanup_actions"][0]["action"] == "DELETE_IMPORT"
+            del_res = execute_table_install(del_plan, run_scoreview_setup=False)
+            assert del_res["ok"] is True
+            assert not loose_vpx.exists(), "Loose source file should be deleted after install"
+            assert (cleanup_dest / "Loose Delete Table (Test 2026)" / "Loose_Delete_Table.vpx").is_file()
+            assert len(del_res["cleaned_imports"]) == 1 and del_res["cleaned_imports"][0]["ok"] is True
+
+            # Safety guard: never delete or move files inside central_rom_dirs or dest_tables
+            prot_rom = cleanup_roms / "cl_rom.zip"
+            with zipfile.ZipFile(prot_rom, "w") as zf:
+                zf.writestr("rom.bin", b"ROMDATA")
+            existing_tbl_dir = cleanup_dest / "Protected Table (Test 2026)"
+            existing_tbl_dir.mkdir(parents=True, exist_ok=True)
+            prot_vpx = existing_tbl_dir / "Protected_Source.vpx"
+            prot_vpx.write_bytes(cl_vpx_bytes)
+
+            prot_items, prot_warn = classify_staged_paths(
+                [prot_rom, prot_vpx],
+                staging_root=cleanup_root / "stage_prot",
+            )
+            assert not prot_warn, prot_warn
+            prot_plan = plan_table_install(
+                cleanup_dest,
+                prot_items,
+                folder_name="Protected Target (Test 2026)",
+                central_rom_dirs=[cleanup_roms],
+                update_popper=False,
+                imported_files_action="delete",
+            )
+            assert prot_plan["import_cleanup_actions"] == [], prot_plan["import_cleanup_actions"]
+            assert any("Skipped imported file cleanup for protected path: cl_rom.zip" in w for w in prot_plan["warnings"]), prot_plan["warnings"]
+            assert any("Skipped imported file cleanup for protected path: Protected_Source.vpx" in w for w in prot_plan["warnings"]), prot_plan["warnings"]
+            prot_res = execute_table_install(prot_plan, run_scoreview_setup=False)
+            assert prot_res["ok"] is True and prot_res["cleaned_imports"] == []
+            assert prot_rom.is_file(), "ROM inside central_rom_dirs must never be deleted"
+            assert prot_vpx.is_file(), "File inside dest_tables must never be deleted"
     print("self-test passed")
     return 0

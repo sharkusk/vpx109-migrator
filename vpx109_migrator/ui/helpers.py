@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any
 
 import vpx109_migrator as core
+from ..discovery import normalize_imported_files_action
 
 PRIMARY_PATH_KEYS: tuple[str, ...] = (
     "source_vpx",
@@ -272,6 +273,7 @@ def _default_options() -> dict[str, Any]:
         "library_sort_tables": False,
         "vps_sync_fields": list(core.DEFAULT_VPS_SYNC_FIELDS),
         "vps_fill_blank_only": False,
+        "imported_files_action": "keep",
     }
 
 
@@ -306,6 +308,9 @@ def _merge_options(base: dict[str, Any], incoming: dict[str, Any]) -> dict[str, 
     else:
         opts["vps_sync_fields"] = core.normalize_vps_sync_fields(opts.get("vps_sync_fields"))
     opts["vps_fill_blank_only"] = bool(opts.get("vps_fill_blank_only", False))
+    opts["imported_files_action"] = normalize_imported_files_action(
+        str(opts.get("imported_files_action") or "keep")
+    )
     return opts
 
 

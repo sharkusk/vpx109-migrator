@@ -18,7 +18,12 @@ from typing import Any, Callable, Sequence
 
 from .cfb import read_vpx_table_info
 from .diagnostics import load_vpinmame_rom_registry
-from .discovery import BUILTIN_VPM_ALIASES, load_aliases, select_prefix_rom_zip
+from .discovery import (
+    BUILTIN_VPM_ALIASES,
+    load_aliases,
+    normalize_imported_files_action,
+    select_prefix_rom_zip,
+)
 from .executor import hardlink_execution_issue
 from .manage109 import build_manage109_context, execute_109_plans, plan_109_display_actions, scan_109_tables
 from .media_sync import SYNC_SLOTS
@@ -316,6 +321,7 @@ class StagedItem:
     source_path: Path
     display_name: str
     origin_archive: str = ""
+    origin_path: str = ""
     kind: str = "other"
     size: int = 0
     slot: str = ""
@@ -389,6 +395,7 @@ def _classify_single_file(
     *,
     item_id: str,
     origin_archive: str = "",
+    origin_path: str = "",
     stop_root: Path | None = None,
 ) -> StagedItem:
     ext = file_path.suffix.casefold()
@@ -443,6 +450,7 @@ def _classify_single_file(
         source_path=file_path,
         display_name=file_path.name,
         origin_archive=origin_archive,
+        origin_path=origin_path,
         kind=kind,
         size=size,
         slot=slot,
@@ -455,6 +463,7 @@ def _scan_directory_for_staged_items(
     root_dir: Path,
     *,
     origin_archive: str,
+    origin_path: str = "",
     counter: list[int],
 ) -> list[StagedItem]:
     items: list[StagedItem] = []
@@ -483,6 +492,7 @@ def _scan_directory_for_staged_items(
                     source_path=current,
                     display_name=current.name,
                     origin_archive=origin_archive,
+                    origin_path=origin_path,
                     kind="pup_pack",
                     size=path_size(current),
                     note="PuP-Pack folder (screens.pup)",
@@ -497,6 +507,7 @@ def _scan_directory_for_staged_items(
                     source_path=current,
                     display_name=current.name,
                     origin_archive=origin_archive,
+                    origin_path=origin_path,
                     kind="altsound",
                     size=path_size(current),
                     note="AltSound folder (altsound.csv)",
@@ -511,6 +522,7 @@ def _scan_directory_for_staged_items(
                     source_path=current,
                     display_name=current.name,
                     origin_archive=origin_archive,
+                    origin_path=origin_path,
                     kind="ultradmd",
                     size=path_size(current),
                     note="UltraDMD asset folder",
@@ -524,6 +536,7 @@ def _scan_directory_for_staged_items(
                     f,
                     item_id=_next_id("item"),
                     origin_archive=origin_archive,
+                    origin_path=origin_path,
                     stop_root=root_dir,
                 )
             )
@@ -563,12 +576,18 @@ def classify_staged_paths(
             continue
         if path.is_dir():
             items.extend(
-                _scan_directory_for_staged_items(path, origin_archive="", counter=counter)
+                _scan_directory_for_staged_items(
+                    path,
+                    origin_archive="",
+                    origin_path=str(path.resolve()),
+                    counter=counter,
+                )
             )
             continue
         if path.name.casefold() in _IGNORED_STAGE_NAMES:
             continue
 
+        resolved_origin = str(path.resolve())
         ext = path.suffix.casefold()
         if ext in ARCHIVE_EXTENSIONS:
             if ext == ".zip" and _is_rom_only_zip(path):
@@ -578,6 +597,7 @@ def classify_staged_paths(
                         source_path=path,
                         display_name=path.name,
                         origin_archive="",
+                        origin_path=resolved_origin,
                         kind="rom",
                         size=path_size(path),
                         note="ROM zip (kept intact)",
@@ -595,6 +615,7 @@ def classify_staged_paths(
             extracted_items = _scan_directory_for_staged_items(
                 extract_dir,
                 origin_archive=path.name,
+                origin_path=resolved_origin,
                 counter=counter,
             )
             if not extracted_items:
@@ -602,7 +623,13 @@ def classify_staged_paths(
             items.extend(extracted_items)
             continue
 
-        items.append(_classify_single_file(path, item_id=_next_id("item")))
+        items.append(
+            _classify_single_file(
+                path,
+                item_id=_next_id("item"),
+                origin_path=resolved_origin,
+            )
+        )
 
     return items, warnings
 
@@ -1755,6 +1782,89 @@ def _resolve_vps_sync_metadata(
     }
 
 
+def plan_imported_files_cleanup(
+    active_items: Sequence[StagedItem],
+    *,
+    action: str = "keep",
+    archive_dir: Path | str | None = None,
+    downloads_dir: Path | str | None = None,
+    protected_roots: Sequence[Path | str] = (),
+) -> tuple[list[dict[str, Any]], list[str]]:
+    """Plan post-install archive or delete actions for original imported files/archives."""
+
+    eff_action = normalize_imported_files_action(action)
+    if eff_action == "keep" or not active_items:
+        return [], []
+
+    resolved_protected: list[Path] = []
+    for root_raw in protected_roots:
+        s = str(root_raw or "").strip()
+        if not s:
+            continue
+        try:
+            resolved_protected.append(Path(s).resolve())
+        except OSError:
+            continue
+
+    archive_raw = str(archive_dir or "").strip()
+    downloads_raw = str(downloads_dir or "").strip()
+    cleanup_actions: list[dict[str, Any]] = []
+    cleanup_warnings: list[str] = []
+    seen_origins: set[str] = set()
+
+    for it in active_items:
+        raw_origin = str(getattr(it, "origin_path", "") or "").strip()
+        if not raw_origin:
+            continue
+        try:
+            src_path = Path(raw_origin).resolve()
+        except OSError:
+            continue
+        if not src_path.exists():
+            continue
+        key = str(src_path).casefold()
+        if key in seen_origins:
+            continue
+        seen_origins.add(key)
+
+        if any(is_inside(src_path, prot) for prot in resolved_protected):
+            cleanup_warnings.append(
+                f"Skipped imported file cleanup for protected path: {src_path.name}"
+            )
+            continue
+
+        if eff_action == "archive":
+            if archive_raw:
+                target_dir = Path(archive_raw)
+            elif downloads_raw:
+                target_dir = Path(downloads_raw) / "_imported_archive"
+            else:
+                target_dir = src_path.parent / "_imported_archive"
+            if is_inside(src_path, target_dir):
+                continue
+            cleanup_actions.append(
+                {
+                    "action": "ARCHIVE_IMPORT",
+                    "source": str(src_path),
+                    "dest": str(target_dir / src_path.name),
+                    "is_dir": src_path.is_dir(),
+                    "note": f"Move imported {src_path.name} to archive",
+                }
+            )
+        elif eff_action == "delete":
+            cleanup_actions.append(
+                {
+                    "action": "DELETE_IMPORT",
+                    "source": str(src_path),
+                    "dest": "",
+                    "is_dir": src_path.is_dir(),
+                    "note": f"Delete imported {src_path.name}",
+                }
+            )
+
+    return cleanup_actions, cleanup_warnings
+
+
 def plan_table_install(
     dest_tables: Path,
     staged_items: Sequence[StagedItem],
@@ -1780,6 +1890,10 @@ def plan_table_install(
     fill_blank_only: bool = False,
     hardlink_media: bool = False,
     allow_upgrade_existing: bool | None = None,
+    imported_files_action: str = "keep",
+    import_archive_dir: Path | str | None = None,
+    downloads_dir: Path | str | None = None,
+    protected_roots: Sequence[Path | str] = (),
     _allow_posix_hardlink: bool = False,
 ) -> dict[str, Any]:
     """Build a dry-run install/upgrade/VPU-patch plan for a VPX 10.9 table folder."""
@@ -2527,6 +2641,27 @@ def plan_table_install(
         except Exception as exc:
             warnings.append(f"Popper preview failed: {exc}")
 
+    eff_cleanup_action = normalize_imported_files_action(imported_files_action)
+    eff_archive_dir_str = (
+        str(import_archive_dir).strip() if import_archive_dir is not None else ""
+    )
+    eff_protected_roots: list[Path | str] = [
+        dest_tables,
+        *central_rom_dirs,
+        *protected_roots,
+    ]
+    cleanup_actions: list[dict[str, Any]] = []
+    cleanup_warnings: list[str] = []
+    if active and not blocked_by_collision:
+        cleanup_actions, cleanup_warnings = plan_imported_files_cleanup(
+            active,
+            action=eff_cleanup_action,
+            archive_dir=eff_archive_dir_str or None,
+            downloads_dir=downloads_dir,
+            protected_roots=eff_protected_roots,
+        )
+        warnings.extend(cleanup_warnings)
+
     return {
         "folder_name": resolved_folder,
         "dest_tables": str(dest_tables),
@@ -2551,6 +2686,9 @@ def plan_table_install(
         "sync_fields": norm_sync_fields,
         "fill_blank_only": bool(fill_blank_only),
         "hardlink_media": bool(hardlink_media),
+        "imported_files_action": eff_cleanup_action,
+        "import_archive_dir": eff_archive_dir_str,
+        "import_cleanup_actions": cleanup_actions,
         **({"_allow_posix_hardlink": True} if _allow_posix_hardlink else {}),
         "vps_meta": planned_vps_meta,
         "warnings": warnings,
@@ -2828,6 +2966,73 @@ def execute_table_install(
                 else:
                     raise
 
+    # 6. Post-install cleanup of imported files/archives (only after install/Popper succeeds)
+    cleaned_imports: list[dict[str, Any]] = []
+    for act in plan.get("import_cleanup_actions") or []:
+        op = str(act.get("action") or "")
+        src = Path(act["source"])
+        raw_dest = str(act.get("dest") or "")
+        final_dst_str = raw_dest
+        try:
+            if op == "ARCHIVE_IMPORT":
+                dest = Path(raw_dest)
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                final_dst = dest
+                if final_dst.exists():
+                    is_dir = bool(act.get("is_dir")) or src.is_dir()
+                    candidate_name = (
+                        f"{dest.name}_{stamp}"
+                        if is_dir
+                        else f"{dest.stem}_{stamp}{dest.suffix}"
+                    )
+                    final_dst = dest.with_name(candidate_name)
+                    idx = 1
+                    while final_dst.exists():
+                        candidate_name = (
+                            f"{dest.name}_{stamp}_{idx}"
+                            if is_dir
+                            else f"{dest.stem}_{stamp}_{idx}{dest.suffix}"
+                        )
+                        final_dst = dest.with_name(candidate_name)
+                        idx += 1
+                final_dst_str = str(final_dst)
+                shutil.move(str(src), str(final_dst))
+                cleaned_imports.append(
+                    {
+                        "action": op,
+                        "source": str(src),
+                        "dest": final_dst_str,
+                        "ok": True,
+                        "error": "",
+                    }
+                )
+            elif op == "DELETE_IMPORT":
+                if src.is_dir():
+                    shutil.rmtree(src)
+                else:
+                    src.unlink()
+                cleaned_imports.append(
+                    {
+                        "action": op,
+                        "source": str(src),
+                        "dest": "",
+                        "ok": True,
+                        "error": "",
+                    }
+                )
+        except OSError as exc:
+            err_msg = str(exc)
+            warnings.append(f"Imported file cleanup failed for {src.name}: {err_msg}")
+            cleaned_imports.append(
+                {
+                    "action": op,
+                    "source": str(src),
+                    "dest": final_dst_str,
+                    "ok": False,
+                    "error": err_msg,
+                }
+            )
+
     return {
         "ok": True,
         "folder_name": folder_name,
@@ -2844,6 +3049,8 @@ def execute_table_install(
         "popper": popper_result,
         "popper_result": popper_result,
         "popper_pending": popper_pending,
+        "cleaned_imports": cleaned_imports,
+        "imported_files_action": str(plan.get("imported_files_action") or "keep"),
         "warnings": warnings,
     }
 
@@ -2861,6 +3068,8 @@ __all__ = [
     "find_7zip",
     "find_archive_extractor",
     "list_rom_variant_candidates",
+    "normalize_imported_files_action",
+    "plan_imported_files_cleanup",
     "plan_table_install",
     "resolve_central_roms",
     "sanitize_folder_name",

@@ -689,9 +689,15 @@ def load_popper_109_status(
                     date_added=added_norm,
                     played_in_109=_is_played_after_added(plays_int, last_norm, added_norm),
                 )
-                base = Path(fn.replace("\\", "/")).name.casefold()
+                norm_p = Path(fn.replace("\\", "/"))
+                base = norm_p.name.casefold()
                 out[base] = st
-                out[Path(fn.replace("\\", "/")).stem.casefold()] = st
+                out[norm_p.stem.casefold()] = st
+                parent_name = norm_p.parent.name.strip()
+                if parent_name and parent_name != ".":
+                    out.setdefault(parent_name.casefold(), st)
+                if st.game_name:
+                    out.setdefault(st.game_name.casefold(), st)
             return out
 
         if snap.emu109_id is not None:
@@ -1484,6 +1490,7 @@ class RetireTablePlan:
     stem: str
     eligible: bool
     reason: str = ""
+    note: str = ""
     retire_paths: list[tuple[Path, str]] = field(default_factory=list)  # (source_path, kind)
     kept_shared: list[str] = field(default_factory=list)
     popper_108_game_id: int | None = None
@@ -1506,6 +1513,144 @@ class RetirePlan:
 _NEVER_RETIRE_KINDS = frozenset({"media", "nix_bg", "pup_fulldmd", "vpreg", "alias"})
 
 
+def _find_nonempty_vpx_in_dir(
+    folder: Path, preferred_name: str
+) -> tuple[Path | None, bool]:
+    """Return ``(vpx_path, found_empty_only)`` for a VPX 10.9 table folder.
+
+    Checks ``preferred_name`` first, then falls back to any top-level ``.vpx`` file
+    inside ``folder`` (supporting tables upgraded in 10.9 to a new ``.vpx`` filename).
+    """
+
+    if not folder.is_dir():
+        return None, False
+    found_empty = False
+    direct = folder / preferred_name
+    if direct.is_file():
+        try:
+            if direct.stat().st_size > 0:
+                return direct, False
+            found_empty = True
+        except OSError:
+            pass
+    pref_cf = preferred_name.casefold()
+    candidates: list[Path] = []
+    try:
+        for child in folder.iterdir():
+            if not child.is_file() or child.suffix.casefold() != ".vpx":
+                continue
+            try:
+                sz = child.stat().st_size
+            except OSError:
+                continue
+            if sz > 0:
+                if child.name.casefold() == pref_cf:
+                    return child, False
+                candidates.append(child)
+            else:
+                found_empty = True
+    except OSError:
+        pass
+    if candidates:
+        candidates.sort(key=lambda p: p.name.casefold())
+        return candidates[0], False
+    return None, found_empty
+
+
+def _resolve_109_dest_for_retire(
+    plan: TablePlan,
+    dest_root: Path,
+    dir_by_cf: dict[str, Path],
+    folder_by_vpx_cf: dict[str, tuple[Path, Path]],
+    snap: PopperTransitionSnapshot,
+) -> tuple[Path | None, Path | None, bool]:
+    """Locate the migrated/upgraded/renamed 10.9 folder and ``.vpx`` for a 10.8 ``TablePlan``.
+
+    Returns ``(resolved_dir, resolved_vpx, found_empty_only)``.
+    """
+
+    found_empty = False
+
+    # 1. Exact destination folder (handles in-place .vpx upgrades with new name or new size)
+    vpx_hit, emp = _find_nonempty_vpx_in_dir(plan.dest_dir, plan.vpx.name)
+    if vpx_hit is not None:
+        return plan.dest_dir, vpx_hit, False
+    found_empty = found_empty or emp
+
+    # 2. Renamed folder via Library Sort / Strict A-Z / case variant
+    cand_dir_names = [plan.stem]
+    try:
+        from .vps import format_info_title
+
+        cand_dir_names.append(format_info_title(plan.stem, "library"))
+        cand_dir_names.append(format_info_title(plan.stem, "strict"))
+    except Exception:
+        pass
+    seen_cf: set[str] = set()
+    for cand_name in cand_dir_names:
+        cf = (cand_name or "").strip().casefold()
+        if not cf or cf in seen_cf:
+            continue
+        seen_cf.add(cf)
+        folder = dir_by_cf.get(cf)
+        if folder is not None and folder != plan.dest_dir:
+            vpx_hit, emp = _find_nonempty_vpx_in_dir(folder, plan.vpx.name)
+            if vpx_hit is not None:
+                return folder, vpx_hit, False
+            found_empty = found_empty or emp
+
+    # 3. Folder renamed/normalized to a new title while keeping the original .vpx filename
+    by_vpx = folder_by_vpx_cf.get(plan.vpx.name.casefold())
+    if by_vpx is not None:
+        return by_vpx[0], by_vpx[1], False
+
+    # 4. Popper 10.9 entry pointing to a renamed/upgraded 10.9 path
+    g109_hint = (
+        snap.games_109.get(plan.vpx.name.casefold())
+        or snap.games_109.get(plan.stem.casefold())
+    )
+    if g109_hint is not None and g109_hint.game_filename:
+        rel_p = Path(g109_hint.game_filename.replace("\\", "/"))
+        hint_vpx = dest_root / rel_p
+        if hint_vpx.is_file():
+            try:
+                if hint_vpx.stat().st_size > 0:
+                    return hint_vpx.parent, hint_vpx, False
+                found_empty = True
+            except OSError:
+                pass
+        elif hint_vpx.parent.is_dir():
+            vpx_hit, emp = _find_nonempty_vpx_in_dir(hint_vpx.parent, plan.vpx.name)
+            if vpx_hit is not None:
+                return hint_vpx.parent, vpx_hit, False
+            found_empty = found_empty or emp
+
+    # 5. Folder was both renamed AND later upgraded (original .vpx moved into _archive/)
+    vpx_name_cf = plan.vpx.name.casefold()
+    for folder in dir_by_cf.values():
+        arch_dir = folder / "_archive"
+        if not arch_dir.is_dir():
+            continue
+        matched_archive = False
+        try:
+            for item in arch_dir.iterdir():
+                if not item.is_file():
+                    continue
+                nm_cf = item.name.casefold()
+                if nm_cf == vpx_name_cf or nm_cf.endswith("_" + vpx_name_cf):
+                    matched_archive = True
+                    break
+        except OSError:
+            continue
+        if matched_archive:
+            vpx_hit, emp = _find_nonempty_vpx_in_dir(folder, plan.vpx.name)
+            if vpx_hit is not None:
+                return folder, vpx_hit, False
+            found_empty = found_empty or emp
+
+    return None, None, found_empty
+
+
 def plan_retire_tables(
     stems: Sequence[str],
     all_plans: Sequence[TablePlan],
@@ -1520,13 +1665,37 @@ def plan_retire_tables(
     """Plan safe retirement of verified tables from 10.8 into a reversible staging folder.
 
     Recomputes shared-asset reference counts against *only* the remaining unretired 10.8
-    tables, never touches ``POPMedia`` or shared ``VPReg.stg``, and verifies every table's
-    10.9 copy exists (and matches size for the ``.vpx``) before allowing retirement.
+    tables, never touches ``POPMedia`` or shared ``VPReg.stg``, and verifies every table
+    has a valid non-empty 10.9 ``.vpx`` copy (including tables upgraded to a newer
+    ``.vpx`` or renamed in 10.9) before allowing retirement.
     """
 
     target_set = {s.casefold() for s in stems}
     resolved_staging = staging_root or default_retire_staging_root(cabinet.vpx_root)
     snap = load_popper_109_status(popper_db, cabinet.dest) if popper_db else PopperTransitionSnapshot()
+
+    # Build a fast one-level index of 10.9 destination table folders so upgraded/renamed
+    # 10.9 tables are recognized cleanly when retiring their 10.8 originals.
+    dir_by_cf: dict[str, Path] = {}
+    folder_by_vpx_cf: dict[str, tuple[Path, Path]] = {}
+    if cabinet.dest.is_dir():
+        try:
+            for child in cabinet.dest.iterdir():
+                if not child.is_dir():
+                    continue
+                dir_by_cf[child.name.casefold()] = child
+                try:
+                    for sub in child.iterdir():
+                        if sub.is_file() and sub.suffix.casefold() == ".vpx":
+                            try:
+                                if sub.stat().st_size > 0:
+                                    folder_by_vpx_cf.setdefault(sub.name.casefold(), (child, sub))
+                            except OSError:
+                                pass
+                except OSError:
+                    pass
+        except OSError:
+            pass
 
     remaining_plans = [p for p in all_plans if p.stem.casefold() not in target_set]
     still_needed_keys: set[str] = set()
@@ -1545,47 +1714,81 @@ def plan_retire_tables(
         if plan is None:
             items.append(RetireTablePlan(stem=raw_stem, eligible=False, reason="table not found in 10.8 scan"))
             continue
-        dest_vpx = plan.dest_dir / plan.vpx.name
-        if not dest_vpx.is_file():
-            items.append(
-                RetireTablePlan(
-                    stem=plan.stem,
-                    eligible=False,
-                    reason="10.9 table file missing in destination; migrate first",
-                )
+        resolved_dir, dest_vpx, found_empty = _resolve_109_dest_for_retire(
+            plan, cabinet.dest, dir_by_cf, folder_by_vpx_cf, snap
+        )
+        if resolved_dir is None or dest_vpx is None:
+            reason = (
+                "10.9 table file is empty (0 B); verify migration first"
+                if found_empty
+                else "10.9 table file missing in destination; migrate first"
             )
-            continue
-        if plan.vpx.is_file():
-            try:
-                if dest_vpx.stat().st_size != plan.vpx.stat().st_size:
-                    items.append(
-                        RetireTablePlan(
-                            stem=plan.stem,
-                            eligible=False,
-                            reason="10.9 .vpx file size does not match 10.8 source; verify migration first",
-                        )
-                    )
-                    continue
-            except OSError:
-                pass
-        missing_in_109 = [
-            tr.dest.name
-            for tr in plan.transfers
-            if tr.action not in {"UPDATE", "REMOVE"} and not tr.dest.exists()
-        ]
-        if missing_in_109:
             items.append(
                 RetireTablePlan(
                     stem=plan.stem,
                     eligible=False,
-                    reason=f"10.9 folder is missing {len(missing_in_109)} migrated item(s) (e.g. {missing_in_109[0]})",
+                    reason=reason,
                 )
             )
             continue
 
+        folder_changed = resolved_dir.name.casefold() != plan.dest_dir.name.casefold()
+        vpx_name_changed = dest_vpx.name.casefold() != plan.vpx.name.casefold()
+        vpx_size_changed = False
+        if plan.vpx.is_file():
+            try:
+                vpx_size_changed = dest_vpx.stat().st_size != plan.vpx.stat().st_size
+            except OSError:
+                vpx_size_changed = False
+        is_upgraded_or_renamed = folder_changed or vpx_name_changed or vpx_size_changed
+        note = ""
+        if folder_changed and vpx_name_changed:
+            note = f"Upgraded/renamed in 10.9: {resolved_dir.name}/{dest_vpx.name}"
+        elif folder_changed:
+            note = f"Renamed in 10.9: {resolved_dir.name}"
+        elif vpx_name_changed:
+            note = f"Upgraded in 10.9: {dest_vpx.name}"
+        elif vpx_size_changed:
+            note = "Upgraded in 10.9 (updated .vpx)"
+
+        # When the 10.9 table has NOT been upgraded/renamed, verify that required ROMs
+        # arrived (still allowing ROM swaps/aliases if any .zip is present in pinmame/roms).
+        if not is_upgraded_or_renamed:
+            roms_dir = resolved_dir / "pinmame" / "roms"
+            has_any_rom_zip = roms_dir.is_dir() and any(
+                p.is_file() and p.suffix.casefold() == ".zip" for p in roms_dir.iterdir()
+            )
+            missing_roms = [
+                tr.dest.name
+                for tr in plan.transfers
+                if tr.kind == "rom"
+                and tr.action not in {"UPDATE", "REMOVE"}
+                and not tr.dest.exists()
+                and not has_any_rom_zip
+            ]
+            if missing_roms:
+                items.append(
+                    RetireTablePlan(
+                        stem=plan.stem,
+                        eligible=False,
+                        reason=f"10.9 folder is missing {len(missing_roms)} migrated ROM(s) (e.g. {missing_roms[0]})",
+                    )
+                )
+                continue
+
         base_cf = plan.vpx.name.casefold()
         g108 = snap.games_108.get(base_cf) or snap.games_108.get(plan.stem.casefold())
-        g109 = snap.games_109.get(base_cf) or snap.games_109.get(plan.stem.casefold())
+        g109 = None
+        for key109 in (
+            dest_vpx.name.casefold(),
+            dest_vpx.stem.casefold(),
+            resolved_dir.name.casefold(),
+            base_cf,
+            plan.stem.casefold(),
+        ):
+            g109 = snap.games_109.get(key109)
+            if g109 is not None:
+                break
         if retire_popper_db and require_popper_109 and g108 is not None and g109 is None:
             items.append(
                 RetireTablePlan(
@@ -1607,7 +1810,8 @@ def plan_retire_tables(
             if tr.kind == "pup":
                 if not retire_pupvideos:
                     continue
-                if not tr.dest.is_dir() or not any(p.is_file() for p in tr.dest.rglob("*")):
+                pup_dest_109 = tr.dest if tr.dest.is_dir() else (resolved_dir / "pupvideos" / tr.dest.name)
+                if not pup_dest_109.is_dir() or not any(p.is_file() for p in pup_dest_109.rglob("*")):
                     continue
             skey = source_key(tr.source)
             if skey in seen_local:
@@ -1628,6 +1832,7 @@ def plan_retire_tables(
             RetireTablePlan(
                 stem=plan.stem,
                 eligible=True,
+                note=note,
                 retire_paths=retire_paths,
                 kept_shared=sorted(set(kept_shared), key=str.casefold),
                 popper_108_game_id=g108.game_id if g108 else None,

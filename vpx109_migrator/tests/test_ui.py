@@ -1113,6 +1113,8 @@ def run_ui_self_test() -> int:
             # 9b. Unified Settings update + save-config round-trip + state metadata
             custom_dl_dir = root / "custom_downloads"
             custom_dl_dir.mkdir(parents=True, exist_ok=True)
+            custom_archive_dir = root / "custom_import_archive"
+            custom_archive_dir.mkdir(parents=True, exist_ok=True)
             custom_rom_dir = root / "custom_central_roms"
             custom_rom_dir.mkdir(parents=True, exist_ok=True)
             settings_ini = root / "settings_roundtrip.ini"
@@ -1121,6 +1123,7 @@ def run_ui_self_test() -> int:
                 {
                     "paths": {
                         "downloads_dir": str(custom_dl_dir),
+                        "import_archive_dir": str(custom_archive_dir),
                         "central_rom_dir": str(custom_rom_dir),
                     },
                     "options": {
@@ -1130,13 +1133,16 @@ def run_ui_self_test() -> int:
                         "remove_pac": False,
                         "vps_sync_fields": ["title", "year", "features"],
                         "vps_fill_blank_only": True,
+                        "imported_files_action": "archive",
                     },
                     "pac_key": dummy_pac_key,
                 },
             )
             assert not settings_ini.exists()
             assert upd_res["paths"]["downloads_dir"] == str(custom_dl_dir), upd_res["paths"]
+            assert upd_res["paths"]["import_archive_dir"] == str(custom_archive_dir), upd_res["paths"]
             assert upd_res["paths"]["central_rom_dir"] == str(custom_rom_dir), upd_res["paths"]
+            assert upd_res["options"]["imported_files_action"] == "archive", upd_res["options"]
             assert upd_res["options"]["title_sort_style"] == "library", upd_res["options"]
             assert upd_res["options"]["library_sort_tables"] is True, upd_res["options"]
             assert upd_res["options"]["save_vni_key"] is True, upd_res["options"]
@@ -1159,10 +1165,40 @@ def run_ui_self_test() -> int:
             assert upd_res["options"]["vps_fill_blank_only"] is True, upd_res["options"]
             assert upd_res["has_pac_key"] is True, upd_res
 
-            # install_session_start without explicit dirs uses updated settings paths
+            # install_session_start without explicit dirs uses updated settings paths & options
             inst_pref = post_json("/api/install/session/start", {"dest_tables": str(dest_dir)})
             assert Path(inst_pref["downloads_dir"]) == custom_dl_dir, inst_pref
             assert Path(inst_pref["central_rom_dir"]) == custom_rom_dir, inst_pref
+            assert inst_pref["imported_files_action"] == "archive", inst_pref
+            assert Path(inst_pref["import_archive_dir"]) == custom_archive_dir, inst_pref
+
+            # Install session with imported_files_action="archive" moves source zip to configured archive folder
+            arch_src_zip = custom_dl_dir / "Archive_Session_Table.zip"
+            with zipfile.ZipFile(arch_src_zip, "w") as zf:
+                zf.writestr("Archive_Session_Table.vpx", mb_vpx_bytes)
+            post_json("/api/install/session/add-files", {"paths": [str(arch_src_zip)]})
+            arch_upd = post_json(
+                "/api/install/session/update",
+                {
+                    "folder_name": "Archive Session Table (Williams 1998)",
+                    "imported_files_action": "archive",
+                    "import_archive_dir": str(custom_archive_dir),
+                },
+            )
+            assert arch_upd["imported_files_action"] == "archive", arch_upd
+            arch_prev = post_json("/api/install/session/preview", {"update_popper": False})
+            assert len(arch_prev["plan"]["import_cleanup_actions"]) == 1, arch_prev["plan"]
+            arch_exec = post_json(
+                "/api/install/session/execute",
+                {"run_scoreview_setup": False, "update_popper": False},
+            )
+            assert arch_exec["result"]["ok"] is True, arch_exec
+            assert arch_exec["result"]["imported_files_action"] == "archive", arch_exec["result"]
+            cleaned = arch_exec["result"]["cleaned_imports"]
+            assert len(cleaned) == 1 and cleaned[0]["ok"] is True, cleaned
+            assert cleaned[0]["action"] == "ARCHIVE_IMPORT", cleaned
+            assert not arch_src_zip.exists(), "Imported source zip should have been moved to archive"
+            assert (custom_archive_dir / "Archive_Session_Table.zip").is_file(), cleaned
             post_json("/api/install/session/stop", {})
 
             saved_settings = post_json(
@@ -1179,7 +1215,9 @@ def run_ui_self_test() -> int:
             assert dummy_pac_key not in ini_raw_txt, "pac_key must never be written to migrate_vpx109.ini"
             reloaded_settings = core.load_config_ini(settings_ini)
             assert reloaded_settings.paths.get("downloads_dir") == str(custom_dl_dir), reloaded_settings.paths
+            assert reloaded_settings.paths.get("import_archive_dir") == str(custom_archive_dir), reloaded_settings.paths
             assert reloaded_settings.paths.get("central_rom_dir") == str(custom_rom_dir), reloaded_settings.paths
+            assert reloaded_settings.options.get("imported_files_action") == "archive", reloaded_settings.options
             assert reloaded_settings.options.get("title_sort_style") == "library", reloaded_settings.options
             assert reloaded_settings.options.get("library_sort_tables") is True, reloaded_settings.options
             assert reloaded_settings.options.get("save_vni_key") is True, reloaded_settings.options

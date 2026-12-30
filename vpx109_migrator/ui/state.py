@@ -14,6 +14,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import traceback
 from pathlib import Path
 from typing import Any, Sequence
@@ -62,6 +63,7 @@ class MigratorAppState:
         self.paths["dest_tables"] = ""
         self.paths["report"] = ""
         self.paths["downloads_dir"] = ""
+        self.paths["import_archive_dir"] = ""
         self.paths["central_rom_dir"] = ""
         self.paths["vpx109_exe"] = ""
         self.config_loaded: bool = False
@@ -244,6 +246,8 @@ class MigratorAppState:
                         self.paths["downloads_dir"] = str(dl_def)
                 except OSError:
                     pass
+            if "import_archive_dir" not in self.paths:
+                self.paths["import_archive_dir"] = ""
             if "central_rom_dir" not in self.paths:
                 self.paths["central_rom_dir"] = ""
             if "vpx109_exe" not in self.paths:
@@ -285,6 +289,7 @@ class MigratorAppState:
                 self.paths["dest_tables"] = loaded.paths["dest_tables"]
             self.paths["report"] = loaded.paths.get("report", "")
             self.paths["downloads_dir"] = loaded.paths.get("downloads_dir", "")
+            self.paths["import_archive_dir"] = loaded.paths.get("import_archive_dir", "")
             self.paths["central_rom_dir"] = loaded.paths.get("central_rom_dir", "")
             self.paths["vpx109_exe"] = loaded.paths.get("vpx109_exe", "")
             self.options = _merge_options(_default_options(), loaded.options)
@@ -320,6 +325,8 @@ class MigratorAppState:
             self.paths["report"] = (paths.get("report") or "").strip()
             if "downloads_dir" in paths:
                 self.paths["downloads_dir"] = (paths.get("downloads_dir") or "").strip()
+            if "import_archive_dir" in paths:
+                self.paths["import_archive_dir"] = (paths.get("import_archive_dir") or "").strip()
             if "central_rom_dir" in paths:
                 self.paths["central_rom_dir"] = (paths.get("central_rom_dir") or "").strip()
             if "vpx109_exe" in paths:
@@ -367,6 +374,7 @@ class MigratorAppState:
                 nixie_layout_folder=str(self.options.get("nixie_layout_folder", "") or ""),
                 report=self.paths["report"],
                 downloads_dir=self.paths.get("downloads_dir", ""),
+                import_archive_dir=self.paths.get("import_archive_dir", ""),
                 central_rom_dir=self.paths.get("central_rom_dir", ""),
                 vpx109_exe=self.paths.get("vpx109_exe", ""),
                 title_sort_style=str(self.options.get("title_sort_style", "preserve") or "preserve"),
@@ -375,6 +383,7 @@ class MigratorAppState:
                 vps_fill_blank_only=bool(self.options.get("vps_fill_blank_only", False)),
                 save_vni_key=bool(self.options.get("save_vni_key", False)),
                 remove_pac=bool(self.options.get("remove_pac", True)),
+                imported_files_action=str(self.options.get("imported_files_action", "keep") or "keep"),
                 exclude=self.exclude_entries or sorted(self.exclude),
                 rom_overrides=self.rom_overrides,
                 pup_overrides=self.pup_overrides,
@@ -730,7 +739,14 @@ class MigratorAppState:
                     val = (paths.get(key) or "").strip()
                     self.paths[key] = val
                     self.provenance[key] = self.provenance.get(key, "manual") if val else "not set"
-            for extra_key in ("dest_tables", "report", "downloads_dir", "central_rom_dir", "vpx109_exe"):
+            for extra_key in (
+                "dest_tables",
+                "report",
+                "downloads_dir",
+                "import_archive_dir",
+                "central_rom_dir",
+                "vpx109_exe",
+            ):
                 if extra_key in paths:
                     val = (paths.get(extra_key) or "").strip()
                     if extra_key == "dest_tables" and not val:
@@ -1513,6 +1529,7 @@ class MigratorAppState:
                 eligible_payload.append(
                     {
                         "stem": it.stem,
+                        "note": it.note,
                         "file_count": len(it.retire_paths),
                         "files": [src.name for src, _k in it.retire_paths],
                         "items": item_details,
@@ -3629,6 +3646,8 @@ class MigratorAppState:
         preserve_existing_rom: bool = True,
         rom_alias_target: str = "",
         library_sort_tables: bool | None = None,
+        imported_files_action: str | None = None,
+        import_archive_dir: str | None = None,
         paths: Sequence[str] = (),
     ) -> dict[str, Any]:
         """Start a new guided table install/upgrade session (stopping any prior session)."""
@@ -3668,6 +3687,18 @@ class MigratorAppState:
                 if library_sort_tables is not None
                 else bool(self.options.get("library_sort_tables", False))
             )
+            eff_imported_action = _installer.normalize_imported_files_action(
+                str(
+                    imported_files_action
+                    if (imported_files_action is not None and str(imported_files_action).strip())
+                    else self.options.get("imported_files_action", "keep")
+                )
+            )
+            eff_import_archive_dir = (
+                import_archive_dir.strip()
+                if (import_archive_dir is not None and import_archive_dir.strip())
+                else (self.paths.get("import_archive_dir") or "").strip()
+            )
             self.install_session = {
                 "id": session_id,
                 "watcher": None,
@@ -3687,6 +3718,8 @@ class MigratorAppState:
                 "preserve_existing_rom": bool(preserve_existing_rom),
                 "rom_alias_target": (rom_alias_target or "").strip(),
                 "library_sort_tables": eff_lib_sort,
+                "imported_files_action": eff_imported_action,
+                "import_archive_dir": eff_import_archive_dir,
                 "last_plan": None,
                 "completed": False,
                 "last_completed": None,
@@ -3733,6 +3766,20 @@ class MigratorAppState:
                 bool(sess_lib_sort)
                 if sess_lib_sort is not None
                 else bool(self.options.get("library_sort_tables", False))
+            )
+            sess_imported_action = sess.get("imported_files_action")
+            eff_imported_action = _installer.normalize_imported_files_action(
+                str(
+                    sess_imported_action
+                    if sess_imported_action is not None
+                    else self.options.get("imported_files_action", "keep")
+                )
+            )
+            sess_archive_dir = sess.get("import_archive_dir")
+            eff_import_archive_dir = (
+                str(sess_archive_dir).strip()
+                if sess_archive_dir is not None
+                else (self.paths.get("import_archive_dir") or "").strip()
             )
             last_plan = sess.get("last_plan")
             completed = bool(sess.get("completed"))
@@ -3978,6 +4025,8 @@ class MigratorAppState:
             "warnings": warnings,
             "preserve_existing_rom": preserve_existing_rom,
             "library_sort_tables": eff_lib_sort,
+            "imported_files_action": eff_imported_action,
+            "import_archive_dir": eff_import_archive_dir,
             "has_plan": last_plan is not None,
             "last_plan": last_plan,
             "completed": completed,
@@ -4059,6 +4108,75 @@ class MigratorAppState:
             sess["last_completed"] = None
         return self.install_session_status()
 
+    def install_session_update(
+        self,
+        *,
+        enable_all: bool | None = None,
+        base_vpx_override: str | None = None,
+        preserve_existing_rom: bool | None = None,
+        rom_alias_target: str | None = None,
+        library_sort_tables: bool | None = None,
+        mode: str | None = None,
+        existing_folder: str | None = None,
+        folder_name: str | None = None,
+        imported_files_action: str | None = None,
+        import_archive_dir: str | None = None,
+    ) -> dict[str, Any]:
+        """Update session-level options/targets on the active install session."""
+        with self.lock:
+            sess = self.install_session
+            if sess is not None:
+                if enable_all is not None:
+                    en_val = bool(enable_all)
+                    for it in sess.get("staged_items") or []:
+                        it.enabled = en_val
+                if base_vpx_override is not None:
+                    sess["base_vpx_override"] = str(base_vpx_override).strip()
+                if preserve_existing_rom is not None:
+                    sess["preserve_existing_rom"] = bool(preserve_existing_rom)
+                    sess["last_plan"] = None
+                if rom_alias_target is not None:
+                    sess["rom_alias_target"] = str(rom_alias_target).strip()
+                    sess["last_plan"] = None
+                if library_sort_tables is not None:
+                    sess["library_sort_tables"] = bool(library_sort_tables)
+                    sess["last_plan"] = None
+                if mode is not None:
+                    m_val = str(mode or "new").strip().casefold()
+                    sess["mode"] = "upgrade" if m_val == "upgrade" else "new"
+                    if sess["mode"] == "new" and existing_folder is None:
+                        sess["existing_folder"] = ""
+                    sess["last_plan"] = None
+                if existing_folder is not None:
+                    ef_val = str(existing_folder).strip()
+                    sess["existing_folder"] = ef_val
+                    if ef_val:
+                        sess["mode"] = "upgrade"
+                        if folder_name is None:
+                            sess["folder_name"] = ef_val
+                    elif sess.get("mode") == "upgrade" and mode is None:
+                        sess["mode"] = "new"
+                    sess["last_plan"] = None
+                if folder_name is not None:
+                    fn_val = str(folder_name).strip()
+                    sess["folder_name"] = fn_val
+                    if (
+                        sess.get("mode") == "upgrade"
+                        and fn_val
+                        and existing_folder is None
+                    ):
+                        sess["existing_folder"] = fn_val
+                    sess["last_plan"] = None
+                if imported_files_action is not None:
+                    sess["imported_files_action"] = _installer.normalize_imported_files_action(
+                        str(imported_files_action)
+                    )
+                    sess["last_plan"] = None
+                if import_archive_dir is not None:
+                    sess["import_archive_dir"] = str(import_archive_dir).strip()
+                    sess["last_plan"] = None
+        return self.install_session_status()
+
     def install_session_set_watch(
         self,
         watching: bool,
@@ -4115,6 +4233,8 @@ class MigratorAppState:
         sync_fields: Sequence[str] | None = None,
         fill_blank_only: bool | None = None,
         hardlink_media: bool | None = None,
+        imported_files_action: str | None = None,
+        import_archive_dir: str | None = None,
     ) -> dict[str, Any]:
         """Compute a dry-run install/upgrade/VPU-patch plan for the active install session."""
         with self.lock:
@@ -4162,6 +4282,25 @@ class MigratorAppState:
                 if hardlink_media is not None
                 else bool(self.options.get("hardlink_media", False))
             )
+            if imported_files_action is not None:
+                sess["imported_files_action"] = _installer.normalize_imported_files_action(
+                    str(imported_files_action)
+                )
+            if import_archive_dir is not None:
+                sess["import_archive_dir"] = str(import_archive_dir).strip()
+            eff_imported_action = _installer.normalize_imported_files_action(
+                str(
+                    sess.get("imported_files_action")
+                    if sess.get("imported_files_action") is not None
+                    else self.options.get("imported_files_action", "keep")
+                )
+            )
+            eff_import_archive_dir = (
+                str(sess.get("import_archive_dir")).strip()
+                if sess.get("import_archive_dir") is not None
+                else (self.paths.get("import_archive_dir") or "").strip()
+            )
+            eff_downloads_dir = sess.get("downloads_dir")
             eff_vps_id = str(sess.get("vps_id") or "")
             eff_file_id = str(sess.get("vps_file_id") or "")
             eff_existing = str(sess.get("existing_folder") or "").strip()
@@ -4174,6 +4313,14 @@ class MigratorAppState:
             central_rom_dir = sess.get("central_rom_dir")
             popper_db = sess.get("popper_db")
             popper_media = sess.get("popper_media")
+            prot_roots: list[Path | str] = []
+            for p_key in ("source_vpx", "source_tables"):
+                p_val = (self.paths.get(p_key) or "").strip()
+                if p_val:
+                    prot_roots.append(p_val)
+            stage_val = sess.get("staging_dir") or sess.get("staging_root")
+            if stage_val:
+                prot_roots.append(stage_val)
             resolved_pk, _src = self._resolve_pac_key_locked(
                 pac_key or None, dest_override=dest_tables
             )
@@ -4222,6 +4369,10 @@ class MigratorAppState:
             sync_fields=eff_sync_fields,
             fill_blank_only=eff_fill_blank,
             hardlink_media=eff_hardlink_media,
+            imported_files_action=eff_imported_action,
+            import_archive_dir=eff_import_archive_dir or None,
+            downloads_dir=eff_downloads_dir,
+            protected_roots=[dest_tables, *central_dirs, *prot_roots],
         )
         plan["library_sort_tables"] = eff_lib_sort
         with self.lock:
@@ -4253,6 +4404,8 @@ class MigratorAppState:
         sync_fields: Sequence[str] | None = None,
         fill_blank_only: bool | None = None,
         hardlink_media: bool | None = None,
+        imported_files_action: str | None = None,
+        import_archive_dir: str | None = None,
     ) -> dict[str, Any]:
         """Execute the staged table install/upgrade/VPU-patch plan."""
         with self.lock:
@@ -4292,12 +4445,38 @@ class MigratorAppState:
                 if hardlink_media is not None
                 else bool(self.options.get("hardlink_media", False))
             )
+            prev_imported_action = _installer.normalize_imported_files_action(
+                str(
+                    sess.get("imported_files_action")
+                    if sess.get("imported_files_action") is not None
+                    else self.options.get("imported_files_action", "keep")
+                )
+            )
+            eff_imported_action = (
+                _installer.normalize_imported_files_action(str(imported_files_action))
+                if imported_files_action is not None
+                else prev_imported_action
+            )
+            prev_import_archive_dir = (
+                str(sess.get("import_archive_dir")).strip()
+                if sess.get("import_archive_dir") is not None
+                else (self.paths.get("import_archive_dir") or "").strip()
+            )
+            eff_import_archive_dir = (
+                str(import_archive_dir).strip()
+                if import_archive_dir is not None
+                else prev_import_archive_dir
+            )
         plan_title_style = str(
             (plan or {}).get("title_sort_style")
             or ((plan or {}).get("vps_meta") or {}).get("title_sort_style")
             or "preserve"
         )
         plan_alias_target = str((plan or {}).get("rom_alias_target") or "").strip()
+        plan_imported_action = _installer.normalize_imported_files_action(
+            str((plan or {}).get("imported_files_action") or "keep")
+        )
+        plan_import_archive_dir = str((plan or {}).get("import_archive_dir") or "").strip()
         need_replan = bool(
             replan
             or folder_name
@@ -4316,6 +4495,8 @@ class MigratorAppState:
             or (plan is not None and plan.get("sync_fields") != eff_sync_fields)
             or (plan is not None and bool(plan.get("fill_blank_only", False)) != eff_fill_blank)
             or (plan is not None and bool(plan.get("hardlink_media", False)) != eff_hardlink_media)
+            or (plan is not None and plan_imported_action != eff_imported_action)
+            or (plan is not None and plan_import_archive_dir != eff_import_archive_dir)
         )
         if plan is None or need_replan:
             prev = self.install_session_preview(
@@ -4338,6 +4519,8 @@ class MigratorAppState:
                 sync_fields=eff_sync_fields,
                 fill_blank_only=eff_fill_blank,
                 hardlink_media=eff_hardlink_media,
+                imported_files_action=eff_imported_action,
+                import_archive_dir=eff_import_archive_dir,
             )
             plan = prev["plan"]
 
