@@ -578,6 +578,7 @@
   .vps-cand-list, .vps-release-list {
     display:flex; flex-direction:column; gap:5px; max-height:200px; overflow-y:auto; padding-right:2px;
   }
+  .vps-release-list { max-height:240px; }
   .vps-cand-item {
     display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;
     padding:7px 10px; border-radius:7px; background:var(--card2); border:1px solid var(--border);
@@ -594,6 +595,21 @@
     background:var(--card2); border:1px solid var(--border); cursor:pointer; font-size:12px;
   }
   .vps-rel-row:hover { border-color:#4b5d7a; }
+  .vps-rel-row.vps-rel-best {
+    border-color:var(--ok); border-left:3px solid var(--ok); background:rgba(63,185,80,.10);
+  }
+  .vps-rel-row.vps-rel-best:hover {
+    border-color:#56d364; background:rgba(63,185,80,.15);
+  }
+  .vps-rel-row.vps-rel-author {
+    border-color:rgba(88,166,255,.55); border-left:3px solid var(--accent); background:rgba(88,166,255,.06);
+  }
+  .vps-rel-row.vps-rel-author:hover {
+    border-color:var(--accent); background:rgba(88,166,255,.11);
+  }
+  .vps-best-badge { letter-spacing:.01em; }
+  .vps-rel-best .vps-author-hit { color:var(--ok); }
+  .vps-rel-author .vps-author-hit { color:#79c0ff; }
   .vps-rel-row input { margin-top:3px; accent-color:var(--accent); flex:0 0 auto; }
   .vps-manual-box {
     margin-top:10px; background:var(--card2); border:1px solid var(--border); border-radius:8px; padding:10px 12px;

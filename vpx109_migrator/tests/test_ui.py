@@ -1742,6 +1742,21 @@ def run_ui_self_test() -> int:
             with urllib.request.urlopen(base + "/api/manage109/deleted") as r:
                 deleted_after_purge = json.loads(r.read().decode("utf-8"))
             assert deleted_after_purge["batches"] == [], deleted_after_purge
+
+            # 9h. GET /api/vps/game?id=<vps_id>&stem=<stem> file-match enrichment
+            vps_game_q = urllib.parse.urlencode(
+                {"id": "mb1998", "stem": "Monster Bash (Williams 1998)"}
+            )
+            with urllib.request.urlopen(base + "/api/vps/game?" + vps_game_q) as r:
+                vps_game_res = json.loads(r.read().decode("utf-8"))
+            assert vps_game_res.get("best_file_id") == "tf_mb_1", vps_game_res
+            mb_tfs = vps_game_res.get("game", {}).get("table_files") or []
+            assert len(mb_tfs) == 1, vps_game_res
+            assert mb_tfs[0]["file_id"] == "tf_mb_1", mb_tfs[0]
+            assert mb_tfs[0]["is_best_match"] is True, mb_tfs[0]
+            assert "VPW" in (mb_tfs[0].get("matched_authors") or []), mb_tfs[0]
+            assert mb_tfs[0]["match_score"] > 0, mb_tfs[0]
+            assert mb_tfs[0]["match_confidence"] == "exact", mb_tfs[0]
         finally:
             httpd.shutdown()
             httpd.server_close()

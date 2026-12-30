@@ -145,6 +145,7 @@ from ..vps import (
     format_info_title,
     is_vps_vpmu_entry,
     normalize_vps_sync_fields,
+    rank_vps_game_files,
     read_info_vps_fields,
     suggest_vps_matches,
     write_info_vps_link,
@@ -7989,5 +7990,117 @@ def run_self_test() -> int:
             assert row30_after == ("Edit Table, The", "Updated desc"), row30_after
         finally:
             d42_echk2.close()
+
+    # 43. rank_vps_game_files & author-prioritized suggest_vps_matches
+    # 43a. .vpx AuthorName beats conflicting Popper/.info author and coincidental version match
+    game_43a = {
+        "id": "afm_43a",
+        "name": "Attack from Mars",
+        "manufacturer": "Bally",
+        "year": 1995,
+        "tableFiles": [
+            {
+                "id": "tf_vpw",
+                "authors": ["VPW"],
+                "version": "1.5",
+                "tableFormat": "VPX",
+            },
+            {
+                "id": "tf_jp",
+                "authors": ["JPSalas"],
+                "version": "1.2",
+                "tableFormat": "VPX",
+            },
+        ],
+    }
+    rank_43a = rank_vps_game_files(
+        game_43a,
+        folder_name="Attack from Mars (Bally 1995)",
+        vpx_stem="Attack from Mars",
+        table_info={"AuthorName": "VPin Workshop", "TableVersion": "1.2"},
+        known_authors=["JPSalas"],
+    )
+    assert rank_43a["best_file_id"] == "tf_vpw", rank_43a
+    assert rank_43a["by_file_id"]["tf_vpw"]["is_best_match"] is True, rank_43a
+    assert "vpx-author" in rank_43a["by_file_id"]["tf_vpw"]["match_reasons"], rank_43a
+    assert "VPW" in rank_43a["by_file_id"]["tf_vpw"]["matched_authors"], rank_43a
+    assert rank_43a["by_file_id"]["tf_jp"]["is_best_match"] is False, rank_43a
+
+    cat_43a = VpsCatalog([game_43a])
+    sugg_43a = suggest_vps_matches(
+        cat_43a,
+        folder_name="Attack from Mars (Bally 1995)",
+        vpx_stem="Attack from Mars",
+        table_info={"AuthorName": "VPin Workshop", "TableVersion": "1.2"},
+        known_authors=["JPSalas"],
+    )
+    assert sugg_43a and sugg_43a[0]["best_file_id"] == "tf_vpw", sugg_43a
+    assert "vpx-author" in sugg_43a[0]["best_file_reasons"], sugg_43a
+    assert "VPW" in sugg_43a[0]["best_file_matched_authors"], sugg_43a
+
+    # 43b. Version >= installed preference on same author
+    game_43b = {
+        "id": "bttf_43b",
+        "name": "Back To The Future",
+        "manufacturer": "Data East",
+        "year": 1990,
+        "tableFiles": [
+            {
+                "id": "tf_old",
+                "authors": ["Bigus1"],
+                "version": "1.0",
+                "tableFormat": "VPX",
+            },
+            {
+                "id": "tf_new",
+                "authors": ["Bigus1"],
+                "version": "2.5",
+                "tableFormat": "VPX",
+            },
+        ],
+    }
+    rank_43b = rank_vps_game_files(
+        game_43b,
+        folder_name="Back To The Future (Data East 1990)",
+        vpx_stem="Back To The Future_Bigus(MOD)2.3",
+        table_info={"TableVersion": "2.3"},
+    )
+    assert rank_43b["best_file_id"] == "tf_new", rank_43b
+    assert "version-older" in rank_43b["by_file_id"]["tf_old"]["match_reasons"], rank_43b
+    assert (
+        rank_43b["by_file_id"]["tf_new"]["match_score"]
+        > rank_43b["by_file_id"]["tf_old"]["match_score"]
+    ), rank_43b
+
+    # 43c. Fallback .info/Popper author when .vpx AuthorName is blank
+    game_43c = {
+        "id": "fb_43c",
+        "name": "Fallback Table",
+        "manufacturer": "Williams",
+        "year": 1994,
+        "tableFiles": [
+            {
+                "id": "tf_jp",
+                "authors": ["JPSalas"],
+                "version": "1.4",
+                "tableFormat": "VPX",
+            },
+            {
+                "id": "tf_other",
+                "authors": ["OtherGuy"],
+                "version": "1.2",
+                "tableFormat": "VPX",
+            },
+        ],
+    }
+    rank_43c = rank_vps_game_files(
+        game_43c,
+        folder_name="Fallback Table (Williams 1994)",
+        vpx_stem="Fallback Table",
+        table_info={"TableVersion": "1.2"},
+        known_authors=["JP Salas"],
+    )
+    assert rank_43c["best_file_id"] == "tf_jp", rank_43c
+
     print("self-test passed")
     return 0

@@ -6696,6 +6696,10 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
       const mfrYr = [g.manufacturer || '', g.year || ''].filter(Boolean).join(' ');
       const roms = Array.isArray(g.roms) && g.roms.length ? `<code>${esc(g.roms.slice(0, 3).join(', '))}</code>` : '';
       const cnt = g.vpx_count != null ? `${g.vpx_count} VPX` : '';
+      const bestAuths = Array.isArray(g.best_file_matched_authors) ? g.best_file_matched_authors.filter(Boolean) : [];
+      const authorBadge = bestAuths.length
+        ? `<span class="badge b-ok" title="Author match found in releases">&#9733; ${esc(bestAuths.slice(0, 2).join(', '))}</span>`
+        : '';
       const reasons = Array.isArray(g.match_reasons) && g.match_reasons.length
         ? `<span class="muted" style="font-size:11px;">(${esc(g.match_reasons.join(', '))})</span>`
         : '';
@@ -6708,6 +6712,7 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
             ${reasons}
           </div>
           <div class="row" style="gap:6px;">
+            ${authorBadge}
             ${confBadgeHtml(g.confidence)}
             ${cnt ? `<span class="badge b-empty">${esc(cnt)}</span>` : ''}
           </div>
@@ -6720,7 +6725,7 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
         const gid = btn.dataset.vpsCandId || '';
         const bfid = btn.dataset.bestFid || '';
         wrap.querySelectorAll('.vps-cand-item').forEach((x) => x.classList.toggle('active', x === btn));
-        selectVpsMatchGame(gid, bfid);
+        selectVpsMatchGame(gid, bfid || undefined);
       });
     });
   }
@@ -6763,7 +6768,8 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
     if (saveBtn) saveBtn.disabled = false;
 
     try {
-      const res = await api(`/api/vps/game?id=${encodeURIComponent(vpsId)}`);
+      const stemQ = vpsMatchCtx.stem ? `&stem=${encodeURIComponent(vpsMatchCtx.stem)}` : '';
+      const res = await api(`/api/vps/game?id=${encodeURIComponent(vpsId)}${stemQ}`);
       const game = res.game || res;
       vpsMatchCtx.selectedGame = game;
       if (titleEl) {
@@ -6779,16 +6785,69 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
 
       const allFiles = Array.isArray(game.table_files) ? game.table_files : [];
       const vpxFiles = allFiles.filter((f) => String(f.table_format || 'VPX').toLowerCase() === 'vpx');
-      const files = vpxFiles.length ? vpxFiles : allFiles;
+      const rawFiles = vpxFiles.length ? vpxFiles : allFiles;
+      const files = rawFiles.map((f, idx) => ({ f, idx })).sort((a, b) => {
+        const fa = a.f;
+        const fb = b.f;
+        const aBest = fa.is_best_match ? 1 : 0;
+        const bBest = fb.is_best_match ? 1 : 0;
+        if (aBest !== bBest) return bBest - aBest;
+
+        const aScore = Number(fa.match_score || 0);
+        const bScore = Number(fb.match_score || 0);
+        const aMatched = (aScore >= 20 || (Array.isArray(fa.matched_authors) && fa.matched_authors.length > 0)) ? 1 : 0;
+        const bMatched = (bScore >= 20 || (Array.isArray(fb.matched_authors) && fb.matched_authors.length > 0)) ? 1 : 0;
+        if (aMatched !== bMatched) return bMatched - aMatched;
+        if (aMatched && bMatched && aScore !== bScore) return bScore - aScore;
+
+        return a.idx - b.idx;
+      }).map((x) => x.f);
 
       const curVs = (vpsMatchCtx.tbl && vpsMatchCtx.tbl.vps_status) || {};
-      const initFid = preferredFileId !== undefined ? preferredFileId : (curVs.vps_id === vpsId ? (curVs.vps_file_id || '') : (files[0] ? (files[0].file_id || files[0].id || '') : ''));
+      let initFid = '';
+      if (typeof preferredFileId === 'string' && preferredFileId) {
+        initFid = preferredFileId;
+      } else if (curVs.vps_id && curVs.vps_id === vpsId) {
+        if (curVs.vps_file_id) {
+          initFid = curVs.vps_file_id;
+        } else if (res.best_file_id && preferredFileId === undefined && !preserveExistingInputs) {
+          initFid = res.best_file_id;
+        } else {
+          initFid = '';
+        }
+      } else {
+        initFid = res.best_file_id || (files[0] ? (files[0].file_id || files[0].id || '') : '');
+      }
       vpsMatchCtx.selectedFileId = initFid;
 
       const rowsHtml = files.map((f) => {
         const fid = f.file_id || f.id || '';
         const checked = fid === initFid ? 'checked' : '';
-        const authors = Array.isArray(f.authors) && f.authors.length ? f.authors.join(', ') : 'Unknown author';
+        const matchedAuthors = Array.isArray(f.matched_authors) ? f.matched_authors.filter(Boolean) : [];
+        const matchedLower = matchedAuthors.map((a) => String(a).toLowerCase()).filter(Boolean);
+        const authorsHtml = Array.isArray(f.authors) && f.authors.length
+          ? f.authors.map((a) => {
+              const aLow = String(a).toLowerCase();
+              const isHit = matchedLower.some((m) => aLow === m || aLow.includes(m));
+              return isHit ? `<span class="vps-author-hit">${esc(a)}</span>` : esc(a);
+            }).join(', ')
+          : 'Unknown author';
+        const reasons = Array.isArray(f.match_reasons) ? f.match_reasons : [];
+        const isBest = Boolean(f.is_best_match);
+        const hasAuthorMatch = matchedAuthors.length > 0;
+        const rowCls = isBest
+          ? 'vps-rel-row vps-rel-best'
+          : (hasAuthorMatch ? 'vps-rel-row vps-rel-author' : 'vps-rel-row');
+        const bestTag = isBest ? '<span class="badge b-ok vps-best-badge">&#9733; Best Match</span>' : '';
+        const authorMatchTag = hasAuthorMatch
+          ? `<span class="badge b-popper" title="Matched table author metadata">Author: ${esc(matchedAuthors.slice(0, 2).join(', '))}</span>`
+          : '';
+        const verMatchTag = (reasons.includes('version') || reasons.includes('version-stem'))
+          ? '<span class="badge b-ok">Version match</span>'
+          : '';
+        const editionTag = reasons.includes('edition')
+          ? '<span class="badge b-empty">Edition</span>'
+          : '';
         const ver = f.version ? formatVerBadge(f.version) : 'no version';
         const dt = formatEpochDate(f.release_date ?? f.updated_at) || '—';
         const feats = Array.isArray(f.features) && f.features.length ? f.features.map((ft) => `<span class="badge b-empty">${esc(ft)}</span>`).join(' ') : '';
@@ -6797,14 +6856,14 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
         const brokenTag = f.broken ? '<span class="badge b-warn">Broken</span>' : '';
         const comment = f.comment ? `<div class="muted" style="font-size:11px; margin-top:2px;">${esc(f.comment)}</div>` : '';
         return `
-          <label class="vps-rel-row">
+          <label class="${rowCls}">
             <input type="radio" name="vps-match-file" value="${esc(fid)}" ${checked}>
             <div style="flex:1; min-width:0;">
               <div class="row" style="gap:6px; flex-wrap:wrap;">
-                <strong>${esc(authors)}</strong>
+                <strong>${authorsHtml}</strong>
                 <span>${esc(ver)}</span>
                 <span class="muted">(${esc(dt)})</span>
-                ${patchTag}${vrTag}${brokenTag}${feats}
+                ${bestTag}${authorMatchTag}${verMatchTag}${editionTag}${patchTag}${vrTag}${brokenTag}${feats}
               </div>
               ${comment}
             </div>
@@ -6822,6 +6881,10 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
           </div>
         </label>
       `;
+
+      if (listEl.querySelector('.vps-rel-best')) {
+        listEl.scrollTop = 0;
+      }
 
       listEl.querySelectorAll('input[name="vps-match-file"]').forEach((r) => {
         r.addEventListener('change', () => {
@@ -6921,7 +6984,9 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
       }
       const cands = res.suggestions || res.candidates || [];
       const initGid = vs.vps_id || (cands[0] ? (cands[0].vps_id || cands[0].id || '') : '');
-      const initFid = vs.vps_id ? (vs.vps_file_id || '') : (cands[0] ? (cands[0].best_file_id || '') : '');
+      const initFid = vs.vps_id
+        ? (vs.vps_file_id || '')
+        : (cands[0] && cands[0].best_file_id ? cands[0].best_file_id : undefined);
       renderVpsMatchCandidates(cands, initGid);
       if (initGid) {
         const keepSaved = Boolean(vs.vps_id && vs.vps_id === initGid && (vs.manual_version || vs.installed_version));

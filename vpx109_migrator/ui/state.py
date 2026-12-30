@@ -3111,8 +3111,64 @@ class MigratorAppState:
         )
         return {"results": results, "total": len(results), "loaded": True}
 
-    def vps_game_details(self, vps_id: str) -> dict[str, Any]:
-        """Return full VPS game details and matching installed 10.9 tables."""
+    def _vps_match_signals_for_meta(
+        self, meta: dict[str, Any]
+    ) -> tuple[str, str, dict[str, str], list[str]]:
+        """Build folder, VPX stem, table_info dict, and deduplicated known_authors from table metadata."""
+        folder_name = str(meta.get("folder_name") or meta.get("stem") or "").strip()
+        actual_vpx_stem = (
+            Path(str(meta.get("vpx_filename") or meta.get("vpx_name") or "")).stem
+            or str(meta.get("stem") or "")
+        )
+        vpx_info = meta.get("vpx_info") if isinstance(meta.get("vpx_info"), dict) else {}
+        info_meta = meta.get("info_meta") if isinstance(meta.get("info_meta"), dict) else {}
+        info_doc = meta.get("info_doc") if isinstance(meta.get("info_doc"), dict) else {}
+        info_block = info_doc.get("Info") if isinstance(info_doc.get("Info"), dict) else {}
+        popper_info = meta.get("popper_info") if isinstance(meta.get("popper_info"), dict) else {}
+
+        match_table_info: dict[str, str] = {
+            str(k): str(v) for k, v in vpx_info.items() if v is not None
+        }
+        ver_candidates = [
+            str(v).strip()
+            for v in (
+                vpx_info.get("TableVersion"),
+                info_meta.get("version"),
+                info_block.get("Version"),
+                popper_info.get("version") if popper_info.get("found") else "",
+            )
+            if v is not None and str(v).strip()
+        ]
+        if ver_candidates:
+            best_ver = ver_candidates[0]
+            best_tup = _vps._parse_version_tuple(best_ver)
+            for cand_ver in ver_candidates[1:]:
+                cand_tup = _vps._parse_version_tuple(cand_ver)
+                if cand_tup is not None and (
+                    best_tup is None or _vps._compare_version_tuples(cand_tup, best_tup) > 0
+                ):
+                    best_ver = cand_ver
+                    best_tup = cand_tup
+            match_table_info["TableVersion"] = best_ver
+
+        raw_authors: list[str] = []
+        for source_val in (
+            vpx_info.get("AuthorName"),
+            info_meta.get("authors"),
+            info_block.get("Authors"),
+            popper_info.get("authors") if popper_info.get("found") else None,
+            popper_info.get("author") if popper_info.get("found") else None,
+        ):
+            if isinstance(source_val, (list, tuple)):
+                raw_authors.extend(str(item) for item in source_val if item is not None)
+            elif source_val is not None:
+                raw_authors.append(str(source_val))
+
+        known_authors = _vps._expand_author_names(raw_authors)
+        return (folder_name, actual_vpx_stem, match_table_info, known_authors)
+
+    def vps_game_details(self, vps_id: str, *, stem: str = "") -> dict[str, Any]:
+        """Return full VPS game details, optional per-file match scoring, and installed 10.9 matches."""
         gid = (vps_id or "").strip()
         if not gid:
             raise ValueError("vps_id is required.")
@@ -3145,7 +3201,72 @@ class MigratorAppState:
                 t_rom = t_rom[:-4].strip()
             if (t_vps_id and t_vps_id == canonical_id) or (t_rom and t_rom in game_roms):
                 installed_matches.append(self._serialize_manage109_table(t))
-        return {"game": game, "installed_matches": installed_matches}
+
+        resp: dict[str, Any] = {"game": game, "installed_matches": installed_matches}
+        clean_stem = (stem or "").strip()
+        if clean_stem:
+            meta: dict[str, Any] | None = None
+            try:
+                meta = self.manage109_table_metadata(clean_stem)
+            except (ValueError, FileNotFoundError):
+                meta = None
+            if meta is not None:
+                folder_name, actual_vpx_stem, match_table_info, known_authors = (
+                    self._vps_match_signals_for_meta(meta)
+                )
+                vps_status = meta.get("vps_status") or {}
+                info_meta = meta.get("info_meta") or {}
+                popper_info = meta.get("popper_info") or {}
+                raw_vps_id = str(
+                    vps_status.get("vps_id")
+                    or info_meta.get("vps_id")
+                    or (popper_info.get("vps_id") if popper_info.get("found") else "")
+                    or ""
+                ).strip()
+                parsed_gid, parsed_fid = _vps.parse_vps_ref(raw_vps_id)
+                existing_file_id = ""
+                if not parsed_gid or parsed_gid.casefold() == canonical_id:
+                    existing_file_id = str(
+                        vps_status.get("vps_file_id")
+                        or info_meta.get("vps_file_id")
+                        or parsed_fid
+                        or ""
+                    ).strip()
+                ranking = core.rank_vps_game_files(
+                    raw_game,
+                    folder_name=folder_name,
+                    vpx_stem=actual_vpx_stem,
+                    table_info=match_table_info,
+                    known_authors=known_authors,
+                    existing_file_id=existing_file_id,
+                )
+                by_fid = ranking.get("by_file_id") or {}
+                for tf in game.get("table_files") or ():
+                    fid = str(tf.get("file_id") or "").strip()
+                    f_info = by_fid.get(fid)
+                    if f_info:
+                        tf["match_score"] = f_info["match_score"]
+                        tf["match_reasons"] = list(f_info["match_reasons"])
+                        tf["matched_authors"] = list(f_info["matched_authors"])
+                        tf["match_confidence"] = f_info["match_confidence"]
+                        tf["is_best_match"] = bool(f_info["is_best_match"])
+                    else:
+                        tf["match_score"] = 0.0
+                        tf["match_reasons"] = []
+                        tf["matched_authors"] = []
+                        tf["match_confidence"] = ""
+                        tf["is_best_match"] = False
+                resp["best_file_id"] = ranking.get("best_file_id", "")
+                resp["best_file_confidence"] = ranking.get("best_file_confidence", "")
+                resp["best_file_reasons"] = list(ranking.get("best_file_reasons") or ())
+                resp["best_file_matched_authors"] = list(
+                    ranking.get("best_file_matched_authors") or ()
+                )
+                resp["best_file_score"] = ranking.get("best_file_score", 0.0)
+                resp["known_authors"] = list(known_authors)
+                if ranking.get("linked_file_id"):
+                    resp["linked_file_id"] = ranking["linked_file_id"]
+        return resp
 
     def manage109_table_metadata(self, stem: str) -> dict[str, Any]:
         """Return aggregated table metadata from VPX, script, ``.info``, Popper DB, and VPS."""
@@ -3365,29 +3486,29 @@ class MigratorAppState:
             vps_status = meta["vps_status"]
             info_meta = meta["info_meta"]
             popper_info = meta["popper_info"]
-            existing_vps_id = str(
+            raw_vps_id = str(
                 vps_status.get("vps_id")
                 or info_meta.get("vps_id")
                 or (popper_info.get("vps_id") if popper_info.get("found") else "")
                 or ""
             ).strip()
+            existing_vps_id, parsed_fid = _vps.parse_vps_ref(raw_vps_id)
             existing_file_id = str(
                 vps_status.get("vps_file_id")
                 or info_meta.get("vps_file_id")
+                or parsed_fid
                 or ""
             ).strip()
-            match_table_info = dict(meta["vpx_info"])
-            if popper_info.get("found"):
-                if not match_table_info.get("TableVersion") and popper_info.get("version"):
-                    match_table_info["TableVersion"] = str(popper_info["version"])
-                if not match_table_info.get("AuthorName") and popper_info.get("author"):
-                    match_table_info["AuthorName"] = str(popper_info["author"])
+            folder_name, actual_vpx_stem, match_table_info, known_authors = (
+                self._vps_match_signals_for_meta(meta)
+            )
             suggestions = core.suggest_vps_matches(
                 cat,
-                folder_name=meta["folder_name"],
-                vpx_stem=meta["stem"],
+                folder_name=folder_name,
+                vpx_stem=actual_vpx_stem,
                 rom=meta["rom"],
                 table_info=match_table_info,
+                known_authors=known_authors,
                 existing_vps_id=existing_vps_id,
                 existing_file_id=existing_file_id,
             )

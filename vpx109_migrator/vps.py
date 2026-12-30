@@ -59,6 +59,25 @@ _PAREN_GROUP_RE = re.compile(r"[\(\[\{]([^\)\]\}]*)[\)\]\}]")
 _VERSION_TOKEN_RE = re.compile(r"\bv?(\d+(?:\.\d+)+[a-z]?)\b", re.IGNORECASE)
 _NON_ALNUM_RE = re.compile(r"[^a-z0-9]+")
 _VPMU_WORD_RE = re.compile(r"\bvpmu\b", re.IGNORECASE)
+_AUTHOR_SPLIT_RE = re.compile(r"(?:\s*(?:,|;|/|&|\+|\|)\s*|\s+\band\b\s+)", re.IGNORECASE)
+_MOD_TAG_RE = re.compile(r"\s*[\(\[\{]\s*mod\s*[\)\]\}]", re.IGNORECASE)
+
+# Canonical equivalent sets (compact alphanumeric keys) for common VPX authors/teams.
+_AUTHOR_ALIAS_GROUPS: tuple[frozenset[str], ...] = (
+    frozenset({"vpw", "vpinworkshop", "vpworkshop"}),
+    frozenset({"jpsalas", "jpsalasmod"}),
+    frozenset({"bigus", "bigus1"}),
+    frozenset({"flupper", "flupper1"}),
+    frozenset({"slydog", "slydog43"}),
+    frozenset({"nfozzy", "nfozz"}),
+    frozenset({"rothbauer", "rothbauerw"}),
+    frozenset({"siggi", "siggis"}),
+    frozenset({"32assassin", "32a"}),
+    frozenset({"bord", "bords"}),
+)
+_AUTHOR_ALIAS_MAP: dict[str, frozenset[str]] = {
+    key: group for group in _AUTHOR_ALIAS_GROUPS for key in group
+}
 
 # Tokens commonly found in VPX filenames/folders that are not part of a table's title.
 _NOISE_TOKENS = frozenset(
@@ -120,6 +139,41 @@ def _as_list(value: Any) -> list[Any]:
     if isinstance(value, tuple):
         return list(value)
     return []
+
+
+def _compact_author_key(text: str) -> str:
+    """Normalize an author string to lowercase alphanumeric characters only."""
+    return _NON_ALNUM_RE.sub("", (text or "").casefold())
+
+
+def _author_equivalents(text: str) -> set[str]:
+    """Return the compact author key and any known alias-group equivalents."""
+    key = _compact_author_key(text)
+    if not key:
+        return set()
+    group = _AUTHOR_ALIAS_MAP.get(key)
+    return set(group) if group is not None else {key}
+
+
+def _expand_author_names(raw_values: Sequence[str]) -> list[str]:
+    """Split multi-author strings, strip mod tags/delimiters, and deduplicate preserving order."""
+    out: list[str] = []
+    seen: set[str] = set()
+    for raw in raw_values:
+        text = _str(raw)
+        if not text:
+            continue
+        for part in _AUTHOR_SPLIT_RE.split(text):
+            cleaned = _MOD_TAG_RE.sub(" ", part)
+            cleaned = cleaned.strip(" \t\r\n()[]{}")
+            cleaned = re.sub(r"\s+", " ", cleaned).strip()
+            if not cleaned or cleaned.casefold() == "mod":
+                continue
+            cf = cleaned.casefold()
+            if cf not in seen:
+                seen.add(cf)
+                out.append(cleaned)
+    return out
 
 
 def _normalize_authors(value: Any) -> list[str]:
@@ -234,6 +288,32 @@ def _normalize_version(version: str) -> str:
     text = clean_version_prefix(version).casefold()
     text = re.sub(r"\s+", " ", text)
     return text
+
+
+def _parse_version_tuple(version: str) -> tuple[int, ...] | None:
+    """Parse leading numeric dotted version into a tuple, ignoring 4-digit calendar years."""
+    clean = clean_version_prefix(version)
+    if not clean:
+        return None
+    m = re.match(r"^(\d+(?:\.\d+)*)", clean)
+    if not m:
+        return None
+    parts = tuple(int(p) for p in m.group(1).split("."))
+    if len(parts) == 1 and parts[0] >= 1900:
+        return None
+    return parts
+
+
+def _compare_version_tuples(a: tuple[int, ...], b: tuple[int, ...]) -> int:
+    """Compare dotted version tuples with right-zero-padding, returning -1, 0, or 1."""
+    n = max(len(a), len(b))
+    pa = a + (0,) * (n - len(a))
+    pb = b + (0,) * (n - len(b))
+    if pa < pb:
+        return -1
+    if pa > pb:
+        return 1
+    return 0
 
 
 def _normalize_title_text(text: str) -> str:
@@ -842,62 +922,195 @@ def _clean_candidate_name(raw_name: str) -> tuple[str, list[str], int | None]:
     return (" ".join(tokens), extra_tokens, year)
 
 
+def _file_release_date_ms(table_file: dict[str, Any]) -> int | None:
+    """Return release timestamp in ms from either raw VPS or formatted table_file dicts."""
+    rel = _release_date_ms(table_file)
+    if rel is not None:
+        return rel
+    rel = _int_or_none(table_file.get("release_date"))
+    if rel is not None:
+        return rel
+    return _int_or_none(table_file.get("updated_at"))
+
+
 def _score_table_file_match(
     table_file: dict[str, Any],
     *,
     vpx_stem: str,
     folder_name: str,
     table_info: dict[str, str],
-) -> tuple[float, list[str]]:
+    known_authors: Sequence[str] = (),
+) -> tuple[float, list[str], list[str]]:
     score = 0.0
     reasons: list[str] = []
+    matched_authors: list[str] = []
+    matched_seen: set[str] = set()
 
-    tf_authors = [_normalize_title_text(a) for a in _normalize_authors(table_file.get("authors"))]
     tf_version_norm = _normalize_version(_str(table_file.get("version")))
     tf_comment_norm = _normalize_title_text(_str(table_file.get("comment")))
 
     combined_source = f"{folder_name} {vpx_stem}"
     source_norm = _normalize_title_text(combined_source)
-    source_tokens = set(_tokenize_title(combined_source))
+    source_token_list = _tokenize_title(combined_source)
+    source_tokens = set(source_token_list)
+    source_compact = _compact_author_key(combined_source)
+    source_token_equivs: set[str] = set()
+    for tok in source_tokens:
+        source_token_equivs.update(_author_equivalents(tok))
+    for idx in range(len(source_token_list) - 1):
+        bigram_key = _compact_author_key(source_token_list[idx] + source_token_list[idx + 1])
+        if len(bigram_key) >= 4:
+            source_token_equivs.update(_author_equivalents(bigram_key))
 
-    info_author = _normalize_title_text(table_info.get("AuthorName", ""))
-    info_author_tokens = set(_tokenize_title(table_info.get("AuthorName", "")))
+    expanded_vpx = _expand_author_names([table_info.get("AuthorName", "")])
+    vpx_author_present = bool(expanded_vpx)
+    vpx_entries: list[tuple[str, set[str], set[str]]] = []
+    vpx_equiv_union: set[str] = set()
+    for va in expanded_vpx:
+        va_norm = _normalize_title_text(va)
+        if not va_norm:
+            continue
+        va_toks = {t for t in va_norm.split(" ") if t}
+        va_equiv = _author_equivalents(va)
+        vpx_equiv_union.update(va_equiv)
+        vpx_entries.append((va_norm, va_toks, va_equiv))
+
+    expanded_secondary = [
+        ka
+        for ka in _expand_author_names(known_authors or ())
+        if not (_author_equivalents(ka) & vpx_equiv_union)
+    ]
+    secondary_entries: list[tuple[str, set[str], set[str]]] = []
+    for ka in expanded_secondary:
+        ka_norm = _normalize_title_text(ka)
+        if not ka_norm:
+            continue
+        ka_toks = {t for t in ka_norm.split(" ") if t}
+        secondary_entries.append((ka_norm, ka_toks, _author_equivalents(ka)))
+
     info_version = _normalize_version(table_info.get("TableVersion", ""))
     info_date = _str(table_info.get("ReleaseDate", ""))
 
-    # Author matching
-    author_hits = 0
-    for author in tf_authors:
-        if not author:
+    # Author matching: .vpx AuthorName (primary) > filename/folder stem > .info/Popper fallback
+    author_scores: list[float] = []
+    matched_via_vpx = False
+    for raw_a in _normalize_authors(table_file.get("authors")):
+        raw_a = _str(raw_a)
+        if not raw_a:
             continue
-        author_toks = set(author.split(" "))
-        if info_author and (author == info_author or author in info_author or info_author in author):
-            score += 45.0
-            author_hits += 1
-        elif info_author_tokens and author_toks and author_toks.issubset(info_author_tokens):
-            score += 35.0
-            author_hits += 1
-        elif author in source_norm or (len(author_toks) >= 1 and author_toks.issubset(source_tokens)):
-            score += 25.0
-            author_hits += 1
-    if author_hits:
-        reasons.append("author")
+        a_norm = _normalize_title_text(raw_a)
+        if not a_norm:
+            continue
+        a_toks = {t for t in a_norm.split(" ") if t}
+        a_compact = _compact_author_key(raw_a)
+        a_equiv = _author_equivalents(raw_a)
 
-    # Version matching
+        vpx_pts = 0.0
+        for va_norm, va_toks, va_equiv in vpx_entries:
+            if a_equiv & va_equiv:
+                vpx_pts = max(vpx_pts, 65.0)
+            elif (
+                len(a_norm) >= 3
+                and len(va_norm) >= 3
+                and (
+                    a_norm in va_norm
+                    or va_norm in a_norm
+                    or (a_toks and va_toks and a_toks.issubset(va_toks))
+                )
+            ):
+                vpx_pts = max(vpx_pts, 48.0)
+
+        sec_pts = 0.0
+        sec_exact = 20.0 if vpx_author_present else 50.0
+        sec_sub = 14.0 if vpx_author_present else 36.0
+        for ka_norm, ka_toks, ka_equiv in secondary_entries:
+            if a_equiv & ka_equiv:
+                sec_pts = max(sec_pts, sec_exact)
+            elif (
+                len(a_norm) >= 3
+                and len(ka_norm) >= 3
+                and (
+                    a_norm in ka_norm
+                    or ka_norm in a_norm
+                    or (a_toks and ka_toks and a_toks.issubset(ka_toks))
+                )
+            ):
+                sec_pts = max(sec_pts, sec_sub)
+
+        stem_pts = 0.0
+        if len(a_compact) >= 3:
+            if (
+                (a_equiv & source_token_equivs)
+                or (len(a_norm) >= 4 and a_norm in source_norm)
+                or (a_toks and a_toks.issubset(source_tokens))
+                or (len(a_compact) >= 6 and a_compact in source_compact)
+            ):
+                stem_pts = 38.0
+
+        best_author_pts = max(vpx_pts, sec_pts, stem_pts)
+        if vpx_pts > 0.0 and vpx_pts >= sec_pts and vpx_pts >= stem_pts:
+            matched_via_vpx = True
+
+        if best_author_pts > 0.0:
+            author_scores.append(best_author_pts)
+            a_cf = raw_a.casefold()
+            if a_cf not in matched_seen:
+                matched_seen.add(a_cf)
+                matched_authors.append(raw_a)
+
+    if author_scores:
+        author_scores.sort(reverse=True)
+        score += author_scores[0]
+        if matched_via_vpx:
+            extra = min(54.0, sum(min(18.0, s) for s in author_scores[1:]))
+        elif vpx_author_present and author_scores[0] < 38.0:
+            extra = min(24.0, sum(min(8.0, s) for s in author_scores[1:]))
+        else:
+            extra = min(45.0, sum(min(15.0, s) for s in author_scores[1:]))
+        score += extra
+        reasons.append("author")
+        if matched_via_vpx:
+            reasons.append("vpx-author")
+
+    # Version matching (tie-breaker / confirmation; never outweighs a real author match)
     stem_versions = {
         _normalize_version(m.group(1)) for m in _VERSION_TOKEN_RE.finditer(combined_source)
     }
+    tf_ver_tuple = _parse_version_tuple(tf_version_norm)
+    installed_ver_tuple = _parse_version_tuple(info_version)
+    if installed_ver_tuple is None and stem_versions:
+        for sv in stem_versions:
+            sv_tup = _parse_version_tuple(sv)
+            if sv_tup is not None and (
+                installed_ver_tuple is None
+                or _compare_version_tuples(sv_tup, installed_ver_tuple) > 0
+            ):
+                installed_ver_tuple = sv_tup
+
     if tf_version_norm:
         if info_version and tf_version_norm == info_version:
-            score += 40.0
+            score += 25.0
             reasons.append("version")
+        elif tf_ver_tuple is not None and installed_ver_tuple is not None:
+            ver_cmp = _compare_version_tuples(tf_ver_tuple, installed_ver_tuple)
+            if ver_cmp == 0:
+                score += 25.0
+                reasons.append("version")
+            elif tf_version_norm in stem_versions:
+                score += 18.0
+                reasons.append("version-stem")
+            elif ver_cmp > 0:
+                score += 8.0
+            else:
+                score -= 18.0
+                reasons.append("version-older")
         elif tf_version_norm in stem_versions:
-            score += 30.0
+            score += 18.0
             reasons.append("version-stem")
         elif info_version and (
             tf_version_norm.startswith(info_version) or info_version.startswith(tf_version_norm)
         ):
-            score += 18.0
+            score += 10.0
             reasons.append("version-prefix")
 
     # Comment / edition hint matching (e.g. VPW, VR, Hybrid, FSS)
@@ -909,7 +1122,7 @@ def _score_table_file_match(
             reasons.append("edition")
 
     # ReleaseDate year proximity
-    tf_updated = _release_date_ms(table_file)
+    tf_updated = _file_release_date_ms(table_file)
     if info_date and tf_updated:
         m = _YEAR_RE.search(info_date)
         if m:
@@ -926,10 +1139,105 @@ def _score_table_file_match(
 
     if not table_file.get("broken"):
         score += 4.0
-    if not _is_vpu_patch(table_file):
+    if not (_is_vpu_patch(table_file) or bool(table_file.get("is_vpu_patch"))):
         score += 2.0
 
-    return (score, reasons)
+    return (score, reasons, matched_authors)
+
+
+def rank_vps_game_files(
+    game: dict[str, Any],
+    *,
+    folder_name: str = "",
+    vpx_stem: str = "",
+    table_info: dict[str, str] | None = None,
+    known_authors: Sequence[str] = (),
+    existing_file_id: str = "",
+) -> dict[str, Any]:
+    """Score and rank VPX ``tableFiles`` (or formatted ``table_files``) for a VPS game."""
+
+    info_map = dict(table_info or {})
+    clean_existing_fid = _str(existing_file_id)
+
+    raw_list = game.get("tableFiles") if "tableFiles" in game else game.get("table_files")
+    all_files = [tf for tf in _as_list(raw_list) if isinstance(tf, dict)]
+    vpx_files = [
+        tf
+        for tf in all_files
+        if _str(tf.get("tableFormat") or tf.get("table_format")).casefold() == "vpx"
+    ]
+    pool = vpx_files if vpx_files else all_files
+
+    by_file_id: dict[str, dict[str, Any]] = {}
+    ranked: list[tuple[float, int, str]] = []
+    linked_file_id = ""
+
+    for tf in pool:
+        fid = _str(tf.get("id") or tf.get("file_id"))
+        if not fid:
+            continue
+        raw_score, f_reasons, f_matched_authors = _score_table_file_match(
+            tf,
+            vpx_stem=vpx_stem,
+            folder_name=folder_name,
+            table_info=info_map,
+            known_authors=known_authors,
+        )
+        rounded_score = round(raw_score, 1)
+        is_existing = bool(clean_existing_fid and fid.casefold() == clean_existing_fid.casefold())
+        if is_existing and not linked_file_id:
+            linked_file_id = fid
+
+        has_author = "author" in f_reasons
+        has_version = "version" in f_reasons or "version-stem" in f_reasons
+        if (has_author and has_version) or is_existing:
+            conf = "exact"
+        elif has_author or rounded_score >= 35.0:
+            conf = "high"
+        elif rounded_score >= 15.0:
+            conf = "suggested"
+        else:
+            conf = ""
+
+        by_file_id[fid] = {
+            "match_score": rounded_score,
+            "match_reasons": list(f_reasons),
+            "matched_authors": list(f_matched_authors),
+            "match_confidence": conf,
+            "is_best_match": False,
+        }
+        f_ts = _file_release_date_ms(tf) or 0
+        ranked.append((raw_score, f_ts, fid))
+
+    best_fid = ""
+    best_conf = ""
+    best_reasons: list[str] = []
+    best_authors: list[str] = []
+    best_score = 0.0
+
+    if ranked:
+        ranked.sort(key=lambda item: (-item[0], -item[1]))
+        top_fid = ranked[0][2]
+        top_entry = by_file_id[top_fid]
+        if top_entry["match_score"] >= 20.0:
+            best_fid = top_fid
+            best_conf = top_entry["match_confidence"]
+            best_reasons = list(top_entry["match_reasons"])
+            best_authors = list(top_entry["matched_authors"])
+            best_score = top_entry["match_score"]
+            top_entry["is_best_match"] = True
+
+    result: dict[str, Any] = {
+        "best_file_id": best_fid,
+        "best_file_confidence": best_conf,
+        "best_file_reasons": best_reasons,
+        "best_file_matched_authors": best_authors,
+        "best_file_score": best_score,
+        "by_file_id": by_file_id,
+    }
+    if linked_file_id:
+        result["linked_file_id"] = linked_file_id
+    return result
 
 
 def suggest_vps_matches(
@@ -939,6 +1247,7 @@ def suggest_vps_matches(
     vpx_stem: str = "",
     rom: str = "",
     table_info: dict[str, str] | None = None,
+    known_authors: Sequence[str] = (),
     existing_vps_id: str = "",
     existing_file_id: str = "",
     limit: int = 8,
@@ -966,7 +1275,7 @@ def suggest_vps_matches(
     extra_tokens_set = set(folder_extra + stem_extra + info_extra)
     cand_year = folder_year or stem_year or info_year
 
-    candidates: list[tuple[float, dict[str, Any], str, list[str]]] = []
+    candidates: list[tuple[float, dict[str, Any], str, list[str], dict[str, Any]]] = []
     for game in catalog.games:
         gid = _str(game.get("id"))
         meta = catalog._game_meta[gid]
@@ -988,6 +1297,7 @@ def suggest_vps_matches(
             reasons.append("existing-vps-id")
 
         has_exact_rom = bool(rom_key and rom_key in meta["rom_keys"])
+        has_rom_match = has_exact_rom
         if has_exact_rom:
             score += 260.0
             reasons.append("exact-rom")
@@ -998,6 +1308,7 @@ def suggest_vps_matches(
             ):
                 score += 65.0
                 reasons.append("rom-family")
+                has_rom_match = True
 
         core_name: str = meta["core_name"]
         core_tokens: list[str] = meta["core_tokens"]
@@ -1018,18 +1329,22 @@ def suggest_vps_matches(
                 ratio = SequenceMatcher(None, qt_core, core_name).ratio()
                 best_title_sim = max(best_title_sim, ratio)
 
+        has_title_match = False
         if exact_title_hit:
             score += 200.0
             reasons.append("exact-title")
+            has_title_match = True
         elif best_title_sim >= 0.72:
             score += best_title_sim * 150.0
             reasons.append("title-similarity")
+            has_title_match = True
 
         if core_tokens and query_tokens_set:
             overlap = set(core_tokens) & query_tokens_set
             if overlap:
                 cov = len(overlap) / max(1, len(core_tokens))
                 score += cov * 90.0
+                has_title_match = True
                 if not exact_title_hit and "title-similarity" not in reasons:
                     reasons.append("token-overlap")
 
@@ -1048,6 +1363,22 @@ def suggest_vps_matches(
         if score < 40.0 and not is_existing_id and not has_exact_rom:
             continue
 
+        ranking = rank_vps_game_files(
+            game,
+            folder_name=folder_name,
+            vpx_stem=vpx_stem,
+            table_info=info_map,
+            known_authors=known_authors,
+            existing_file_id=target_file_id,
+        )
+        has_file_author_match = any(
+            "author" in (entry.get("match_reasons") or ())
+            for entry in (ranking.get("by_file_id") or {}).values()
+        )
+        if has_file_author_match and (has_title_match or has_rom_match):
+            score += 15.0
+            reasons.append("author")
+
         if is_existing_id or (has_exact_rom and (exact_title_hit or best_title_sim >= 0.85)) or (
             exact_title_hit and cand_year is not None and game_year == cand_year
         ):
@@ -1057,13 +1388,13 @@ def suggest_vps_matches(
         else:
             confidence = "suggested"
 
-        candidates.append((score, game, confidence, reasons))
+        candidates.append((score, game, confidence, reasons, ranking))
 
     candidates.sort(key=lambda item: (-item[0], _str(item[1].get("name")).casefold()))
     top = candidates[: max(0, int(limit))]
 
     results: list[dict[str, Any]] = []
-    for score, game, confidence, reasons in top:
+    for score, game, confidence, reasons, ranking in top:
         gid = _str(game.get("id"))
         meta = catalog._game_meta[gid]
         tfs = _as_list(game.get("tableFiles"))
@@ -1073,42 +1404,48 @@ def suggest_vps_matches(
             if isinstance(tf, dict) and _str(tf.get("tableFormat")).casefold() == "vpx"
         ]
         pool = vpx_files if vpx_files else [tf for tf in tfs if isinstance(tf, dict)]
+        pool_by_id = {_str(tf.get("id")).casefold(): tf for tf in pool if _str(tf.get("id"))}
+        by_fid = ranking.get("by_file_id") or {}
 
         best_file_summary: dict[str, Any] | None = None
         best_file_id = ""
         file_confidence = ""
+        best_file_reasons: list[str] = []
+        best_file_matched_authors: list[str] = []
+        best_file_score = 0.0
 
-        if target_file_id:
-            for tf in pool:
-                if _str(tf.get("id")).casefold() == target_file_id.casefold():
-                    best_file_id = _str(tf.get("id"))
-                    best_file_summary = _summarize_table_file(tf)
-                    file_confidence = "exact"
-                    break
-
-        if best_file_summary is None and pool:
-            file_scored: list[tuple[float, int, dict[str, Any], list[str]]] = []
-            for tf in pool:
-                f_score, f_reasons = _score_table_file_match(
-                    tf,
-                    vpx_stem=vpx_stem,
-                    folder_name=folder_name,
-                    table_info=info_map,
-                )
-                f_ts = _release_date_ms(tf) or 0
-                file_scored.append((f_score, f_ts, tf, f_reasons))
-            file_scored.sort(key=lambda item: (-item[0], -item[1]))
-            top_f_score, _, top_tf, top_f_reasons = file_scored[0]
+        linked_fid = _str(ranking.get("linked_file_id"))
+        if linked_fid and linked_fid.casefold() in pool_by_id:
+            tf = pool_by_id[linked_fid.casefold()]
+            best_file_id = _str(tf.get("id"))
+            best_file_summary = _summarize_table_file(tf)
+            file_confidence = "exact"
+            f_info = by_fid.get(best_file_id) or {}
+            best_file_reasons = list(f_info.get("match_reasons") or ())
+            best_file_matched_authors = list(f_info.get("matched_authors") or ())
+            best_file_score = float(f_info.get("match_score") or 0.0)
+        elif ranking.get("best_file_id") and _str(ranking["best_file_id"]).casefold() in pool_by_id:
+            best_file_id = _str(ranking["best_file_id"])
+            best_file_summary = _summarize_table_file(pool_by_id[best_file_id.casefold()])
+            file_confidence = _str(ranking.get("best_file_confidence"))
+            best_file_reasons = list(ranking.get("best_file_reasons") or ())
+            best_file_matched_authors = list(ranking.get("best_file_matched_authors") or ())
+            best_file_score = float(ranking.get("best_file_score") or 0.0)
+        elif pool:
+            top_tf = max(
+                pool,
+                key=lambda tf: (
+                    float((by_fid.get(_str(tf.get("id"))) or {}).get("match_score") or 0.0),
+                    _release_date_ms(tf) or 0,
+                ),
+            )
             best_file_id = _str(top_tf.get("id"))
             best_file_summary = _summarize_table_file(top_tf)
-            if "author" in top_f_reasons and (
-                "version" in top_f_reasons or "version-stem" in top_f_reasons
-            ):
-                file_confidence = "exact"
-            elif top_f_score >= 30.0:
-                file_confidence = "high"
-            else:
-                file_confidence = "suggested"
+            f_info = by_fid.get(best_file_id) or {}
+            file_confidence = _str(f_info.get("match_confidence")) or "suggested"
+            best_file_reasons = list(f_info.get("match_reasons") or ())
+            best_file_matched_authors = list(f_info.get("matched_authors") or ())
+            best_file_score = float(f_info.get("match_score") or 0.0)
 
         results.append(
             {
@@ -1123,6 +1460,9 @@ def suggest_vps_matches(
                 "match_reasons": reasons,
                 "best_file_id": best_file_id,
                 "file_confidence": file_confidence,
+                "best_file_reasons": best_file_reasons,
+                "best_file_matched_authors": best_file_matched_authors,
+                "best_file_score": best_file_score,
                 "best_file": best_file_summary,
                 "roms": list(meta["roms"]),
                 "vpx_count": len(vpx_files),

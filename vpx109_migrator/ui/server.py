@@ -357,11 +357,12 @@ def make_handler(state: MigratorAppState, shutdown_fn: Any) -> type[BaseHTTPRequ
             if path == "/api/vps/game":
                 qs = parse_qs(parsed.query)
                 vps_id = (qs.get("vps_id") or qs.get("id") or [""])[0].strip()
+                stem = (qs.get("stem") or [""])[0].strip()
                 if not vps_id:
                     self._send_json({"error": "vps_id is required."}, HTTPStatus.BAD_REQUEST)
                     return
                 try:
-                    self._send_json(state.vps_game_details(vps_id))
+                    self._send_json(state.vps_game_details(vps_id, stem=stem))
                 except ValueError as exc:
                     status = (
                         HTTPStatus.NOT_FOUND

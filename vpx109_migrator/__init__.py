@@ -458,6 +458,7 @@ from .vps import (
     format_info_title,
     is_vps_vpmu_entry,
     normalize_vps_sync_fields,
+    rank_vps_game_files,
     refresh_vps_db,
     suggest_vps_matches,
 )
