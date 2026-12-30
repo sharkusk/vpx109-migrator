@@ -4,7 +4,7 @@
 
 Migrate a legacy **Visual Pinball X (≤ 10.8) + PinUP Popper** cabinet into **VPX 10.9's per-table folder layout** — via a browser UI or CLI, with no external dependencies *(tested against **Visual Pinball X 10.9.0 Release Candidate 4 (RC4, Windows x64 BGFX, commit `60138bc76`)**)*.
 
-[Quick Start](#-quick-start) · [New in v1.3.3](#-new-in-v133) · [Video Demo](#-video-demo) · [Features](#-features) · [CLI Reference](#-cli-reference) · [After Migrating](#-after-migrating) · [Technical Docs](#-technical-docs)
+[Quick Start](#-quick-start) · [New in v1.3.4](#-new-in-v134) · [Video Demo](#-video-demo) · [Features](#-features) · [CLI Reference](#-cli-reference) · [After Migrating](#-after-migrating) · [Technical Docs](#-technical-docs)
 
 ---
 
@@ -30,11 +30,20 @@ python3 migrate_vpx109.py         # Guided terminal wizard (or run_migrator.bat)
 
 ---
 
-## ✨ New in v1.3.3
+## ✨ New in v1.3.4
+
+- **Smarter Install / VPS Upgrades & Update Badges:** Staging a VPS release for an already-installed game now automatically targets your existing 10.9 table folder (even when named differently, e.g. `Star Wars LE`) in **Upgrade** mode with a 1-click **Install as New Copy Instead** toggle and multi-copy picker, and shows live **`Update vX.Y`** / **`Newer Alt`** badges directly on both the VPS catalog list and individual release cards.
+- **Better Upgrade ROM Detection:** Upgrades now prioritize the `.vpx` script's actual ROM, check the existing table's `pinmame/roms` and local `pinmame/alias.txt` case-insensitively, and fall back to sibling 10.9 table folders before reporting a ROM missing.
+- **Seamless LAN Auto-Update Sessions:** Auto-updating in LAN mode now preserves your remote browser session across the server restart so you stay logged in without re-entering the PIN.
+
+<details>
+<summary><strong>Previous Release Highlights (v1.3.3)</strong></summary>
 
 - **Smarter DOF Updates, Pre-Download Prompt & Live Key Verification:** Reads your local `directoutputconfig*.ini` `[version]` revision, shows exact revision deltas (`+N versions ahead`, keyless version checks), prompts for confirmation before starting the slow ZIP download, summarizes which `[Config DOF]` tables (and installed 10.9 ROMs) changed after syncing, verifies newly entered DOF API keys before saving (surfacing errors if an on-disk key fails), and keeps **Settings** config-only while running updates from **Manage 10.9** or the topbar **⬆ DOF** pill.
 - **Accurate Install / VPS `Installed` Badges:** Matches `Installed` strictly by linked `vps_id` (plus `Installed (N)` for multi-copy games and per-release `Installed` tags) so unrelated flavors sharing the same ROM (e.g., AC/DC variants) are no longer falsely marked installed.
 - **Future-Proof Auto-Updater:** Automatically discovers new root launcher/doc files (like `run_migrator_lan.bat`) in future update ZIPs while strictly preserving user config, state, keys, and portable binaries.
+
+</details>
 
 <details>
 <summary><strong>Previous Release Highlights (v1.3.2)</strong></summary>
