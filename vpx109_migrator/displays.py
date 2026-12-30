@@ -1683,7 +1683,6 @@ PUP_KEEP_DISPLAY_TO_MEDIA = {
     "5": "menu",      # PinUP Popper Apron / FullDMD screen (KeepDisplays=5)
     "9": "other2",
     "8": "other1",
-    "1": "dmd",
     "0": "topper",
 }
 
@@ -1693,7 +1692,7 @@ def keep_displays_media_folders(game_keep: str, emu_keep: str) -> list[str] | No
 
     - Returns ``[]`` when Popper explicitly sets ``NONE`` (table hides the background).
     - Returns ordered folder keys (e.g. ``['menu']`` for ``KeepDisplays=5``) when configured.
-    - Returns ``None`` when no ``KeepDisplays`` setting was available (fallback to FullDMD/Menu/DMD).
+    - Returns ``None`` when no ``KeepDisplays`` setting was available (fallback to FullDMD/Menu).
     """
 
     raw = (game_keep or "").strip() or (emu_keep or "").strip()

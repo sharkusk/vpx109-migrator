@@ -167,8 +167,9 @@ MEDIA_TYPES = {
 }
 
 # Priority order of Popper media folders mapped to VPX 10.9 Frontend's `(ScoreView)` browsing slot.
-# FullDMD / Menu (16:9 full-screen ScoreView backgrounds) take precedence over narrow 4:1 DMD clips.
-SCOREVIEW_BROWSING_FOLDERS = ("scoreview", "fulldmd", "menu", "dmd")
+# Only 16:9 full-screen ScoreView / FullDMD / Menu media belong here; POPMedia\DMD holds browsing-only
+# 4:1 high-score/attract clips and must NEVER be promoted to `(ScoreView)` or treated as FullDMD.
+SCOREVIEW_BROWSING_FOLDERS = ("scoreview", "fulldmd", "menu")
 
 SIDECAR_SUFFIXES = {".directb2s", ".b2spro", ".ini", ".res", ".info", ".vbs", ".pdf", ".png", ".txt", ".jpg"}
 

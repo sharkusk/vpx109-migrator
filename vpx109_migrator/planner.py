@@ -882,7 +882,12 @@ def _table_file_transfers(
         )
         if keep_folders == []:
             return None, None, None  # Popper explicitly hides background (GKeepDisplays=NONE)
-        folder_order = keep_folders if keep_folders is not None else ["fulldmd", "menu", "dmd"]
+        if keep_folders is not None:
+            folder_order = [f for f in keep_folders if f.casefold() != "dmd"]
+        else:
+            folder_order = ["fulldmd", "menu"]
+        if not folder_order:
+            return None, None, None
         media_index = cabinet.nix_media or cabinet.media
 
         stem_keys = [plan.stem.casefold()]

@@ -80,12 +80,7 @@ SYNC_SLOTS: dict[str, SyncSlot] = {
         "scoreview",
         "Menu",
         "ScoreView",
-        popper_read_fallbacks=tuple(
-            MEDIA_TYPES[f]
-            for f in SCOREVIEW_BROWSING_FOLDERS
-            if f in {"fulldmd", "dmd"} and f in MEDIA_TYPES
-        )
-        or ("FullDMD", "DMD"),
+        popper_read_fallbacks=("FullDMD",),
     ),
     "dmd": SyncSlot("dmd", "DMD", "DMD"),
     "topper": SyncSlot("topper", "Topper", "Topper"),

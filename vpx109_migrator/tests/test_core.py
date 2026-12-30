@@ -651,7 +651,7 @@ def run_self_test() -> int:
         sv_tr = next(tr for tr in media_plan2.transfers if tr.dest.name == "(ScoreView) Attack v2.mp4")
         assert sv_tr.source is not None and sv_tr.source.parent.name == "Menu"
         assert any(tr.dest.name == "(DMD) Attack v2.mp4" for tr in media_plan2.transfers)
-        # When Menu is skipped/absent, DMD falls back to (ScoreView)
+        # When Menu is skipped/absent, DMD NEVER promotes to (ScoreView) — it stays strictly (DMD)
         indexed3, labels3 = index_media(media_root, DirCache(), skip_menu=True)
         media_plan3 = TablePlan(stem="Attack v2", vpx=root / "Attack v2.vpx", dest_dir=root / "out" / "Attack v2")
         _plan_media(
@@ -659,8 +659,9 @@ def run_self_test() -> int:
             make_cabinet(media=indexed3, media_labels=labels3),
             PopperRecord(game_name="Attack"),
         )
-        sv_tr3 = next(tr for tr in media_plan3.transfers if tr.dest.name == "(ScoreView) Attack v2.mp4")
-        assert sv_tr3.source is not None and sv_tr3.source.parent.name == "DMD"
+        assert not any(tr.dest.name.startswith("(ScoreView)") for tr in media_plan3.transfers), media_plan3.transfers
+        dmd_tr3 = next(tr for tr in media_plan3.transfers if tr.dest.name == "(DMD) Attack v2.mp4")
+        assert dmd_tr3.source is not None and dmd_tr3.source.parent.name == "DMD"
 
         # Music subfolder preservation & dynamic music folder/prefix discovery
         music_root = root / "Music"
@@ -1330,7 +1331,7 @@ def run_self_test() -> int:
         assert "\t\t\tRect: [91, 613, 1735, 434]" in nix_sample
         assert "\t\t\tSize: [128, 32]" in nix_sample and "\t\t\tSize: [128, 16]" in nix_sample
         assert "\tWidth: 128\n\tHeight: 32" not in nix_sample
-        nix_media_dir = cabinet_path / "PinUPSystem" / "POPMedia" / "Visual Pinball X" / "DMD"
+        nix_media_dir = cabinet_path / "PinUPSystem" / "POPMedia" / "Visual Pinball X" / "Menu"
         nix_media_dir.mkdir(parents=True, exist_ok=True)
         atk_dmd_png = nix_media_dir / "Attack.png"
         atk_dmd_png.write_bytes(b"\x89PNG\r\n\x1a\n")
@@ -1338,6 +1339,12 @@ def run_self_test() -> int:
         vid_vpx.write_bytes(b"fake")
         vid_mp4 = nix_media_dir / "VideoTable.mp4"
         vid_mp4.write_bytes(b"mp4bytes")
+        dmd_only_vpx = games / "DmdOnlyTable.vpx"
+        dmd_only_vpx.write_bytes(b"fake")
+        dmd_attract_dir = cabinet_path / "PinUPSystem" / "POPMedia" / "Visual Pinball X" / "DMD"
+        dmd_attract_dir.mkdir(parents=True, exist_ok=True)
+        dmd_only_mp4 = dmd_attract_dir / "DmdOnlyTable.mp4"
+        dmd_only_mp4.write_bytes(b"highscore_dmd_video")
         nix_dest = cabinet_path / "nix_out" / "Tables"
         nix_cab = make_cabinet(
             tables=games,
@@ -1352,8 +1359,11 @@ def run_self_test() -> int:
             display_monitors=merged_mons,
             default_dmd_monitor=def_dmd,
             dmd_origin=(6400, 0),
-            media={"dmd": {"attack": [atk_dmd_png], "videotable": [vid_mp4]}},
-            media_labels={"dmd": "DMD"},
+            media={
+                "menu": {"attack": [atk_dmd_png], "videotable": [vid_mp4]},
+                "dmd": {"dmdonlytable": [dmd_only_mp4]},
+            },
+            media_labels={"menu": "Menu", "dmd": "DMD"},
             copy_media=False,
         )
         nix_cab.rom_overrides["attack"] = "bbb109"
@@ -1361,6 +1371,10 @@ def run_self_test() -> int:
         p_nix_atk = analyze_table(attack_vpx, nix_cab, {})
         p_nix_vid = analyze_table(vid_vpx, nix_cab, {})
         p_nix_taxi = analyze_table(taxi3_vpx, nix_cab, {})
+        p_nix_dmd_only = analyze_table(dmd_only_vpx, nix_cab, {})
+        assert not any(tr.kind in {"nix", "nix_bg", "pup_fulldmd"} for tr in p_nix_dmd_only.transfers), (
+            "POPMedia\\DMD high-score clip must never trigger FullDMD / Nixie background"
+        )
         # Attack gets Attack.nix with the DmdDevice.ini cutout and NO Attack_Popper.ini
         atk_nix_tr = next(tr for tr in p_nix_atk.transfers if tr.kind == "nix")
         assert atk_nix_tr.dest.name == "Attack.nix" and atk_nix_tr.payload is not None
@@ -7108,5 +7122,33 @@ def run_self_test() -> int:
             assert prot_res["ok"] is True and prot_res["cleaned_imports"] == []
             assert prot_rom.is_file(), "ROM inside central_rom_dirs must never be deleted"
             assert prot_vpx.is_file(), "File inside dest_tables must never be deleted"
+
+            # 37. Manage 10.9 FullDMD background detection: POPMedia\Menu works, POPMedia\DMD
+            #     (and stale medias/(ScoreView) copied from POPMedia\DMD) are NEVER treated as FullDMD.
+            dmd_bg_root = cleanup_root.parent / "dmd_never_fulldmd"
+            dmd_bg_dest = dmd_bg_root / "VP109" / "Tables"
+            dmd_bg_pop = dmd_bg_root / "PinUPSystem" / "POPMedia" / "Visual Pinball X"
+            (dmd_bg_pop / "Menu").mkdir(parents=True)
+            (dmd_bg_pop / "DMD").mkdir(parents=True)
+            t_hs = dmd_bg_dest / "HighScoreOnly"
+            (t_hs / "medias").mkdir(parents=True)
+            (t_hs / "HighScoreOnly.vpx").write_bytes(cl_vpx_bytes)
+            hs_vid = b"highscore_attract_mp4_bytes_12345"
+            (dmd_bg_pop / "DMD" / "HighScoreOnly.mp4").write_bytes(hs_vid)
+            # Simulate a stale (ScoreView) file copied from POPMedia\DMD by an older version
+            (t_hs / "medias" / "(ScoreView) HighScoreOnly.mp4").write_bytes(hs_vid)
+
+            t_menu = dmd_bg_dest / "RealMenuTable"
+            t_menu.mkdir(parents=True)
+            (t_menu / "RealMenuTable.vpx").write_bytes(cl_vpx_bytes)
+            (dmd_bg_pop / "Menu" / "RealMenuTable.mp4").write_bytes(b"real_menu_fulldmd_video")
+
+            m109_bg_ctx = build_manage109_context(dmd_bg_dest, popper_media=dmd_bg_pop)
+            assert m109_bg_ctx.media_index, "Manage 10.9 context should index POPMedia folders"
+            m109_bg_tbls = {t.stem: t for t in scan_109_tables(dmd_bg_dest, m109_bg_ctx)}
+            assert m109_bg_tbls["HighScoreOnly"].bg_media is None, m109_bg_tbls["HighScoreOnly"]
+            assert m109_bg_tbls["RealMenuTable"].bg_media is not None, m109_bg_tbls["RealMenuTable"]
+            assert m109_bg_tbls["RealMenuTable"].bg_media.parent.name == "Menu"
+            assert m109_bg_tbls["RealMenuTable"].bg_media_source == "popmedia"
     print("self-test passed")
     return 0

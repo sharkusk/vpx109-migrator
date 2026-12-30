@@ -67,6 +67,7 @@ from .displays import (
 )
 from .executor import execute_transfer
 from .models import (
+    DirCache,
     NIX_IMAGE_EXT,
     NIX_VIDEO_EXT,
     ScriptInfo,
@@ -328,7 +329,7 @@ def _read_pup_dmd_rect(pup_dir: Path, cw: int, ch: int) -> tuple[int, int, int, 
 
 SCAN_META_CACHE_SCHEMA = 1
 SCAN_META_CACHE_FILENAME = "scan_meta_cache.json"
-SCAN_SNAPSHOT_CACHE_SCHEMA = 1
+SCAN_SNAPSHOT_CACHE_SCHEMA = 2
 SCAN_SNAPSHOT_CACHE_FILENAME = "scan_snapshot_cache.json"
 _PUP_FP_CONTROL_FILES = (
     "screens.pup",
@@ -1163,7 +1164,12 @@ def build_manage109_context(
 
     if (not skip_media_index) and popper_media is not None and popper_media.is_dir():
         try:
-            ctx.media_index = index_media(popper_media)
+            raw_media, _labels = index_media(popper_media, DirCache(), skip_menu=False)
+            pivoted: dict[str, dict[str, list[Path]]] = {}
+            for folder_key, by_stem in raw_media.items():
+                for stem_cf, paths in by_stem.items():
+                    pivoted.setdefault(stem_cf, {}).setdefault(folder_key, []).extend(paths)
+            ctx.media_index = pivoted
         except Exception:
             ctx.media_index = {}
 
@@ -1218,6 +1224,52 @@ def _find_table_pup_dir(table_dir: Path) -> tuple[Path | None, bool]:
     return None, False
 
 
+def _same_media_file_hint(a: Path, b: Path) -> bool:
+    """Return True if ``a`` and ``b`` are the same file (hardlink) or same extension & byte size."""
+    if a.suffix.casefold() != b.suffix.casefold():
+        return False
+    try:
+        if os.path.samefile(a, b):
+            return True
+    except OSError:
+        pass
+    try:
+        sa = a.stat().st_size
+        sb = b.stat().st_size
+        return sa > 0 and sa == sb
+    except OSError:
+        return False
+
+
+def _is_stale_popper_dmd_copy(
+    sv_file: Path,
+    medias_dir: Path,
+    table_media: dict[str, list[Path]],
+) -> bool:
+    """Return True when ``medias/(ScoreView) ...`` was actually copied from ``POPMedia/DMD``."""
+    has_real_menu = any(
+        fk.casefold() in {"menu", "fulldmd", "scoreview"} and bool(paths)
+        for fk, paths in table_media.items()
+    )
+    if has_real_menu:
+        return False
+    for fk, paths in table_media.items():
+        if fk.casefold() != "dmd":
+            continue
+        for p in paths:
+            if _same_media_file_hint(sv_file, p):
+                return True
+    if medias_dir.is_dir():
+        try:
+            for child in medias_dir.iterdir():
+                if child.is_file() and child.name.casefold().startswith("(dmd)"):
+                    if _same_media_file_hint(sv_file, child):
+                        return True
+        except OSError:
+            pass
+    return False
+
+
 def _find_table_bg_media(
     table_dir: Path,
     stem: str,
@@ -1227,10 +1279,17 @@ def _find_table_bg_media(
 ) -> tuple[Path | None, str, str]:
     """Locate the best FullDMD background video or image for one 10.9 table.
 
+    FullDMD / ScoreView backgrounds come from ``POPMedia\\Menu`` (or ``FullDMD`` / ``ScoreView``)
+    or explicit table ``medias/(ScoreView)`` / ``medias/(FullDMD)`` assets — NEVER from
+    ``POPMedia\\DMD`` high-score/attract clips.
+
     Returns ``(path, kind ["video"|"image"|""], source ["table-medias"|"fulldmd-pup"|"popmedia"|""])``.
     """
     medias_dir = table_dir / "medias"
-    # 1. Check table's own medias/(ScoreView) * first (works even after POPMedia/10.8 removed)
+    table_media = media_index.get(stem.casefold()) or media_index.get(table_dir.name.casefold()) or {}
+
+    # 1. Check table's own medias/(ScoreView) * first (works even after POPMedia/10.8 removed),
+    #    ignoring stale copies that originated from POPMedia\DMD high-score/attract clips.
     if medias_dir.is_dir():
         sv_videos: list[Path] = []
         sv_images: list[Path] = []
@@ -1240,6 +1299,8 @@ def _find_table_bg_media(
                     continue
                 low = child.name.casefold()
                 if low.startswith("(scoreview)") or low.startswith("(fulldmd)"):
+                    if low.startswith("(scoreview)") and _is_stale_popper_dmd_copy(child, medias_dir, table_media):
+                        continue
                     ext = child.suffix.lower()
                     if ext in NIX_VIDEO_EXT:
                         sv_videos.append(child)
@@ -1265,9 +1326,8 @@ def _find_table_bg_media(
                     if child.is_file() and child.suffix.lower() in NIX_IMAGE_EXT:
                         return child, "image", "fulldmd-pup"
 
-    # 3. Check POPMedia (Menu, FullDMD) — prefer Menu/FullDMD (skip browsing-only DMD attract videos)
-    table_media = media_index.get(stem.casefold()) or media_index.get(table_dir.name.casefold()) or {}
-    for folder in ("Menu", "FullDMD"):
+    # 3. Check POPMedia (Menu, FullDMD, ScoreView) — NEVER POPMedia\DMD browsing/high-score clips
+    for folder in ("Menu", "FullDMD", "ScoreView"):
         for folder_key, paths in table_media.items():
             if folder_key.casefold() != folder.casefold():
                 continue
