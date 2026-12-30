@@ -47,6 +47,7 @@ class PopperRecord:
     theme: str = ""
     version: str = ""
     date_file_updated: str = ""
+    date_added: str = ""
     last_run: str = ""
     start_count: int | None = None
     run_time: int | None = None
@@ -247,6 +248,7 @@ def load_popper_games(
         col_gkeep = "g.GKeepDisplays" if "gkeepdisplays" in game_cols else "''"
         col_webgameid = "g.WEBGameID" if "webgameid" in game_cols else "''"
         col_datefileupd = "g.DateFileUpdated" if "datefileupdated" in game_cols else "''"
+        col_dateadded = "g.DateAdded" if "dateadded" in game_cols else "''"
         for group_idx, emu_ids in enumerate(emu_groups):
             placeholders = ",".join("?" for _ in emu_ids)
             query = f"""
@@ -255,7 +257,7 @@ def load_popper_games(
                        g.NumPlayers, g.GameType, g.GameTheme, g.GAMEVER,
                        MAX(s.LastPlayed), SUM(s.NumberPlays), SUM(s.TimePlayedSecs),
                        g.GameName, {col_altrun}, {col_altexe}, {col_launchvar}, {col_gkeep},
-                       {col_webgameid}, {col_datefileupd}
+                       {col_webgameid}, {col_datefileupd}, {col_dateadded}
                 FROM Games g
                 LEFT JOIN GamesStats s ON s.GameID = g.GameID
                 WHERE g.EMUID IN ({placeholders})
@@ -282,6 +284,7 @@ def load_popper_games(
                     theme=_text(row[12]),
                     version=_text(row[13]),
                     date_file_updated=_popper_time(row[23]),
+                    date_added=_popper_time(row[24]),
                     last_run=_popper_time(row[14]),
                     start_count=_positive_int(row[15]),
                     run_time=_positive_int(row[16]),
@@ -312,6 +315,7 @@ def load_popper_games(
                             theme=record.theme or prev.theme,
                             version=record.version or prev.version,
                             date_file_updated=record.date_file_updated or prev.date_file_updated,
+                            date_added=record.date_added or prev.date_added,
                             last_run=max(filter(None, [prev.last_run, record.last_run]), default=None),
                             start_count=(
                                 max(prev.start_count or 0, record.start_count or 0) or None

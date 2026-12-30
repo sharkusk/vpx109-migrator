@@ -3383,6 +3383,7 @@ class MigratorAppState:
                     "version": rec.version or "",
                     "game_ver": rec.version or "",
                     "date_file_updated": rec.date_file_updated or "",
+                    "date_added": rec.date_added or "",
                     "authors": authors_list,
                     "author": ", ".join(authors_list),
                     "vps_id": rec.vps_id or "",

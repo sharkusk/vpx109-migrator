@@ -6944,12 +6944,13 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
     if (relDateInp) relDateInp.value = origRelStr;
     const origInstMs = vs.installed_at ?? null;
     const origInstStr = formatEpochDate(origInstMs);
-    const seedInstStr = origInstStr || (!vs.vps_id && tbl.vpx_mtime ? formatEpochDate(tbl.vpx_mtime) : '');
-    if (instDateInp) instDateInp.value = seedInstStr;
+    if (instDateInp) instDateInp.value = origInstStr;
     vpsMatchCtx.origReleaseDateStr = origRelStr;
     vpsMatchCtx.origReleaseDateMs = origRelMs;
     vpsMatchCtx.origInstalledAtStr = origInstStr;
     vpsMatchCtx.origInstalledAt = origInstMs;
+    vpsMatchCtx.instDateUserEdited = false;
+    applyVpsMatchInstallDateSeed(tbl, null, { onlyIfEmpty: true });
     if (popChk) {
       const hasPop = isPopperConfigured();
       popChk.disabled = !hasPop;
@@ -6996,6 +6997,7 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
       vpsMatchCtx.details = details || null;
       if (details) {
         renderVpsMatchContextCard(tbl, details);
+        applyVpsMatchInstallDateSeed(tbl, details, { onlyIfEmpty: true });
         if (verInp && !verInp.value.trim() && details.popper_info && details.popper_info.found) {
           const popVer = cleanVerPrefixJS(details.popper_info.version || details.popper_info.game_ver || '');
           if (popVer) verInp.value = popVer;
@@ -7034,6 +7036,101 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
   document.getElementById('vps-match-q')?.addEventListener('keydown', (ev) => {
     if (ev.key === 'Enter') { ev.preventDefault(); searchVpsMatchManual(); }
   });
+  function normalizeDateYmd(raw) {
+    if (raw == null || raw === '') return '';
+    if (typeof raw === 'number' && Number.isFinite(raw) && raw > 0) {
+      return formatEpochDate(raw) || '';
+    }
+    const s = String(raw).trim();
+    if (!s) return '';
+    if (/^\d+$/.test(s)) {
+      return formatEpochDate(Number(s)) || '';
+    }
+    const mIso = s.match(/^(\d{4})-(\d{2})-(\d{2})/);
+    if (mIso) return `${mIso[1]}-${mIso[2]}-${mIso[3]}`;
+    const ms = Date.parse(s);
+    if (!Number.isNaN(ms) && ms > 0) {
+      return formatEpochDate(ms) || '';
+    }
+    return '';
+  }
+
+  function applyVpsMatchInstallDateSeed(tbl, details, opts) {
+    const onlyIfEmpty = Boolean(opts && opts.onlyIfEmpty);
+    const instDateInp = document.getElementById('vps-match-install-date');
+    const hintEl = document.getElementById('vps-match-install-date-hint');
+    const chipsEl = document.getElementById('vps-match-install-date-chips');
+    if (!instDateInp) return;
+
+    const det = details || {};
+    const vs = (det.vps_status || (tbl && tbl.vps_status) || {});
+    const pi = (det.popper_info && det.popper_info.found) ? det.popper_info : {};
+    const savedStr = normalizeDateYmd(vs.installed_at);
+    const vpxStr = normalizeDateYmd(det.vpx_mtime ?? (tbl && tbl.vpx_mtime));
+    const popUpdStr = normalizeDateYmd(pi.date_file_updated);
+    const popAddStr = normalizeDateYmd(pi.date_added);
+    const todayStr = formatEpochDate(Date.now());
+
+    // Priority: 1) Saved .info InstalledAt, 2) .vpx file mtime, 3) Popper DateFileUpdated, 4) Popper DateAdded
+    let bestStr = '';
+    let bestSource = '';
+    if (savedStr) {
+      bestStr = savedStr;
+      bestSource = 'Saved in .info';
+    } else if (vpxStr) {
+      bestStr = vpxStr;
+      bestSource = 'Auto-filled from .vpx file date';
+    } else if (popUpdStr) {
+      bestStr = popUpdStr;
+      bestSource = 'Auto-filled from Popper FileUpdated';
+    } else if (popAddStr) {
+      bestStr = popAddStr;
+      bestSource = 'Auto-filled from Popper DateAdded';
+    }
+
+    if (!vpsMatchCtx.instDateUserEdited) {
+      if (!onlyIfEmpty || !instDateInp.value.trim()) {
+        if (bestStr) instDateInp.value = bestStr;
+        if (hintEl) hintEl.textContent = bestSource || '';
+      } else if (hintEl && !hintEl.textContent && bestSource && instDateInp.value.trim() === bestStr) {
+        hintEl.textContent = bestSource;
+      }
+    }
+
+    if (chipsEl) {
+      const chipDefs = [];
+      const addChip = (label, ymd, sourceLabel) => {
+        if (!ymd) return;
+        if (chipDefs.some((c) => c.label === label)) return;
+        chipDefs.push({ label, ymd, sourceLabel });
+      };
+      if (vpxStr) addChip(`.vpx (${vpxStr})`, vpxStr, 'From .vpx file date');
+      if (popUpdStr && popUpdStr !== vpxStr) addChip(`Popper FileUpdated (${popUpdStr})`, popUpdStr, 'From Popper FileUpdated');
+      if (popAddStr && popAddStr !== vpxStr && popAddStr !== popUpdStr) addChip(`Popper DateAdded (${popAddStr})`, popAddStr, 'From Popper DateAdded');
+      if (todayStr && todayStr !== vpxStr) addChip(`Today (${todayStr})`, todayStr, 'Set to today');
+
+      chipsEl.innerHTML = '';
+      chipDefs.forEach((c) => {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'inst-rom-alias-chip';
+        btn.textContent = c.label;
+        btn.addEventListener('click', () => {
+          instDateInp.value = c.ymd;
+          vpsMatchCtx.instDateUserEdited = true;
+          if (hintEl) hintEl.textContent = c.sourceLabel;
+        });
+        chipsEl.appendChild(btn);
+      });
+    }
+  }
+
+  document.getElementById('vps-match-install-date')?.addEventListener('input', () => {
+    vpsMatchCtx.instDateUserEdited = true;
+    const hintEl = document.getElementById('vps-match-install-date-hint');
+    if (hintEl) hintEl.textContent = 'Custom date';
+  });
+
   document.getElementById('btn-vps-match-fill-vpx')?.addEventListener('click', () => {
     const det = vpsMatchCtx.details || vpsMatchCtx.tbl || {};
     const vi = det.vpx_info || {};
@@ -7042,8 +7139,14 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
     const pi = (det.popper_info && det.popper_info.found) ? det.popper_info : {};
     const verInp = document.getElementById('vps-match-ver');
     const instDateInp = document.getElementById('vps-match-install-date');
+    const hintEl = document.getElementById('vps-match-install-date-hint');
     if (verInp) verInp.value = cleanVerPrefixJS(vi.TableVersion || infoSec.Version || im.version || im.Version || pi.version || pi.game_ver || '');
-    if (instDateInp) instDateInp.value = formatEpochDate(det.vpx_mtime) || '';
+    const vpxYmd = normalizeDateYmd(det.vpx_mtime ?? (vpsMatchCtx.tbl && vpsMatchCtx.tbl.vpx_mtime));
+    if (instDateInp && vpxYmd) {
+      instDateInp.value = vpxYmd;
+      vpsMatchCtx.instDateUserEdited = true;
+      if (hintEl) hintEl.textContent = 'From .vpx file date';
+    }
     verInp?.focus();
   });
   document.getElementById('settings-vps-meta-details')?.addEventListener('change', () => {
