@@ -4,7 +4,7 @@
 
 Migrate a legacy **Visual Pinball X (≤ 10.8) + PinUP Popper** cabinet into **VPX 10.9's per-table folder layout** — via a browser UI or CLI, with no external dependencies *(tested against **Visual Pinball X 10.9.0 Release Candidate 4 (RC4, Windows x64 BGFX, commit `60138bc76`)**)*.
 
-[Quick Start](#-quick-start) · [New in v1.3.2](#-new-in-v132) · [Video Demo](#-video-demo) · [Features](#-features) · [CLI Reference](#-cli-reference) · [After Migrating](#-after-migrating) · [Technical Docs](#-technical-docs)
+[Quick Start](#-quick-start) · [New in v1.3.3](#-new-in-v133) · [Video Demo](#-video-demo) · [Features](#-features) · [CLI Reference](#-cli-reference) · [After Migrating](#-after-migrating) · [Technical Docs](#-technical-docs)
 
 ---
 
@@ -30,10 +30,19 @@ python3 migrate_vpx109.py         # Guided terminal wizard (or run_migrator.bat)
 
 ---
 
-## ✨ New in v1.3.2
+## ✨ New in v1.3.3
+
+- **Smarter DOF Updates, Pre-Download Prompt & Live Key Verification:** Reads your local `directoutputconfig*.ini` `[version]` revision, shows exact revision deltas (`+N versions ahead`, keyless version checks), prompts for confirmation before starting the slow ZIP download, summarizes which `[Config DOF]` tables (and installed 10.9 ROMs) changed after syncing, verifies newly entered DOF API keys before saving (surfacing errors if an on-disk key fails), and keeps **Settings** config-only while running updates from **Manage 10.9** or the topbar **⬆ DOF** pill.
+- **Accurate Install / VPS `Installed` Badges:** Matches `Installed` strictly by linked `vps_id` (plus `Installed (N)` for multi-copy games and per-release `Installed` tags) so unrelated flavors sharing the same ROM (e.g., AC/DC variants) are no longer falsely marked installed.
+- **Future-Proof Auto-Updater:** Automatically discovers new root launcher/doc files (like `run_migrator_lan.bat`) in future update ZIPs while strictly preserving user config, state, keys, and portable binaries.
+
+<details>
+<summary><strong>Previous Release Highlights (v1.3.2)</strong></summary>
 
 - **LAN Mode Launcher (`run_migrator_lan.bat`) & Auto-Update Fix:** Double-click launcher for PIN-protected remote Web UI access over your local network (included in all release bundles and 1-click updates), plus instant reload to the PIN prompt after auto-updating from a remote browser.
 - **VPS Game-Only Update Tracking Fallback:** Tables linked to a VPS game without a specific release match now check for newer VPX releases using their saved Installed Date — or the `.vpx` file date as a fallback — with calendar-day comparison and a clear baseline note in the Inspector.
+
+</details>
 
 <details>
 <summary><strong>Previous Release Highlights (v1.3.1)</strong></summary>
