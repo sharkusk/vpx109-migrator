@@ -1910,7 +1910,7 @@
       const shouldAuto = ('check_dof_updates_on_startup' in opts)
         ? Boolean(opts.check_dof_updates_on_startup)
         : (st && 'check_dof_updates_on_startup' in st ? Boolean(st.check_dof_updates_on_startup) : fallbackDofAuto);
-      if (st && st.has_dof_api_key && shouldAuto) {
+      if (shouldAuto && st && (st.has_dof_api_key || st.found)) {
         checkDofUpdates({ auto: true, silent: true }).catch(() => {});
       }
     }).catch(() => {});
@@ -2748,6 +2748,9 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
       document.getElementById('fs-modal')?.classList.remove('open');
       if (!updateModalBusy) {
         document.getElementById('update-modal')?.classList.remove('open');
+      }
+      if (document.getElementById('dof-confirm-modal')?.classList.contains('open')) {
+        closeDofConfirmModal();
       }
       const dmdModal = document.getElementById('m109-dmd-pos-modal');
       if (dmdModal && dmdModal.classList.contains('open')) {
@@ -4703,14 +4706,7 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
         const saveKey = Boolean((document.getElementById('opt-save_vni_key') || {}).checked);
         openM109Preview(`Convert Encrypted .pac (${stems.length})`, 'Decrypts .pac files in vni/ into native .pal + .vni via tools/pac_convert.py.', '/api/manage109/convert-pac', { pac_key: pk, stems, remove_pac: rmPac, save_vni_key: saveKey }, false);
       } else if (act === 'dof-sync') {
-        if (dofStatus && dofStatus.has_dof_api_key && dofStatus.primary_dir) {
-          runDofConfigSync();
-        } else {
-          focusSettingsDofBox({
-            bannerText: 'Enter your DOF Config Tool API key in Settings to download updates.',
-            focusKey: !(dofStatus && dofStatus.has_dof_api_key),
-          });
-        }
+        promptDofConfigSync();
       } else if (act === 'delete-tables') {
         const checked = m109FilteredTables().filter((t) => m109Selected.has(t.stem));
         if (!checked.length) { showBanner('Check one or more tables to delete.', 'info'); return; }
@@ -11386,6 +11382,19 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
   });
 
   // DirectOutput (DOF) Config Tool Updater
+  let pendingDofTypedKey = '';
+
+  function fmtDofVer(v) {
+    const s = String(v == null ? '' : v).trim();
+    if (!s) return '';
+    return /^\d+$/.test(s) ? `v${s}` : s;
+  }
+
+  function closeDofConfirmModal() {
+    pendingDofTypedKey = '';
+    document.getElementById('dof-confirm-modal')?.classList.remove('open');
+  }
+
   function getDofApiKey() {
     const el = document.getElementById('opt-dof_api_key');
     return el ? el.value.trim() : '';
@@ -11459,10 +11468,21 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
     if (pillBtn) {
       if (st.update_available) {
         pillBtn.style.display = '';
-        pillBtn.textContent = '\u2B06 DOF Update';
-        pillBtn.title = st.last_remote_version
-          ? `New DOF Config Tool update (${st.last_remote_version}) available \u2014 click to update`
-          : 'New DOF Config Tool update available \u2014 click to update';
+        const behind = (typeof st.revisions_behind === 'number') ? st.revisions_behind : null;
+        const localLbl = fmtDofVer(st.local_version);
+        const remoteLbl = fmtDofVer(st.last_remote_version);
+        if (behind !== null && behind > 0) {
+          pillBtn.textContent = `\u2B06 DOF (+${behind})`;
+          const verRange = (localLbl && remoteLbl)
+            ? ` (${localLbl} -> ${remoteLbl})`
+            : (remoteLbl ? ` (${remoteLbl})` : '');
+          pillBtn.title = `DOF Config Tool is ${behind} version(s) ahead${verRange} \u2014 click to update`;
+        } else {
+          pillBtn.textContent = '\u2B06 DOF Update';
+          pillBtn.title = remoteLbl
+            ? `New DOF Config Tool update (${remoteLbl}) available \u2014 click to update`
+            : 'New DOF Config Tool update available \u2014 click to update';
+        }
       } else {
         pillBtn.style.display = 'none';
       }
@@ -11471,8 +11491,25 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
     const m109DofBtn = document.getElementById('btn-m109-dof-sync');
     if (m109DofBtn) {
       const hasUpd = Boolean(st && st.update_available);
+      const behind = (st && typeof st.revisions_behind === 'number') ? st.revisions_behind : null;
+      const localLbl = fmtDofVer(st && st.local_version);
+      const remoteLbl = fmtDofVer(st && st.last_remote_version);
       m109DofBtn.classList.toggle('has-update', hasUpd);
-      m109DofBtn.textContent = hasUpd ? '\u2B06 Update DOF' : 'Update DOF';
+      if (hasUpd && behind !== null && behind > 0) {
+        m109DofBtn.textContent = `\u2B06 Update DOF (+${behind})`;
+        const verRange = (localLbl && remoteLbl)
+          ? ` (${localLbl} -> ${remoteLbl})`
+          : (remoteLbl ? ` (${remoteLbl})` : '');
+        m109DofBtn.title = `DOF Config Tool is ${behind} version${behind === 1 ? '' : 's'} ahead${verRange} \u2014 click to update`;
+      } else if (hasUpd) {
+        m109DofBtn.textContent = '\u2B06 Update DOF';
+        m109DofBtn.title = remoteLbl
+          ? `New DOF Config Tool update (${remoteLbl}) available \u2014 click to update`
+          : 'New DOF Config Tool update available \u2014 click to update';
+      } else {
+        m109DofBtn.textContent = 'Update DOF';
+        m109DofBtn.title = 'Download latest DirectOutput (DOF) config from configtool.vpuniverse.com';
+      }
     }
 
     if (inputRow) {
@@ -11519,6 +11556,9 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
     }
 
     if (statusBadge) {
+      const behind = (typeof st.revisions_behind === 'number') ? st.revisions_behind : null;
+      const remoteLbl = fmtDofVer(st.last_remote_version);
+      const localLbl = fmtDofVer(st.local_version);
       if (isSyncing) {
         statusBadge.className = 'badge b-empty';
         statusBadge.textContent = 'Updating\u2026';
@@ -11527,16 +11567,21 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
         statusBadge.textContent = 'Checking\u2026';
       } else if (st.update_available) {
         statusBadge.className = 'badge b-ok';
-        statusBadge.textContent = 'Update available';
+        if (behind !== null && behind > 0) {
+          statusBadge.textContent = `+${behind} update${behind === 1 ? '' : 's'}${remoteLbl ? ` (${remoteLbl})` : ''}`;
+        } else {
+          statusBadge.textContent = 'Update available';
+        }
       } else if (st.error && !silent) {
         statusBadge.className = 'badge b-warn';
         statusBadge.textContent = 'Check failed';
+      } else if (st.last_checked_at || st.last_synced_at) {
+        statusBadge.className = 'badge b-ok';
+        const knownVer = localLbl || remoteLbl;
+        statusBadge.textContent = knownVer ? `Up to date (${knownVer})` : 'Up to date';
       } else if (!hasKey || !st.found) {
         statusBadge.className = 'badge b-empty';
         statusBadge.textContent = 'Not configured';
-      } else if (st.last_checked_at || st.last_synced_at) {
-        statusBadge.className = 'badge b-ok';
-        statusBadge.textContent = 'Up to date';
       } else {
         statusBadge.className = 'badge b-empty';
         statusBadge.textContent = 'Not checked';
@@ -11571,17 +11616,24 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
         } else {
           parts.push('Target: <span class="muted">not detected (set DOF Config Folder Override above)</span>');
         }
+        const localLbl = fmtDofVer(st.local_version);
+        if (localLbl) {
+          parts.push(`Local <code>${esc(localLbl)}</code>`);
+        }
+        const remoteLbl = fmtDofVer(st.last_remote_version);
+        if (remoteLbl) {
+          const behind = (typeof st.revisions_behind === 'number') ? st.revisions_behind : null;
+          const aheadNote = (behind !== null && behind > 0) ? ` (+${behind} ahead)` : '';
+          parts.push(`Online <code>${esc(remoteLbl)}</code>${esc(aheadNote)}`);
+        }
         const syncedStr = fmtDofTimestamp(st.last_synced_at) || (st.last_updated ? String(st.last_updated) : '');
         if (syncedStr) {
-          const verNote = st.last_synced_version ? ` (${esc(st.last_synced_version)})` : '';
+          const verNote = st.last_synced_version ? ` (${esc(fmtDofVer(st.last_synced_version))})` : '';
           parts.push(`Last synced ${esc(syncedStr)}${verNote}`);
         }
         const checkedStr = fmtDofTimestamp(st.last_checked_at);
         if (checkedStr) {
           parts.push(`Last checked ${esc(checkedStr)}${st.throttled ? ' (cached)' : ''}`);
-        }
-        if (st.update_available && st.last_remote_version) {
-          parts.push(`Remote version: <code>${esc(st.last_remote_version)}</code>`);
         }
         parts.push('Existing configs backed up to <code>_dof_backup/</code> before overwriting.');
         hintEl.innerHTML = parts.join(' &middot; ');
@@ -11706,7 +11758,20 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
         if (res && res.error) {
           showBanner(`DOF update check failed: ${res.error}`, 'warn');
         } else if (res && res.update_available) {
-          showBanner('New DOF Config Tool update available! Click "Update DOF Config Now" to download.', 'ok');
+          const behind = (typeof res.revisions_behind === 'number') ? res.revisions_behind : null;
+          if (behind !== null && behind > 0) {
+            const localLbl = fmtDofVer(res.local_version);
+            const remoteLbl = fmtDofVer(res.last_remote_version);
+            const verPart = (localLbl && remoteLbl)
+              ? ` (local ${localLbl} -> online ${remoteLbl})`
+              : (remoteLbl ? ` (${remoteLbl})` : '');
+            showBanner(`DOF Config Tool is +${behind} version${behind === 1 ? '' : 's'} ahead${verPart}! Click "Update DOF Config Now" to download.`, 'ok');
+          } else {
+            showBanner('New DOF Config Tool update available! Click "Update DOF Config Now" to download.', 'ok');
+          }
+        } else if (res && typeof res.revisions_behind === 'number' && res.revisions_behind === 0) {
+          const verLbl = fmtDofVer(res.local_version || res.last_remote_version);
+          showBanner(`DOF Config Tool is up to date${verLbl ? ` (${verLbl})` : ''}.`, 'info');
         } else {
           showBanner('DOF Config Tool files are up to date.', 'info');
         }
@@ -11726,10 +11791,129 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
     }
   }
 
-  async function runDofConfigSync() {
+  async function promptDofConfigSync() {
+    if (dofBusy) return;
+    if (!dofStatus) {
+      await loadDofStatus({ silent: true });
+    }
+    const st0 = dofStatus || {};
+    const typedKey = getDofApiKey();
+    const hasKey = Boolean(st0.has_dof_api_key);
+    if (!hasKey && !typedKey) {
+      focusSettingsDofBox({
+        bannerText: 'Enter your DOF Config Tool API key in Settings to download updates.',
+        bannerKind: 'info',
+        focusKey: true,
+      });
+      return;
+    }
+    const cfgDir = getSettingPath('dof_config_dir') || null;
+    const primaryDir = cfgDir || String(st0.primary_dir || '').trim();
+    if (!primaryDir) {
+      focusSettingsDofBox({
+        bannerText: 'DOF config folder was not auto-detected. Set "DOF Config Folder Override" in Settings before updating.',
+        bannerKind: 'warn',
+      });
+      return;
+    }
+
+    pendingDofTypedKey = typedKey;
+    dofLastSilent = false;
+    dofBusy = true;
+    renderDofUI(dofStatus, { checking: true, silent: false });
+
+    let checkRes = null;
+    let checkErr = '';
+    try {
+      checkRes = await api('/api/dof/check', {
+        method: 'POST',
+        body: JSON.stringify({
+          auto: false,
+          dof_config_dir: cfgDir,
+        }),
+      });
+      dofStatus = checkRes;
+      if (checkRes && checkRes.error) {
+        checkErr = String(checkRes.error);
+      }
+    } catch (err) {
+      checkErr = (err && err.message) ? String(err.message) : 'Request failed';
+    } finally {
+      dofBusy = false;
+    }
+
+    const latestSt = checkRes || dofStatus || st0;
+    renderDofUI(latestSt, { checking: false, silent: false });
+
+    const modalEl = document.getElementById('dof-confirm-modal');
+    const badgeEl = document.getElementById('dof-confirm-badge');
+    const msgEl = document.getElementById('dof-confirm-msg');
+    const metaEl = document.getElementById('dof-confirm-meta');
+    if (!modalEl || !badgeEl || !msgEl || !metaEl) {
+      const fallbackKey = pendingDofTypedKey;
+      pendingDofTypedKey = '';
+      runDofConfigSync({ apiKey: fallbackKey });
+      return;
+    }
+
+    const localVer = String((latestSt && latestSt.local_version) || '').trim();
+    const remoteVer = checkErr ? '' : String((latestSt && latestSt.last_remote_version) || '').trim();
+    const revisionsBehind = (!checkErr && latestSt && typeof latestSt.revisions_behind === 'number')
+      ? latestSt.revisions_behind
+      : null;
+
+    if (revisionsBehind !== null && revisionsBehind > 0) {
+      badgeEl.className = 'badge b-ok';
+      badgeEl.textContent = `+${revisionsBehind} version${revisionsBehind === 1 ? '' : 's'} ahead`;
+      const localLbl = fmtDofVer(localVer);
+      const remoteLbl = fmtDofVer(remoteVer);
+      const verSpan = (localLbl && remoteLbl)
+        ? ` (${localLbl} \u2192 ${remoteLbl})`
+        : (remoteLbl ? ` (${remoteLbl})` : '');
+      msgEl.textContent = `DOF Config Tool is ${revisionsBehind} version${revisionsBehind === 1 ? '' : 's'} ahead of your cabinet${verSpan}. Download and update your DOF config files now?`;
+    } else if (revisionsBehind === 0) {
+      badgeEl.className = 'badge b-empty';
+      badgeEl.textContent = remoteVer ? `Up to date (${fmtDofVer(remoteVer)})` : 'Up to date';
+      msgEl.textContent = `Your local DOF config is already at the latest public revision (${fmtDofVer(remoteVer)}). Download anyway? (Only needed if you changed your own cabinet port/toy settings on configtool.vpuniverse.com.)`;
+    } else if (revisionsBehind !== null && revisionsBehind < 0) {
+      badgeEl.className = 'badge b-warn';
+      badgeEl.textContent = localVer ? `Local ahead (${fmtDofVer(localVer)})` : 'Local ahead';
+      msgEl.textContent = `Your local DOF config (${fmtDofVer(localVer)}) is ahead of the online version (${fmtDofVer(remoteVer)}). Download and overwrite anyway?`;
+    } else if (remoteVer) {
+      badgeEl.className = 'badge b-popper';
+      badgeEl.textContent = `Online ${fmtDofVer(remoteVer)}`;
+      msgEl.textContent = `Online DOF Config Tool revision is ${fmtDofVer(remoteVer)}${localVer ? ` (local ${fmtDofVer(localVer)})` : ' (no local [version] header found)'}. Download and update now?`;
+    } else {
+      badgeEl.className = 'badge b-warn';
+      badgeEl.textContent = 'Version check unavailable';
+      msgEl.textContent = `Could not check the latest DOF version (${checkErr || 'unknown error'}). Do you want to download the full DOF config anyway?`;
+    }
+
+    const targetPrimary = cfgDir || String((latestSt && latestSt.primary_dir) || primaryDir).trim();
+    const secondaryDir = String((latestSt && latestSt.secondary_dir) || '').trim();
+    const syncSecEl = document.getElementById('opt-dof_sync_secondary');
+    const syncSec = syncSecEl ? Boolean(syncSecEl.checked) : Boolean(latestSt && latestSt.dof_sync_secondary);
+    let targetLine = `<div><strong>Target:</strong> <code>${esc(targetPrimary)}</code>`;
+    if (latestSt && latestSt.same_target && secondaryDir) {
+      targetLine += ' <span class="muted">(junction to Config)</span>';
+    } else if (secondaryDir && syncSec) {
+      targetLine += ` + <code>${esc(secondaryDir)}</code>`;
+    }
+    targetLine += '</div>';
+    metaEl.innerHTML = [
+      targetLine,
+      '<div><strong>Backup:</strong> Existing configs backed up to <code>_dof_backup/</code> before overwriting.</div>',
+      '<div>Note: Server compilation + download can take 15-60 seconds.</div>',
+    ].join('');
+
+    modalEl.classList.add('open');
+  }
+
+  async function runDofConfigSync(opts = {}) {
     if (dofBusy) return;
     dofLastSilent = false;
-    const typedKey = getDofApiKey();
+    const overrideKey = (opts && opts.apiKey) ? String(opts.apiKey).trim() : '';
+    const typedKey = overrideKey || getDofApiKey();
     if (typedKey) {
       clearDofApiKeyInput();
       dofEditingKey = false;
@@ -11757,13 +11941,38 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
       dofBusy = false;
       renderDofUI(dofStatus, { syncing: false, silent: false });
       const fileCount = Number((res && res.file_count) || 0);
-      const sizeStr = (res && (res.zip_human || (res.zip_bytes ? fmtBytes(res.zip_bytes) : ''))) || '';
-      const secNote = (res && res.synced_secondary && res.secondary_dir) ? ` + ${res.secondary_dir}` : '';
-      const bakNote = (res && res.backup_dir) ? ` (backup: ${res.backup_dir})` : '';
-      showBanner(
-        `Updated ${fileCount} DOF config file${fileCount === 1 ? '' : 's'}${sizeStr ? ` (${sizeStr})` : ''} in ${(res && res.primary_dir) || 'DOF config folder'}${secNote}${bakNote}.`,
-        'ok'
-      );
+      const verLbl = fmtDofVer(res && res.local_version);
+      if (res && 'tables_changed_count' in res) {
+        const changedCount = Number(res.tables_changed_count || 0);
+        const installedCount = Number(res.installed_changed_count || 0);
+        const installedList = Array.isArray(res.installed_changed_tables) ? res.installed_changed_tables : [];
+        if (changedCount === 0) {
+          showBanner(
+            `Updated ${fileCount} DOF file${fileCount === 1 ? '' : 's'}${verLbl ? ` (${verLbl})` : ''} \u2014 no [Config DOF] table row changes detected.`,
+            'ok'
+          );
+        } else {
+          let installedNote = ' (0 installed on your cabinet)';
+          if (installedCount > 0) {
+            const shown = installedList.slice(0, 5);
+            const more = installedCount - shown.length;
+            const listStr = shown.join(', ') + (more > 0 ? `, +${more} more` : '');
+            installedNote = ` (${installedCount} installed on your cabinet${listStr ? `: ${listStr}` : ''})`;
+          }
+          showBanner(
+            `Updated ${fileCount} DOF file${fileCount === 1 ? '' : 's'}${verLbl ? ` to ${verLbl}` : ''} \u2014 ${changedCount} table config${changedCount === 1 ? '' : 's'} changed${installedNote}.`,
+            'ok'
+          );
+        }
+      } else {
+        const sizeStr = (res && (res.zip_human || (res.zip_bytes ? fmtBytes(res.zip_bytes) : ''))) || '';
+        const secNote = (res && res.synced_secondary && res.secondary_dir) ? ` + ${res.secondary_dir}` : '';
+        const bakNote = (res && res.backup_dir) ? ` (backup: ${res.backup_dir})` : '';
+        showBanner(
+          `Updated ${fileCount} DOF config file${fileCount === 1 ? '' : 's'}${verLbl ? ` (${verLbl})` : ''}${sizeStr ? ` (${sizeStr})` : ''} in ${(res && res.primary_dir) || 'DOF config folder'}${secNote}${bakNote}.`,
+          'ok'
+        );
+      }
       return res;
     } catch (err) {
       dofBusy = false;
@@ -11782,7 +11991,19 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
     checkDofUpdates({ auto: false, silent: false });
   });
   document.getElementById('btn-dof-sync')?.addEventListener('click', () => {
-    runDofConfigSync();
+    promptDofConfigSync();
+  });
+  document.getElementById('btn-dof-confirm-go')?.addEventListener('click', () => {
+    const keyForSync = pendingDofTypedKey;
+    pendingDofTypedKey = '';
+    document.getElementById('dof-confirm-modal')?.classList.remove('open');
+    runDofConfigSync({ apiKey: keyForSync });
+  });
+  document.getElementById('btn-dof-confirm-cancel')?.addEventListener('click', closeDofConfirmModal);
+  document.getElementById('dof-confirm-modal')?.addEventListener('click', (ev) => {
+    if (ev.target && ev.target.id === 'dof-confirm-modal') {
+      closeDofConfirmModal();
+    }
   });
   document.getElementById('btn-dof-key-apply')?.addEventListener('click', applyDofKey);
   document.getElementById('opt-dof_api_key')?.addEventListener('keydown', (ev) => {

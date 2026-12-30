@@ -1180,3 +1180,13 @@
     box-shadow:0 0 0 2px rgba(88,166,255,.24);
     transition:border-color .2s ease, box-shadow .2s ease;
   }
+  .dof-confirm-msg {
+    margin:12px 0 10px;
+    font-size:13.5px;
+    line-height:1.48;
+    color:var(--text);
+  }
+  #dof-confirm-meta {
+    font-size:12px;
+    line-height:1.45;
+  }

@@ -49,11 +49,15 @@ from ..diagnostics import (
 from ..dof_sync import (
     apply_dof_config_zip,
     check_dof_remote_version,
+    compute_dof_version_delta,
     detect_dof_config_dirs,
+    diff_dof_config_tables,
     download_dof_config_zip,
     evaluate_dof_update_available,
     is_dof_auto_check_due,
     load_dof_sync_state,
+    parse_dof_config_tables,
+    read_local_dof_version,
     save_dof_sync_state,
     sync_dof_config,
     validate_dof_api_key,
@@ -8880,6 +8884,41 @@ def run_self_test() -> int:
         cfg_45_nosave = load_config_ini(ini_45_nosave)
         assert cfg_45_nosave.options.get("save_dof_api_key") is False, cfg_45_nosave.options
         assert "dof_api_key" not in cfg_45_nosave.options, cfg_45_nosave.options
+
+        # 45f. Local [version] parsing, numeric revision delta, keyless version check, and [Config DOF] diff
+        dof_v_dir = u_root / "dof_ver_diff" / "directoutputconfig"
+        dof_v_dir.mkdir(parents=True)
+        (dof_v_dir / "directoutputconfig.ini").write_text(
+            "[version]\nversion = 5631 ; local rev\nmindofversion=0.8\n\n"
+            "[Config DOF]\n# header\nafm_113b,S1,S2\nmm_109c,S3,S4\nold_rom,S9\n",
+            encoding="utf-8",
+        )
+        assert read_local_dof_version(dof_v_dir) == "5631"
+        det_v = detect_dof_config_dirs(explicit_dir=dof_v_dir)
+        assert det_v["local_version"] == "5631", det_v
+
+        dof_ver_file = u_root / "dof_online_ver.txt"
+        dof_ver_file.write_text("5638\n", encoding="utf-8")
+        assert check_dof_remote_version(api_url=dof_ver_file.as_uri()) == "5638"
+
+        delta_behind = compute_dof_version_delta("5638", local_version="5631")
+        assert delta_behind["revisions_behind"] == 7, delta_behind
+        assert evaluate_dof_update_available("5638", {}, local_version="5631") is True
+        assert evaluate_dof_update_available("5638", {}, local_version="5638") is False
+        assert evaluate_dof_update_available("5631", {}, local_version="5638") is False
+
+        dof_v_zip = u_root / "dof_v5638.zip"
+        with zipfile.ZipFile(dof_v_zip, "w") as zf:
+            zf.writestr(
+                "directoutputconfig.ini",
+                "[version]\nversion=5638\n\n[Config DOF]\nafm_113b,S1,S2,S5\nmm_109c,S3,S4\nnew_rom,S8\n",
+            )
+        diff_res = sync_dof_config("TEST_DOF_KEY_45F", dof_v_dir, api_url=dof_v_zip.as_uri())
+        assert diff_res["local_version"] == "5638", diff_res
+        assert diff_res["tables_added"] == ["new_rom"], diff_res
+        assert diff_res["tables_updated"] == ["afm_113b"], diff_res
+        assert diff_res["tables_removed"] == ["old_rom"], diff_res
+        assert diff_res["tables_changed_count"] == 2, diff_res
 
     print("self-test passed")
     return 0

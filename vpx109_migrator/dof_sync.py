@@ -314,6 +314,7 @@ def detect_dof_config_dirs(
             "existing_count": 0,
             "existing_files": [],
             "last_updated": "",
+            "local_version": "",
         }
 
     existing_count, last_updated, existing_files = _inspect_config_dir(primary_dir)
@@ -327,7 +328,77 @@ def detect_dof_config_dirs(
         "existing_count": existing_count,
         "existing_files": existing_files,
         "last_updated": last_updated,
+        "local_version": read_local_dof_version(primary_dir),
     }
+
+
+def _iter_dof_ini_files(
+    config_dir: Path | None, *, include_ledcontrol: bool = False
+) -> list[Path]:
+    """Return sorted DOF INI paths in ``config_dir`` (``directoutputconfig.ini`` first)."""
+
+    if config_dir is None:
+        return []
+    cfg_dir = Path(config_dir)
+    try:
+        if not cfg_dir.is_dir():
+            return []
+        entries = list(cfg_dir.iterdir())
+    except OSError:
+        return []
+
+    ranked: list[tuple[int, str, Path]] = []
+    for entry in entries:
+        try:
+            if not entry.is_file():
+                continue
+        except OSError:
+            continue
+        name_cf = entry.name.casefold()
+        if name_cf == "directoutputconfig.ini":
+            ranked.append((0, name_cf, entry))
+        elif name_cf.startswith("directoutputconfig") and name_cf.endswith(".ini"):
+            ranked.append((1, name_cf, entry))
+        elif include_ledcontrol and name_cf == "ledcontrol.ini":
+            ranked.append((2, name_cf, entry))
+
+    ranked.sort(key=lambda item: (item[0], item[1]))
+    return [item[2] for item in ranked]
+
+
+def read_local_dof_version(config_dir: Path | None) -> str:
+    """Parse ``[version] version = ...`` from local DOF INI files, or return ``""``."""
+
+    for path in _iter_dof_ini_files(config_dir, include_ledcontrol=True):
+        try:
+            content = read_text(path)
+        except OSError:
+            continue
+        in_version = False
+        for raw in content.splitlines():
+            line = raw.strip()
+            if not line or line.startswith((";", "#")):
+                continue
+            if line.startswith("[") and "]" in line:
+                end_idx = line.index("]")
+                trailing = line[end_idx + 1 :].strip()
+                if not trailing or trailing.startswith((";", "#")):
+                    in_version = line[1:end_idx].strip().casefold() == "version"
+                    continue
+            if not in_version or "=" not in line:
+                continue
+            key, val = line.split("=", 1)
+            if key.strip().casefold() != "version":
+                continue
+            for comment_sep in (";", "#"):
+                if comment_sep in val:
+                    val = val.split(comment_sep, 1)[0]
+            cleaned = val.strip()
+            if len(cleaned) >= 2 and cleaned[0] == cleaned[-1] and cleaned[0] in {'"', "'"}:
+                cleaned = cleaned[1:-1].strip()
+            if cleaned:
+                return cleaned
+    return ""
 
 
 def _read_bounded_response(resp: Any, max_bytes: int, limit_message: str) -> bytes:
@@ -345,7 +416,7 @@ def _read_bounded_response(resp: Any, max_bytes: int, limit_message: str) -> byt
 
 
 def _fetch_dof_endpoint(
-    api_key: str,
+    api_key: str | None = None,
     *,
     query: str,
     api_url: str,
@@ -355,7 +426,7 @@ def _fetch_dof_endpoint(
 ) -> bytes:
     """Fetch a DOF Config Tool endpoint without ever leaking the API key or URL."""
 
-    cleaned_key = validate_dof_api_key(api_key)
+    cleaned_key = "" if query == "version" else validate_dof_api_key(api_key or "")
     api_url_clean = (api_url or "").strip()
     if not api_url_clean:
         raise ValueError("DOF Config Tool URL cannot be empty.")
@@ -387,8 +458,11 @@ def _fetch_dof_endpoint(
     else:
         sep = "?"
     quoted_query = urllib.parse.quote(query, safe="")
-    quoted_key = urllib.parse.quote(cleaned_key, safe="")
-    request_url = f"{api_url_clean}{sep}query={quoted_query}&apikey={quoted_key}"
+    if query == "version":
+        request_url = f"{api_url_clean}{sep}query={quoted_query}"
+    else:
+        quoted_key = urllib.parse.quote(cleaned_key, safe="")
+        request_url = f"{api_url_clean}{sep}query={quoted_query}&apikey={quoted_key}"
 
     req = urllib.request.Request(
         request_url,
@@ -504,6 +578,55 @@ def _write_extracted_files(target_dir: Path, files: list[tuple[Path, bytes]]) ->
         _atomic_write_bytes(dest, payload)
 
 
+def parse_dof_config_tables(config_dir: Path | None) -> dict[str, str]:
+    """Parse ``[Config DOF]`` rows across ``directoutputconfig*.ini`` keyed by ROM."""
+
+    tables: dict[str, str] = {}
+    for path in _iter_dof_ini_files(config_dir, include_ledcontrol=False):
+        try:
+            content = read_text(path)
+        except OSError:
+            continue
+        fname = path.name
+        in_section = False
+        for raw in content.splitlines():
+            line = raw.strip()
+            if not line or line.startswith(("#", ";")):
+                continue
+            if line.startswith("[") and "]" in line:
+                end_idx = line.index("]")
+                trailing = line[end_idx + 1 :].strip()
+                if not trailing or trailing.startswith((";", "#")):
+                    in_section = line[1:end_idx].strip().casefold() == "config dof"
+                    continue
+            if not in_section:
+                continue
+            parts = line.split(",", 1)
+            rom_key = parts[0].strip().casefold()
+            if not rom_key:
+                continue
+            entry = f"{fname}:{line}"
+            if rom_key in tables:
+                tables[rom_key] = f"{tables[rom_key]}\n{entry}"
+            else:
+                tables[rom_key] = entry
+    return tables
+
+
+def diff_dof_config_tables(before: dict[str, str], after: dict[str, str]) -> dict[str, Any]:
+    """Compute added, updated, and removed ROM entries between two DOF table snapshots."""
+
+    tables_added = sorted(k for k in after if k not in before)
+    tables_updated = sorted(k for k in after if k in before and before[k] != after[k])
+    tables_removed = sorted(k for k in before if k not in after)
+    return {
+        "tables_added": tables_added,
+        "tables_updated": tables_updated,
+        "tables_removed": tables_removed,
+        "tables_changed_count": len(tables_added) + len(tables_updated),
+    }
+
+
 def apply_dof_config_zip(
     zip_bytes: bytes,
     primary_dir: Path,
@@ -542,6 +665,7 @@ def apply_dof_config_zip(
     if not extracted:
         raise ValueError("DOF Config Tool ZIP contained no configuration files.")
 
+    before_tables = parse_dof_config_tables(primary)
     primary.mkdir(parents=True, exist_ok=True)
     will_sync_secondary = False
     if sync_secondary and secondary_path is not None:
@@ -577,6 +701,9 @@ def apply_dof_config_zip(
     if will_sync_secondary and secondary_path is not None:
         _write_extracted_files(secondary_path, file_items)
 
+    after_tables = parse_dof_config_tables(primary)
+    diff = diff_dof_config_tables(before_tables, after_tables)
+    new_local_ver = read_local_dof_version(primary)
     rel_names = sorted(extracted.keys())
     return {
         "ok": True,
@@ -589,6 +716,11 @@ def apply_dof_config_zip(
         "zip_human": format_bytes(len(zip_bytes)),
         "backup_dir": str(backup_dir) if backup_dir is not None else "",
         "updated_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "local_version": new_local_ver,
+        "tables_added": diff["tables_added"],
+        "tables_updated": diff["tables_updated"],
+        "tables_removed": diff["tables_removed"],
+        "tables_changed_count": diff["tables_changed_count"],
     }
 
 
@@ -615,7 +747,7 @@ def sync_dof_config(
 
 
 def check_dof_remote_version(
-    api_key: str,
+    api_key: str | None = None,
     *,
     api_url: str = DOF_CONFIGTOOL_API_URL,
     timeout: float = 15.0,
@@ -755,23 +887,50 @@ def _parse_iso_utc(value: str) -> datetime | None:
     return dt.astimezone(timezone.utc)
 
 
+def compute_dof_version_delta(
+    remote_version: str,
+    *,
+    local_version: str = "",
+    sync_state: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Compute local/remote DOF versions and numeric ``revisions_behind`` if available."""
+
+    remote = (remote_version or "").strip()
+    state_dict = sync_state if isinstance(sync_state, dict) else {}
+    eff_local = (local_version or "").strip() or str(
+        state_dict.get("last_synced_version") or ""
+    ).strip()
+    revisions_behind: int | None = None
+    if remote.isdigit() and eff_local.isdigit():
+        revisions_behind = int(remote) - int(eff_local)
+    return {
+        "local_version": eff_local,
+        "remote_version": remote,
+        "revisions_behind": revisions_behind,
+    }
+
+
 def evaluate_dof_update_available(
     remote_version: str,
     sync_state: dict[str, Any],
     *,
     local_last_updated: str = "",
+    local_version: str = "",
 ) -> bool:
-    """Compare remote DOF version against local sync state or file mtime."""
+    """Compare remote DOF version against local revision, sync state, or file mtime."""
 
     remote = (remote_version or "").strip()
     if not remote:
         return False
 
-    synced_ver = ""
-    if isinstance(sync_state, dict):
-        synced_ver = str(sync_state.get("last_synced_version") or "").strip()
-    if synced_ver:
-        return remote != synced_ver
+    state_dict = sync_state if isinstance(sync_state, dict) else {}
+    eff_local = (local_version or "").strip() or str(
+        state_dict.get("last_synced_version") or ""
+    ).strip()
+    if remote.isdigit() and eff_local.isdigit():
+        return int(remote) > int(eff_local)
+    if eff_local:
+        return remote != eff_local
 
     local_str = (local_last_updated or "").strip()
     if not local_str:

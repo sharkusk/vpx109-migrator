@@ -6027,10 +6027,17 @@ class MigratorAppState:
 
         remote_ver = str(sync_state.get("last_remote_version") or "").strip()
         local_last_updated = str(dirs.get("last_updated") or "").strip()
+        local_ver = str(dirs.get("local_version") or "").strip()
+        delta = core.compute_dof_version_delta(
+            remote_ver,
+            local_version=local_ver,
+            sync_state=sync_state,
+        )
         update_available = core.evaluate_dof_update_available(
             remote_ver,
             sync_state,
             local_last_updated=local_last_updated,
+            local_version=local_ver,
         )
         return {
             "ok": True,
@@ -6043,6 +6050,8 @@ class MigratorAppState:
             "existing_count": int(dirs.get("existing_count") or 0),
             "existing_files": list(dirs.get("existing_files") or []),
             "last_updated": local_last_updated,
+            "local_version": delta["local_version"],
+            "revisions_behind": delta["revisions_behind"],
             "has_dof_api_key": bool(eff_key),
             "dof_api_key_source": eff_src,
             "save_dof_api_key": save_key,
@@ -6118,28 +6127,26 @@ class MigratorAppState:
             check_startup = bool(self.options.get("check_dof_updates_on_startup", True))
             version_url = self._dof_version_url or self._dof_api_url
 
-        if auto and (
-            not check_startup
-            or not eff_key
-            or not core.is_dof_auto_check_due(sync_state)
-        ):
-            return {
-                **self.dof_status(dof_config_dir=dof_config_dir),
-                "checked_now": False,
-                "throttled": True,
-            }
-
-        if not eff_key:
-            return {
-                **self.dof_status(dof_config_dir=dof_config_dir),
-                "ok": False,
-                "checked_now": False,
-                "throttled": False,
-                "error": "Enter your DOF Config Tool API key first.",
-            }
+        if auto:
+            has_target = bool(eff_key) or bool(
+                self._detect_dof_dirs(dof_config_dir).get("found")
+            )
+            if (
+                not check_startup
+                or not has_target
+                or not core.is_dof_auto_check_due(sync_state)
+            ):
+                return {
+                    **self.dof_status(dof_config_dir=dof_config_dir),
+                    "checked_now": False,
+                    "throttled": True,
+                }
 
         try:
-            remote_ver = core.check_dof_remote_version(eff_key, api_url=version_url)
+            remote_ver = core.check_dof_remote_version(
+                api_key=eff_key or None,
+                api_url=version_url,
+            )
         except (ValueError, RuntimeError, OSError) as exc:
             return {
                 **self.dof_status(dof_config_dir=dof_config_dir),
@@ -6214,14 +6221,36 @@ class MigratorAppState:
                     remote_ver = fetched_ver
             except Exception:
                 pass
+        local_ver = str(res.get("local_version") or "").strip()
         if remote_ver:
             sync_state["last_remote_version"] = remote_ver
+        elif local_ver:
+            sync_state["last_remote_version"] = local_ver
         sync_state["last_synced_version"] = (
-            remote_ver or str(res.get("updated_at") or "").strip()
+            local_ver or remote_ver or str(res.get("updated_at") or "").strip()
         )
         core.save_dof_sync_state(state_path, sync_state)
 
+        changed_roms = {
+            r.casefold()
+            for r in (res.get("tables_added") or []) + (res.get("tables_updated") or [])
+            if r
+        }
+        matched_set: set[str] = set()
         with self.lock:
+            if changed_roms:
+                for t in self.manage109_tables:
+                    rom_candidates = [
+                        x.strip()
+                        for x in (t.rom, t.rom_alias_lhs, t.rom_alias_target)
+                        if x and x.strip()
+                    ]
+                    rom_cfs = {x.casefold() for x in rom_candidates}
+                    if rom_cfs & changed_roms:
+                        matched_rom = next(
+                            x for x in rom_candidates if x.casefold() in changed_roms
+                        )
+                        matched_set.add(f"{t.folder_name or t.stem} ({matched_rom})")
             if explicit_key:
                 self._dof_api_key = eff_key
                 self._dof_api_key_source = "session"
@@ -6246,7 +6275,13 @@ class MigratorAppState:
             self._allow_open_path(res.get("secondary_dir"))
             self._allow_open_path(res.get("backup_dir"))
 
-        return {**res, "status": self.dof_status(dof_config_dir=dof_config_dir)}
+        matched_labels = sorted(matched_set, key=str.casefold)
+        return {
+            **res,
+            "installed_changed_tables": matched_labels[:25],
+            "installed_changed_count": len(matched_labels),
+            "status": self.dof_status(dof_config_dir=dof_config_dir),
+        }
 
 
 def _spawn_win32_vpx_focus_helper(

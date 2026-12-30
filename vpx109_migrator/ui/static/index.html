@@ -1719,6 +1719,21 @@
   </div>
 </div>
 
+<div id="dof-confirm-modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="dof-confirm-title">
+  <div class="modal" style="max-width:540px;">
+    <div class="row" style="justify-content:space-between; align-items:flex-start; gap:10px; flex-wrap:wrap;">
+      <h3 id="dof-confirm-title" style="margin:0;">Update DirectOutput (DOF) Config</h3>
+      <span id="dof-confirm-badge" class="badge b-empty">Checking&hellip;</span>
+    </div>
+    <p id="dof-confirm-msg" class="dof-confirm-msg"></p>
+    <div id="dof-confirm-meta" class="modal-meta muted"></div>
+    <div class="modal-actions">
+      <button id="btn-dof-confirm-cancel" type="button">Cancel</button>
+      <button id="btn-dof-confirm-go" type="button" class="btn-primary">Download &amp; Update DOF</button>
+    </div>
+  </div>
+</div>
+
 <script>window.__VPX109_CSRF__ = __CSRF_TOKEN_JSON__;</script>
 <script src="/static/app.js?v=__VERSION__"></script>
 </body>

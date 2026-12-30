@@ -1910,17 +1910,23 @@ def run_ui_self_test() -> int:
                 dof_secondary = dof_root / "Config"
                 dof_primary.mkdir(parents=True, exist_ok=True)
                 dof_secondary.mkdir(parents=True, exist_ok=True)
-                (dof_primary / "directoutputconfig.ini").write_text("; old ui primary\n", encoding="utf-8")
+                (dof_primary / "directoutputconfig.ini").write_text(
+                    "[version]\nversion=5635\n\n[Config DOF]\nafm_113b,S1\nmm_109c,S2\n",
+                    encoding="utf-8",
+                )
                 (dof_secondary / "directoutputconfig.ini").write_text("; old ui secondary\n", encoding="utf-8")
 
                 dof_zip_path = root / "directoutputconfig.zip"
                 with zipfile.ZipFile(dof_zip_path, "w") as zf:
-                    zf.writestr("directoutputconfig.ini", b"; new ui primary\n")
+                    zf.writestr(
+                        "directoutputconfig.ini",
+                        b"[version]\nversion=5638\n\n[Config DOF]\nafm_113b,S1,S9\nmm_109c,S2\ntaf_l7,S4\n",
+                    )
                     zf.writestr("directoutputconfig30.ini", b"; new ui 30\n")
                     zf.writestr("tablemappings.xml", b"<Mappings></Mappings>\n")
 
                 dof_ver_path = root / "dof_version.txt"
-                dof_ver_path.write_text("2099-01-01 09:00:00", encoding="utf-8")
+                dof_ver_path.write_text("5638", encoding="utf-8")
                 dof_ini_path = dof_root / "migrate_vpx109.ini"
                 dof_sync_state_path = dof_root / "dof_sync_state.json"
 
@@ -1943,6 +1949,18 @@ def run_ui_self_test() -> int:
                     assert Path(dof_st0["primary_dir"]) == dof_primary, dof_st0
                     assert Path(dof_st0["secondary_dir"]) == dof_secondary, dof_st0
                     assert dof_st0["same_target"] is False, dof_st0
+                    assert dof_st0["local_version"] == "5635", dof_st0
+
+                    # Keyless public version check works before setting an API key
+                    dof_chk_nokey = post_json("/api/dof/check", {"auto": False})
+                    assert dof_chk_nokey["ok"] is True, dof_chk_nokey
+                    assert dof_chk_nokey["checked_now"] is True, dof_chk_nokey
+                    assert dof_chk_nokey["last_remote_version"] == "5638", dof_chk_nokey
+                    assert dof_chk_nokey["revisions_behind"] == 3, dof_chk_nokey
+                    assert dof_chk_nokey["update_available"] is True, dof_chk_nokey
+                    # Reset sync state so the daily auto-check test below starts fresh
+                    if dof_sync_state_path.is_file():
+                        dof_sync_state_path.unlink()
 
                     dof_secret = "SUPER_SECRET_DOF_KEY_XYZ"
                     dof_key_res = post_json(
@@ -1967,7 +1985,9 @@ def run_ui_self_test() -> int:
                     assert dof_chk1["ok"] is True, dof_chk1
                     assert dof_chk1["checked_now"] is True, dof_chk1
                     assert dof_chk1["throttled"] is False, dof_chk1
-                    assert dof_chk1["last_remote_version"] == "2099-01-01 09:00:00", dof_chk1
+                    assert dof_chk1["last_remote_version"] == "5638", dof_chk1
+                    assert dof_chk1["local_version"] == "5635", dof_chk1
+                    assert dof_chk1["revisions_behind"] == 3, dof_chk1
                     assert dof_chk1["update_available"] is True, dof_chk1
                     assert dof_sync_state_path.is_file()
                     assert dof_secret not in dof_sync_state_path.read_text(encoding="utf-8")
@@ -1989,14 +2009,19 @@ def run_ui_self_test() -> int:
                     assert dof_sync1["backup_dir"] and Path(dof_sync1["backup_dir"]).is_dir(), dof_sync1
                     assert dof_sync1["synced_secondary"] is True, dof_sync1
                     assert dof_sync1["status"]["update_available"] is False, dof_sync1
-                    assert (dof_primary / "directoutputconfig.ini").read_text(encoding="utf-8") == "; new ui primary\n"
-                    assert (dof_secondary / "directoutputconfig.ini").read_text(encoding="utf-8") == "; new ui primary\n"
+                    assert dof_sync1["status"]["revisions_behind"] == 0, dof_sync1
+                    assert dof_sync1["local_version"] == "5638", dof_sync1
+                    assert dof_sync1["tables_added"] == ["taf_l7"], dof_sync1
+                    assert dof_sync1["tables_updated"] == ["afm_113b"], dof_sync1
+                    assert dof_sync1["tables_changed_count"] == 2, dof_sync1
+                    assert "version=5638" in (dof_primary / "directoutputconfig.ini").read_text(encoding="utf-8")
+                    assert "version=5638" in (dof_secondary / "directoutputconfig.ini").read_text(encoding="utf-8")
                     assert (dof_primary / "directoutputconfig30.ini").is_file()
                     assert (dof_secondary / "directoutputconfig30.ini").is_file()
                     assert (dof_root / "_dof_backup").is_dir()
-                    assert (
+                    assert "version=5635" in (
                         Path(dof_sync1["backup_dir"]) / "directoutputconfig.ini"
-                    ).read_text(encoding="utf-8") == "; old ui primary\n"
+                    ).read_text(encoding="utf-8")
                     assert dof_secret not in dof_sync_state_path.read_text(encoding="utf-8")
 
                     dof_chk4 = post_json("/api/dof/check", {"auto": False, "force": True})
