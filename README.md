@@ -32,17 +32,12 @@ python3 migrate_vpx109.py         # Guided terminal wizard (or run_migrator.bat)
 
 ## ✨ New in v1.3.0
 
-- **Install / VPS Tab & Dual-Level VPS-DB Update Tracker:** Browse, search, and sort the Virtual Pinball Spreadsheet catalog, track both your installed author release (`Update`) and newer alternate author rebuilds (`Newer Alt`), auto-highlight the best release using **`.vpx`-prioritized author matching** + `version >= installed` ranking, auto-fill **Installed Date** by source priority with 1-click chips, and choose exactly which VPS metadata categories to import.
-- **Guided Table Installer & Upgrader (with Auto VPU-Patching & Multi-Variant Picker):** Drop `.zip` / `.7z` / `.rar` (bundled 7-Zip) or loose table/backglass/ROM/PuP/AltSound/`.dif` files to install or upgrade tables in-place (archiving old `.vpx` files outside `Tables/`), apply VPU `.dif` patches automatically, pick between multi-variant backglasses/tables (or auto-keep script-selected multi-backglass packs like *Galactic Tank Force* with original filenames), preserve `.nix`-referenced artwork (*Pulp Fiction SE*), preserve color/variant ROM aliases (`pinmame/alias.txt` + auto-renaming aliased `pupvideos/<rom>/` packs), and optionally archive or delete imported source files after install.
-- **Two-Way Media Sync & Hardlink Media Mode:** Bidirectionally sync artwork between PinUP Popper (`POPMedia`) and VPX 10.9 (`medias/`) with async scan progress, clickable status filters (`Conflicts`, `Missing`, etc.), optional same-size CRC32 comparison, and same-drive NTFS hardlink support (`hardlink_media`) with hardlink deduplication.
-- **Full VPMU & `.B2SPro` Support:** Automatic VPMU detection (`.vpx` script, VPS-DB, `.nix`) with universal multi-resolution VPMU `.nix` generation (`1360×768`, `1280×720`, `1280×390`, `1920×445`, etc.) + full `.B2SPro` / `[Plugin.B2SPro]` DMD overlay & INI mirroring support (with `VPinballX.ini` health check for B2S Pro Plugin ≥ `1.9.2`).
-- **Complete Manage 10.9 Table Lifecycle:**
-  - **▶ Play in VPX 10.9** (normal & **PuP Off** test launches, with Windows `SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS=1` + foreground focus helper for analog plungers).
-  - **Single & Bulk Folder Rename / Library Sort / Normalize:** One-click Inspector **Rename**, bulk **Library Sort** (`"The X"` → `"X, The"`), **Strict A–Z**, and **Normalize to `Title (Manufacturer Year)`** with collision-safe `[Variant]` naming across folders, `medias/`, `POPMedia`, `.info`, and `PUPDatabase.db`.
-  - **Basic `.info` & Popper DB Editor + All-Sources Table Metadata Viewer:** Edit 14 metadata fields across both `<Table>.info` and `PUPDatabase.db` while preserving VPX-managed `[VPX]` settings and VPS tracking.
-  - **Table Delete, Reversible Trash & Restore:** Move deleted 10.9 tables + unshared `POPMedia` + Popper DB rows to `_deleted_from_109/` (with 1-click Restore and automatic protection for `POPMedia` still shared with 10.8) or Permanently Delete.
-  - **Unified Settings Tab & Built-In Auto-Updater:** Consolidated Settings tab with INI persistence and a built-in GitHub Releases auto-updater (~680 KB scripts-only updates with SHA-256 verification, automatic backup/restart, and opt-in Release Candidate channel toggle).
-  - **Fast Incremental Manage 10.9 Scanning & Upgrade-Safe 10.8 Retirement:** Cached incremental scans, scrubbed table names in the Manage 10.9 list, and support for retiring 10.8 tables even after upgrading or renaming them in 10.9.
+- **Install / VPS Tab & Update Tracker:** Browse the Virtual Pinball Spreadsheet catalog, track updates for your installed author builds (`Update`) and alternate rebuilds (`Newer Alt`), automatically highlight the best release using your table's author & version, auto-fill Installed Dates, and choose which metadata to import.
+- **Guided Table Installer & Upgrader:** Drop `.zip`, `.7z`, `.rar`, or loose table files to install or upgrade tables in-place — with automatic VPU `.dif` patching, old `.vpx` archiving, a multi-variant backglass/table picker (plus automatic support for multi-backglass tables like *Galactic Tank Force*), `.nix` artwork preservation, color/variant ROM aliasing (including automatic PuP-Pack folder matching), and optional post-install archive/delete cleanup of downloads.
+- **Two-Way Media Sync & Media Hardlinking:** Sync table artwork in either direction between PinUP Popper and VPX 10.9 with progress tracking, conflict filtering, optional CRC checks, and space-saving NTFS hardlinks for media only.
+- **Full VPMU & B2SPro Support:** Automatic VPMU detection with ready-to-play ScoreView `.nix` layouts, plus full `.B2SPro` backglass overlay, `.ini` mirroring, and plugin version checks.
+- **Day-to-Day 10.9 Table Management:** Launch tables directly with **▶ Play** (normal or **PuP Off**), **Rename** or bulk **Library Sort / Normalize** table folders (`"The X"` → `"X, The"`), edit **`.info` + Popper DB** metadata together, inspect all metadata sources in one modal, and **Delete** 10.9 tables safely to a reversible trash folder (protecting media still shared with 10.8).
+- **Unified Settings Tab & 1-Click Auto-Updater:** Manage all paths and defaults in one **Settings** tab, and update right inside the Web UI (~680 KB download, automatic backup & restart, with opt-in Release Candidate updates).
 
 <details>
 <summary><strong>Previous Release Highlights (v1.2.0)</strong></summary>
@@ -93,12 +88,12 @@ Expanding a table lists every planned or completed file transfer (`COPY`, `LINK`
 
 ## 🧩 Features
 
-- **Local Web UI, Remote LAN Control & Terminal Wizard**
-- **ROMs, Aliases, Colorizations (`.pac` → `.pal`/`.vni`), PuP-Packs, UltraDMD/FlexDMD & `VPReg.stg` Splitting**
-- **DMD Overrides, 3-Screen B2S Overlays & FullDMD Backgrounds (Video or Static PNG)**
-- **Global `VPinballX.ini` & DirectOutput (DOF) Pre-Flight Checks**
-- **Copy, Same-Drive NTFS Hardlink, Move & Staged Retirement**
-- **Manage 10.9 Mode, Dual-State ScoreView & Visual DMD Position Editor**
+- **Local Web UI, Remote LAN Control, Unified Settings & 1-Click Auto-Updater**
+- **10.8 → 10.9 Migration:** ROMs, aliases, `.pac` colorizations, PuP-Packs, UltraDMD/FlexDMD, `VPReg.stg` splitting, Copy/Hardlink/Move & staged 10.8 retirement
+- **Displays & Plugins:** DMD overrides, 3-screen B2S / `.B2SPro` overlays, FullDMD backgrounds, automatic VPMU layouts, visual DMD position editor & `VPinballX.ini` / DOF checks
+- **Manage 10.9 Cabinet Manager:** Play/test tables, rename & library-sort folders, edit `.info` & Popper DB metadata, convert `.pac`, and safely delete/restore tables
+- **Install / VPS & Update Tracking:** VPS-DB catalog browser, dual-level update alerts, guided archive/loose-file installer, auto VPU `.dif` patching & ROM variant preservation
+- **Two-Way Popper Media Sync:** Bidirectional `POPMedia` ↔ `medias/` sync with conflict review, CRC check & space-saving NTFS media hardlinks
 
 <details>
 <summary><strong>1. Web UI, Remote LAN & Auto-Discovery</strong></summary>
@@ -160,12 +155,29 @@ Expanding a table lists every planned or completed file transfer (`COPY`, `LINK`
 </details>
 
 <details>
-<summary><strong>7. Manage 10.9 Mode &amp; Visual DMD Position Editor</strong></summary>
+<summary><strong>7. Manage 10.9 Mode, Visual DMD Editor &amp; Table Lifecycle</strong></summary>
 
-Manage tables directly inside `10.9\Tables\` — whether migrated earlier or added brand new to 10.9 — with no 10.8 install required:
-- **Split-Pane Table Inspector:** Filter by status (`Attention`, `PuP`, `B2S`, `FullDMD`, `Global Default`, `No-DMD`, `.pac`), inspect live previews for every ScoreView mode, toggle **Show / Hide DMD on ScoreView**, and configure both **PuP ON** and **PuP OFF** fallback behavior per table or in batches.
-- **Visual DMD Position Editor:** Drag, resize, or **Auto-Detect Cutout** directly over `.nix` backgrounds, 3-screen `.directb2s` speaker panels (with ScoreView aspect-stretch compensation), and PuP-Pack video frames — with `4:1` / `8:1` / `3:1` / `Free` aspect locks, saved custom cabinet presets, and preserved multi-tab drafts.
-- **Centralized Global Defaults:** Configure shared With-DMD and Without-DMD fallback backgrounds via `[Plugin.Nixie] LayoutFolder` in one place, plus run 3-screen B2S overlay, `.pac` conversion, media/`.info` sync, and Popper 10.9 import actions.
+Manage tables directly inside `10.9\Tables\` — whether migrated earlier or installed brand new — with no 10.8 install required:
+- **Fast Split-Pane Manager:** Incremental cached scans, clean folder-name sorting, status filters (`Attention`, `PuP`, `B2S`, `FullDMD`, `VPMU`, `ROM Alias`, `VPS Update`, etc.), live ScoreView previews, and **PuP ON / PuP OFF** configuration.
+- **Visual DMD Position Editor:** Drag, resize, or **Auto-Detect Cutout** directly over `.nix` artwork, 3-screen `.directb2s`/`.B2SPro` speaker panels, and PuP-Pack video frames — with aspect locks and saved custom cabinet presets.
+- **Direct Play, Rename, Metadata Editor & Safe Delete:** Launch tables with **▶ Play** (or **PuP Off**), manually rename or bulk **Library Sort / Normalize** table folders (keeping original `.vpx` filenames intact), edit `.info` + Popper DB metadata together, inspect all metadata sources in one modal, and delete tables to a reversible trash folder (protecting `POPMedia` still used by 10.8).
+- **VPMU, B2SPro & Global Defaults:** Auto-configure VPMU `.nix` layouts, mirror `[Plugin.B2S]` settings to `[Plugin.B2SPro]`, configure centralized default ScoreView backgrounds, convert `.pac` files, and sync to Popper 10.9.
+
+</details>
+
+<details>
+<summary><strong>8. VPS-DB Update Tracker &amp; Guided Table Installer / Upgrader</strong></summary>
+
+- **VPS-DB Browser & Smart Matching:** Search and sort the Virtual Pinball Spreadsheet catalog, link existing tables with author-prioritized release highlighting, auto-fill Installed Dates, choose which metadata fields to import, and track both author updates (`Update`) and newer alternate builds (`Newer Alt`).
+- **Guided Install & In-Place Upgrade:** Drop `.zip`, `.7z`, `.rar` (bundled 7-Zip), or loose files to install new tables or upgrade existing ones — archiving old `.vpx` files outside `Tables/`, auto-applying VPU `.dif` patches, letting you pick between multi-variant backglasses/tables (or keeping all script-selected backglasses automatically), preserving `.nix` artwork and color/variant ROM aliases (plus matching PuP-Pack folder names), and optionally archiving or deleting imported downloads afterward.
+
+</details>
+
+<details>
+<summary><strong>9. Two-Way Media Sync &amp; Built-In Auto-Updater</strong></summary>
+
+- **Two-Way Popper Media Sync:** Scan and sync artwork in either direction between PinUP Popper (`POPMedia`) and VPX 10.9 (`medias/`) with progress tracking, clickable conflict filters, optional CRC checks for same-size files, and NTFS hardlink support for media to save disk space.
+- **Built-In Auto-Updater:** Checks GitHub Releases in the background (stable releases by default, with an opt-in checkbox for Release Candidates), downloads lightweight scripts-only updates with SHA-256 verification, backs up previous scripts, preserves your local Python/FFmpeg/7-Zip/config files, and restarts automatically.
 
 </details>
 
