@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import sqlite3
@@ -1757,6 +1758,117 @@ def run_ui_self_test() -> int:
             assert "VPW" in (mb_tfs[0].get("matched_authors") or []), mb_tfs[0]
             assert mb_tfs[0]["match_score"] > 0, mb_tfs[0]
             assert mb_tfs[0]["match_confidence"] == "exact", mb_tfs[0]
+
+            # 9i. Built-in Auto-Updater endpoints (/api/updates/status, /check, /apply) + settings persistence
+            orig_app_root = state.app_root
+            orig_update_api_url = state._update_api_url
+            orig_update_cache = state._update_cache
+            orig_update_cache_ts = state._update_cache_ts
+            try:
+                upd_app_root = root / "mock_app_ui"
+                (upd_app_root / "vpx109_migrator").mkdir(parents=True, exist_ok=True)
+                (upd_app_root / "scripts").mkdir(parents=True, exist_ok=True)
+                (upd_app_root / "vpx109_migrator" / "models.py").write_text(
+                    f'__version__ = "{core.__version__}"\n',
+                    encoding="utf-8",
+                )
+                (upd_app_root / "migrate_vpx109.py").write_text('print("old ui app")\n', encoding="utf-8")
+                (upd_app_root / "scripts" / "vpx109_altmode_launch.bat").write_text(
+                    "@echo off\nrem old\n",
+                    encoding="utf-8",
+                )
+                ui_sentinel_ini = "[paths]\ndest_tables = C:\\VP109\\Tables\n"
+                (upd_app_root / "migrate_vpx109.ini").write_text(ui_sentinel_ini, encoding="utf-8")
+
+                ui_upd_zip = root / "vpx109-migrator-v9.9.9.zip"
+                with zipfile.ZipFile(ui_upd_zip, "w") as zf:
+                    zf.writestr("vpx109-migrator-v9.9.9/vpx109_migrator/models.py", '__version__ = "9.9.9"\n')
+                    zf.writestr("vpx109-migrator-v9.9.9/migrate_vpx109.py", 'print("updated 9.9.9")\n')
+                    zf.writestr(
+                        "vpx109-migrator-v9.9.9/scripts/vpx109_altmode_launch.bat",
+                        "@echo off\nrem updated 9.9.9\n",
+                    )
+                ui_upd_sha = hashlib.sha256(ui_upd_zip.read_bytes()).hexdigest()
+
+                ui_releases_json = root / "github_releases.json"
+                ui_releases_json.write_text(
+                    json.dumps(
+                        [
+                            {
+                                "tag_name": "v9.9.9",
+                                "name": "v9.9.9",
+                                "draft": False,
+                                "prerelease": False,
+                                "html_url": "https://example.invalid/releases/v9.9.9",
+                                "published_at": "2026-12-30T00:00:00Z",
+                                "body": "Test release 9.9.9",
+                                "assets": [
+                                    {
+                                        "name": "vpx109-migrator-v9.9.9-win64-portable-ffmpeg.zip",
+                                        "browser_download_url": "https://example.invalid/win64-9.9.9.zip",
+                                        "size": 1234567,
+                                    },
+                                    {
+                                        "name": "vpx109-migrator-v9.9.9.zip",
+                                        "browser_download_url": ui_upd_zip.as_uri(),
+                                        "size": ui_upd_zip.stat().st_size,
+                                        "digest": f"sha256:{ui_upd_sha}",
+                                    },
+                                ],
+                            }
+                        ]
+                    ),
+                    encoding="utf-8",
+                )
+
+                state.app_root = upd_app_root
+                state._update_api_url = ui_releases_json.as_uri()
+                state._update_cache = None
+                state._update_cache_ts = 0.0
+
+                with urllib.request.urlopen(base + "/api/updates/status") as r:
+                    upd_st0 = json.loads(r.read().decode("utf-8"))
+                assert upd_st0["ok"] is True and upd_st0["checked"] is False, upd_st0
+                assert upd_st0["update_available"] is False, upd_st0
+                assert upd_st0["is_git_checkout"] is False, upd_st0
+
+                upd_chk = post_json("/api/updates/check", {"force": True})
+                assert upd_chk["ok"] is True and upd_chk["checked"] is True, upd_chk
+                assert upd_chk["update_available"] is True, upd_chk
+                assert upd_chk["latest_version"] == "9.9.9", upd_chk
+                assert upd_chk["can_self_update"] is True, upd_chk
+                assert upd_chk["asset"]["name"] == "vpx109-migrator-v9.9.9.zip", upd_chk["asset"]
+
+                upd_apply = post_json("/api/updates/apply", {"restart": False})
+                assert upd_apply["ok"] is True, upd_apply
+                assert upd_apply["new_version"] == "9.9.9", upd_apply
+                assert upd_apply["restarting"] is False, upd_apply
+                assert '"9.9.9"' in (upd_app_root / "vpx109_migrator" / "models.py").read_text(encoding="utf-8")
+                assert "updated 9.9.9" in (upd_app_root / "migrate_vpx109.py").read_text(encoding="utf-8")
+                assert (upd_app_root / "migrate_vpx109.ini").read_text(encoding="utf-8") == ui_sentinel_ini
+                assert not (upd_app_root / "_update_staging").exists()
+
+                upd_prefs1 = post_json(
+                    "/api/settings/update",
+                    {"options": {"update_stable_only": True, "check_updates_on_startup": False}},
+                )
+                assert upd_prefs1["options"]["update_stable_only"] is True, upd_prefs1["options"]
+                assert upd_prefs1["options"]["check_updates_on_startup"] is False, upd_prefs1["options"]
+                with urllib.request.urlopen(base + "/api/updates/status") as r:
+                    upd_st1 = json.loads(r.read().decode("utf-8"))
+                assert upd_st1["stable_only"] is True and upd_st1["check_updates_on_startup"] is False, upd_st1
+
+                upd_prefs2 = post_json(
+                    "/api/settings/update",
+                    {"options": {"update_stable_only": False, "check_updates_on_startup": True}},
+                )
+                assert upd_prefs2["options"]["update_stable_only"] is False, upd_prefs2["options"]
+                assert upd_prefs2["options"]["check_updates_on_startup"] is True, upd_prefs2["options"]
+            finally:
+                state.app_root = orig_app_root
+                state._update_api_url = orig_update_api_url
+                state._update_cache = orig_update_cache
+                state._update_cache_ts = orig_update_cache_ts
         finally:
             httpd.shutdown()
             httpd.server_close()

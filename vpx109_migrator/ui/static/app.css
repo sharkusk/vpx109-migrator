@@ -1011,3 +1011,79 @@
   @media (max-width: 600px) {
     .ie-form-grid { grid-template-columns:1fr; }
   }
+
+  /* Built-in Auto-Updater */
+  button.badge.update-pill {
+    background:rgba(63,185,80,.18);
+    color:var(--ok);
+    border:1px solid rgba(63,185,80,.42);
+    border-radius:999px;
+    padding:3px 10px;
+    font-size:11.5px;
+    font-weight:600;
+    line-height:1.3;
+    cursor:pointer;
+  }
+  button.badge.update-pill:hover:not(:disabled) {
+    background:rgba(63,185,80,.28);
+    border-color:var(--ok);
+  }
+  .update-ext-link {
+    color:var(--accent);
+    font-size:12px;
+    font-weight:500;
+    text-decoration:none;
+  }
+  .update-ext-link:hover { text-decoration:underline; }
+  .update-notes-box {
+    background:var(--card2);
+    border:1px solid var(--border);
+    border-radius:8px;
+    padding:10px 12px;
+    font-size:12.5px;
+    line-height:1.5;
+    max-height:240px;
+    overflow-y:auto;
+    white-space:pre-wrap;
+    word-break:break-word;
+    color:var(--text);
+  }
+  .update-status-box {
+    margin-top:12px;
+    padding:10px 12px;
+    border-radius:8px;
+    font-size:12.5px;
+    line-height:1.45;
+    border:1px solid var(--border);
+    background:var(--card2);
+    color:var(--text);
+  }
+  .update-status-box.is-info {
+    background:rgba(88,166,255,.12);
+    border-color:rgba(88,166,255,.35);
+    color:#9ecbff;
+  }
+  .update-status-box.is-ok {
+    background:rgba(63,185,80,.13);
+    border-color:rgba(63,185,80,.35);
+    color:#7ee787;
+  }
+  .update-status-box.is-err {
+    background:rgba(248,81,73,.14);
+    border-color:rgba(248,81,73,.42);
+    color:#ffa198;
+  }
+  .update-git-notice,
+  .update-warn-notice {
+    background:rgba(227,179,65,.13);
+    border:1px solid rgba(227,179,65,.42);
+    color:#f2cc60;
+    border-radius:6px;
+    padding:7px 9px;
+    margin-top:8px;
+    font-size:12px;
+    line-height:1.4;
+  }
+  #settings-update-hint.is-err {
+    color:#f2cc60;
+  }

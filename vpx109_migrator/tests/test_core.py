@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import hashlib
 import json
 import os
 import sqlite3
@@ -262,6 +263,12 @@ from ..script_parser import (
     merge_included_scripts,
     parse_script,
     table_has_dmd,
+)
+from ..updater import (
+    apply_staged_update,
+    download_and_stage_update,
+    is_newer_version,
+    select_latest_release,
 )
 
 def run_self_test() -> int:
@@ -8101,6 +8108,287 @@ def run_self_test() -> int:
         known_authors=["JP Salas"],
     )
     assert rank_43c["best_file_id"] == "tf_jp", rank_43c
+
+    # 44. Built-in Auto-Updater (updater.py) + INI persistence
+    # 44a. Semver & channel selection (stable_only=True vs False)
+    assert is_newer_version("1.3.0", "1.3.0-rc14") is True
+    assert is_newer_version("1.3.0-rc15", "1.3.0-rc14") is True
+    assert is_newer_version("1.3.0-rc2", "1.3.0-rc14") is False
+    assert is_newer_version("1.3.0-rc14", "1.3.0") is False
+
+    with tempfile.TemporaryDirectory() as u_tmp:
+        u_root = Path(u_tmp)
+        non_git_root = u_root / "non_git_root"
+        non_git_root.mkdir(parents=True, exist_ok=True)
+
+        sha_rc15 = "a" * 64
+        sha_130 = "b" * 64
+        sha_131_rc1 = "c" * 64
+        releases_base = [
+            {
+                "tag_name": "v2.0.0",
+                "name": "v2.0.0 Draft",
+                "draft": True,
+                "prerelease": False,
+                "assets": [
+                    {
+                        "name": "vpx109-migrator-v2.0.0.zip",
+                        "browser_download_url": "https://example.invalid/v2.0.0.zip",
+                        "size": 1234,
+                        "digest": f"sha256:{'d' * 64}",
+                    }
+                ],
+            },
+            {
+                "tag_name": "v1.3.0-rc15",
+                "name": "v1.3.0-rc15",
+                "draft": False,
+                "prerelease": True,
+                "assets": [
+                    {
+                        "name": "vpx109-migrator-v1.3.0-rc15-win64-portable-ffmpeg.zip",
+                        "browser_download_url": "https://example.invalid/rc15-win64.zip",
+                        "size": 999999,
+                    },
+                    {
+                        "name": "vpx109-migrator-v1.3.0-rc15.zip",
+                        "browser_download_url": "https://example.invalid/rc15-scripts.zip",
+                        "size": 4567,
+                        "digest": f"sha256:{sha_rc15}",
+                    },
+                ],
+            },
+            {
+                "tag_name": "v1.3.0",
+                "name": "v1.3.0",
+                "draft": False,
+                "prerelease": False,
+                "assets": [
+                    {
+                        "name": "vpx109-migrator-v1.3.0-win64-portable-ffmpeg.zip",
+                        "browser_download_url": "https://example.invalid/130-win64.zip",
+                        "size": 999999,
+                    },
+                    {
+                        "name": "vpx109-migrator-v1.3.0.zip",
+                        "browser_download_url": "https://example.invalid/130-scripts.zip",
+                        "size": 4321,
+                        "digest": f"sha256:{sha_130}",
+                    },
+                ],
+            },
+            {
+                "tag_name": "v1.2.9",
+                "name": "v1.2.9",
+                "draft": False,
+                "prerelease": False,
+                "assets": [],
+                "zipball_url": "https://example.invalid/v1.2.9.zip",
+            },
+        ]
+        sel_pre_stable = select_latest_release(
+            releases_base,
+            current_version="1.3.0-rc14",
+            stable_only=False,
+            app_root=non_git_root,
+        )
+        assert sel_pre_stable["latest_version"] == "1.3.0", sel_pre_stable
+        assert sel_pre_stable["is_prerelease"] is False, sel_pre_stable
+        assert sel_pre_stable["update_available"] is True, sel_pre_stable
+        assert sel_pre_stable["can_self_update"] is True, sel_pre_stable
+        assert sel_pre_stable["asset"]["name"] == "vpx109-migrator-v1.3.0.zip", sel_pre_stable["asset"]
+        assert sel_pre_stable["asset"]["sha256"] == sha_130, sel_pre_stable["asset"]
+
+        # Verify prerelease v1.3.0-rc15 alone picks scripts-only asset over win64-portable-ffmpeg.zip
+        sel_rc15_only = select_latest_release(
+            [releases_base[1]],
+            current_version="1.3.0-rc14",
+            stable_only=False,
+            app_root=non_git_root,
+        )
+        assert sel_rc15_only["latest_version"] == "1.3.0-rc15", sel_rc15_only
+        assert sel_rc15_only["asset"]["name"] == "vpx109-migrator-v1.3.0-rc15.zip", sel_rc15_only["asset"]
+        assert sel_rc15_only["asset"]["sha256"] == sha_rc15, sel_rc15_only["asset"]
+
+        releases_with_next_rc = releases_base + [
+            {
+                "tag_name": "v1.3.1-rc1",
+                "name": "v1.3.1-rc1",
+                "draft": False,
+                "prerelease": True,
+                "assets": [
+                    {
+                        "name": "vpx109-migrator-v1.3.1-rc1-win64-portable-ffmpeg.zip",
+                        "browser_download_url": "https://example.invalid/131rc1-win64.zip",
+                        "size": 999999,
+                    },
+                    {
+                        "name": "vpx109-migrator-v1.3.1-rc1.zip",
+                        "browser_download_url": "https://example.invalid/131rc1-scripts.zip",
+                        "size": 4800,
+                        "digest": f"sha256:{sha_131_rc1}",
+                    },
+                ],
+            }
+        ]
+        sel_stable_only = select_latest_release(
+            releases_with_next_rc,
+            current_version="1.3.0-rc14",
+            stable_only=True,
+            app_root=non_git_root,
+        )
+        assert sel_stable_only["latest_version"] == "1.3.0", sel_stable_only
+        assert sel_stable_only["is_prerelease"] is False, sel_stable_only
+        assert sel_stable_only["update_available"] is True, sel_stable_only
+        assert sel_stable_only["asset"]["name"] == "vpx109-migrator-v1.3.0.zip", sel_stable_only["asset"]
+
+        sel_allow_rc = select_latest_release(
+            releases_with_next_rc,
+            current_version="1.3.0-rc14",
+            stable_only=False,
+            app_root=non_git_root,
+        )
+        assert sel_allow_rc["latest_version"] == "1.3.1-rc1", sel_allow_rc
+        assert sel_allow_rc["is_prerelease"] is True, sel_allow_rc
+        assert sel_allow_rc["update_available"] is True, sel_allow_rc
+        assert sel_allow_rc["asset"]["name"] == "vpx109-migrator-v1.3.1-rc1.zip", sel_allow_rc["asset"]
+
+        # 44b. Offline file:// download, SHA-256 verification, Zip-Slip rejection, safe apply & runtime preservation
+        mock_app = u_root / "portable_app"
+        (mock_app / "vpx109_migrator").mkdir(parents=True, exist_ok=True)
+        (mock_app / "scripts").mkdir(parents=True, exist_ok=True)
+        (mock_app / "python").mkdir(parents=True, exist_ok=True)
+        (mock_app / "tools").mkdir(parents=True, exist_ok=True)
+
+        (mock_app / "vpx109_migrator" / "models.py").write_text('__version__ = "1.3.0-rc14"\n', encoding="utf-8")
+        (mock_app / "vpx109_migrator" / "stale_old.py").write_text("# stale\n", encoding="utf-8")
+        (mock_app / "migrate_vpx109.py").write_text('print("old")\n', encoding="utf-8")
+        (mock_app / "scripts" / "vpx109_altmode_launch.bat").write_text("@echo off\nrem old\n", encoding="utf-8")
+
+        sentinel_python = b"PYTHON-RUNTIME-SENTINEL"
+        sentinel_ffmpeg = b"FFMPEG-SENTINEL"
+        sentinel_7z = b"7Z-SENTINEL"
+        sentinel_ini = "[paths]\ndest_tables = C:\\VisualPinball109\\Tables\n"
+        sentinel_state = '{"afm":{"status":"verified"}}\n'
+        sentinel_vni = b"PAC-KEY-SENTINEL"
+        (mock_app / "python" / "python.exe").write_bytes(sentinel_python)
+        (mock_app / "tools" / "ffmpeg.exe").write_bytes(sentinel_ffmpeg)
+        (mock_app / "tools" / "7z.exe").write_bytes(sentinel_7z)
+        (mock_app / "migrate_vpx109.ini").write_text(sentinel_ini, encoding="utf-8")
+        (mock_app / "migration_state.json").write_text(sentinel_state, encoding="utf-8")
+        (mock_app / "vni.key").write_bytes(sentinel_vni)
+
+        upd_zip = u_root / "vpx109-migrator-v1.3.0.zip"
+        with zipfile.ZipFile(upd_zip, "w") as zf:
+            zf.writestr("vpx109-migrator-v1.3.0/vpx109_migrator/models.py", '__version__ = "1.3.0"\n')
+            zf.writestr("vpx109-migrator-v1.3.0/migrate_vpx109.py", 'print("updated-1.3.0")\n')
+            zf.writestr(
+                "vpx109-migrator-v1.3.0/scripts/vpx109_altmode_launch.bat",
+                "@echo off\nrem updated-1.3.0\n",
+            )
+        upd_sha256 = hashlib.sha256(upd_zip.read_bytes()).hexdigest()
+
+        # Wrong SHA-256 must raise ValueError and clean up staging
+        try:
+            download_and_stage_update(
+                upd_zip.as_uri(),
+                expected_version="1.3.0",
+                expected_sha256="f" * 64,
+                app_root=mock_app,
+            )
+            raise AssertionError("Expected ValueError for SHA-256 mismatch")
+        except ValueError:
+            pass
+        assert not (mock_app / "_update_staging").exists()
+
+        # Zip-Slip archive must raise ValueError and never write outside staging
+        zip_slip_path = u_root / "zip_slip.zip"
+        with zipfile.ZipFile(zip_slip_path, "w") as zf:
+            zf.writestr("../escaped.txt", "escaped-content")
+            zf.writestr("vpx109_migrator/models.py", '__version__ = "1.3.0"\n')
+            zf.writestr("migrate_vpx109.py", 'print("x")\n')
+        try:
+            download_and_stage_update(zip_slip_path.as_uri(), app_root=mock_app)
+            raise AssertionError("Expected ValueError for Zip-Slip archive")
+        except ValueError:
+            pass
+        assert not (mock_app / "escaped.txt").exists()
+        assert not (mock_app.parent / "escaped.txt").exists()
+        assert not (mock_app / "_update_staging").exists()
+
+        # Valid file:// download & stage
+        staged = download_and_stage_update(
+            upd_zip.as_uri(),
+            expected_version="1.3.0",
+            expected_sha256=upd_sha256,
+            app_root=mock_app,
+        )
+        assert staged["staged_version"] == "1.3.0", staged
+        assert staged["sha256"] == upd_sha256, staged
+
+        # .git guard must block apply_staged_update unless removed
+        (mock_app / ".git").mkdir()
+        try:
+            apply_staged_update(
+                Path(staged["payload_root"]),
+                mock_app,
+                current_version="1.3.0-rc14",
+            )
+            raise AssertionError("Expected RuntimeError when .git directory is present")
+        except RuntimeError:
+            pass
+        (mock_app / ".git").rmdir()
+
+        applied = apply_staged_update(
+            Path(staged["payload_root"]),
+            mock_app,
+            current_version="1.3.0-rc14",
+        )
+        assert applied["ok"] is True and applied["new_version"] == "1.3.0", applied
+        assert '"1.3.0"' in (mock_app / "vpx109_migrator" / "models.py").read_text(encoding="utf-8")
+        assert "updated-1.3.0" in (mock_app / "migrate_vpx109.py").read_text(encoding="utf-8")
+        assert "updated-1.3.0" in (mock_app / "scripts" / "vpx109_altmode_launch.bat").read_text(encoding="utf-8")
+        assert not (mock_app / "vpx109_migrator" / "stale_old.py").exists()
+        backup_models = Path(applied["backup_dir"]) / "vpx109_migrator" / "models.py"
+        assert backup_models.is_file() and '"1.3.0-rc14"' in backup_models.read_text(encoding="utf-8")
+        assert not (mock_app / "_update_staging").exists()
+
+        # Portable runtime tools and user config/state files must remain untouched
+        assert (mock_app / "python" / "python.exe").read_bytes() == sentinel_python
+        assert (mock_app / "tools" / "ffmpeg.exe").read_bytes() == sentinel_ffmpeg
+        assert (mock_app / "tools" / "7z.exe").read_bytes() == sentinel_7z
+        assert (mock_app / "migrate_vpx109.ini").read_text(encoding="utf-8") == sentinel_ini
+        assert (mock_app / "migration_state.json").read_text(encoding="utf-8") == sentinel_state
+        assert (mock_app / "vni.key").read_bytes() == sentinel_vni
+
+        # 44c. INI round-trip for update_stable_only and check_updates_on_startup
+        ini_44_a = u_root / "upd_ini_a.ini"
+        ini_44_a.write_text(
+            render_config_ini(
+                {},
+                str(mock_app / "Tables"),
+                update_stable_only=True,
+                check_updates_on_startup=False,
+            ),
+            encoding="utf-8",
+        )
+        cfg_44_a = load_config_ini(ini_44_a)
+        assert cfg_44_a.options["update_stable_only"] is True, cfg_44_a.options
+        assert cfg_44_a.options["check_updates_on_startup"] is False, cfg_44_a.options
+
+        ini_44_b = u_root / "upd_ini_b.ini"
+        ini_44_b.write_text(
+            render_config_ini(
+                {},
+                str(mock_app / "Tables"),
+                update_stable_only=False,
+                check_updates_on_startup=True,
+            ),
+            encoding="utf-8",
+        )
+        cfg_44_b = load_config_ini(ini_44_b)
+        assert cfg_44_b.options["update_stable_only"] is False, cfg_44_b.options
+        assert cfg_44_b.options["check_updates_on_startup"] is True, cfg_44_b.options
 
     print("self-test passed")
     return 0

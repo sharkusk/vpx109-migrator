@@ -11,6 +11,10 @@
   let currentTab = 'migrate';
   let settingsDirty = false;
   let settingsSyncPromise = null;
+  let appUpdateStatus = null;
+  let updateModalBusy = false;
+  let updateCheckSeq = 0;
+  let lastUpdateCheckSilent = true;
   const SECTION1_PATH_KEYS = new Set([
     'dest_tables',
     'vpx109_exe',
@@ -440,6 +444,8 @@
       vps_sync_fields: getSettingsVpsSyncFields(),
       vps_fill_blank_only: Boolean((document.getElementById('opt-vps_fill_blank_only') || {}).checked),
       imported_files_action: normalizeImportedFilesAction((document.getElementById('opt-imported_files_action') || {}).value),
+      update_stable_only: Boolean((document.getElementById('opt-update_stable_only') || {}).checked),
+      check_updates_on_startup: Boolean((document.getElementById('opt-check_updates_on_startup') || {}).checked),
     };
   }
 
@@ -459,7 +465,7 @@
       const card = r.closest('.mode-card');
       if (card) card.classList.toggle('active', r.checked);
     });
-    for (const k of ['copy_media', 'update_media', 'skip_menu_media', 'recursive', 'include_tests', 'split_parents', 'empty_vpreg', 'migrate_dmd_positions', 'force_dmd_ini', 'pup_off_fallback', 'save_vni_key', 'remove_pac', 'hardlink_media', 'html_report']) {
+    for (const k of ['copy_media', 'update_media', 'skip_menu_media', 'recursive', 'include_tests', 'split_parents', 'empty_vpreg', 'migrate_dmd_positions', 'force_dmd_ini', 'pup_off_fallback', 'save_vni_key', 'remove_pac', 'hardlink_media', 'html_report', 'update_stable_only', 'check_updates_on_startup']) {
       const el = document.getElementById('opt-' + k);
       if (el) el.checked = (k in o) ? Boolean(o[k]) : el.defaultChecked;
     }
@@ -1864,6 +1870,16 @@
 
   async function init() {
     await loadState();
+    const fallbackAuto = Boolean(collectOptions().check_updates_on_startup);
+    loadUpdateStatus({ silent: true }).then((st) => {
+      const opts = (appState && appState.options) || {};
+      const shouldAuto = ('check_updates_on_startup' in opts)
+        ? Boolean(opts.check_updates_on_startup)
+        : (st && 'check_updates_on_startup' in st ? Boolean(st.check_updates_on_startup) : fallbackAuto);
+      if (shouldAuto) {
+        checkForAppUpdates({ force: false, silent: true }).catch(() => {});
+      }
+    }).catch(() => {});
   }
 
   async function unlockForRescan() {
@@ -2684,6 +2700,9 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
       document.getElementById('info-editor-modal')?.classList.remove('open');
       document.getElementById('popper-script-modal')?.classList.remove('open');
       document.getElementById('fs-modal')?.classList.remove('open');
+      if (!updateModalBusy) {
+        document.getElementById('update-modal')?.classList.remove('open');
+      }
       const dmdModal = document.getElementById('m109-dmd-pos-modal');
       if (dmdModal && dmdModal.classList.contains('open')) {
         if (typeof clearDmdPosMedia === 'function') clearDmdPosMedia();
@@ -10550,6 +10569,444 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
       if (saveBtn) saveBtn.textContent = 'Save Changes';
       syncInfoEditorSaveBtn();
     }
+  });
+
+  // ---- Built-in Software Auto-Updater ----
+  function normAppVer(v) {
+    return String(v || '').trim().replace(/^v/i, '');
+  }
+
+  function fmtAppVer(v) {
+    const n = normAppVer(v);
+    return n ? ('v' + n) : '';
+  }
+
+  function fmtUpdateTimestamp(isoStr) {
+    const raw = String(isoStr || '').trim();
+    if (!raw) return '';
+    const d = new Date(raw);
+    if (Number.isNaN(d.getTime())) return raw;
+    return d.toLocaleString();
+  }
+
+  function setUpdateModalStatus(msg, kind = 'info') {
+    const el = document.getElementById('update-modal-status');
+    if (!el) return;
+    if (!msg) {
+      el.style.display = 'none';
+      el.className = 'update-status-box';
+      el.textContent = '';
+      return;
+    }
+    el.style.display = '';
+    el.className = `update-status-box is-${kind}`;
+    el.textContent = msg;
+  }
+
+  function renderUpdateModal(status) {
+    const st = status || appUpdateStatus || {};
+    const badgesEl = document.getElementById('update-modal-badges');
+    const metaEl = document.getElementById('update-modal-meta');
+    const relTitleEl = document.getElementById('update-modal-release-title');
+    const linkEl = document.getElementById('update-modal-link');
+    const notesEl = document.getElementById('update-modal-notes');
+    const applyBtn = document.getElementById('btn-update-apply');
+    const recheckBtn = document.getElementById('btn-update-recheck');
+    const closeBtn = document.getElementById('btn-update-close');
+
+    const curVer = fmtAppVer(st.current_version) || 'v?';
+    const latestVer = fmtAppVer(st.latest_version);
+    const hasUpdate = Boolean(st.update_available && latestVer);
+
+    if (badgesEl) {
+      const parts = [`<span class="badge b-empty">Current: ${esc(curVer)}</span>`];
+      if (latestVer) {
+        parts.push(`<span class="muted">&rarr;</span>`);
+        parts.push(`<span class="badge ${hasUpdate ? 'b-ok' : 'b-empty'}">${hasUpdate ? 'Available' : 'Latest'}: ${esc(latestVer)}</span>`);
+        parts.push(
+          st.is_prerelease
+            ? `<span class="badge b-warn">Release Candidate</span>`
+            : `<span class="badge b-ok">Stable Release</span>`
+        );
+      }
+      if (st.published_at) {
+        parts.push(`<span class="muted" style="font-size:11.5px;">Published ${esc(fmtUpdateTimestamp(st.published_at))}</span>`);
+      }
+      badgesEl.innerHTML = parts.join('');
+    }
+
+    if (metaEl) {
+      const lines = [];
+      const asset = st.asset && typeof st.asset === 'object' ? st.asset : null;
+      if (asset) {
+        const sizeTxt = asset.size_human || (asset.size ? fmtBytes(asset.size) : '');
+        lines.push(
+          `<div><strong>Package:</strong> <code>${esc(asset.name || 'release.zip')}</code>${sizeTxt ? ` (${esc(sizeTxt)})` : ''}</div>`
+        );
+        if (asset.sha256) {
+          lines.push(
+            `<div><strong>SHA-256 verification:</strong> <code title="${esc(asset.sha256)}">${esc(String(asset.sha256).slice(0, 16))}&hellip;</code> <span class="badge b-ok">Verified before install</span></div>`
+          );
+        } else {
+          lines.push(`<div><strong>SHA-256 verification:</strong> <span class="muted">Checksum not provided by release</span></div>`);
+        }
+      } else if (hasUpdate) {
+        lines.push(`<div><strong>Package:</strong> <span class="muted">No downloadable scripts bundle ZIP found on this release.</span></div>`);
+      } else if (st.checked) {
+        lines.push(`<div><strong>Status:</strong> You are running the latest release for the selected channel.</div>`);
+      } else {
+        lines.push(`<div><strong>Status:</strong> Update status has not been checked yet.</div>`);
+      }
+
+      lines.push(
+        `<div class="muted" style="margin-top:6px;">Your local <code>python/</code>, <code>tools/ffmpeg.exe</code>, <code>tools/7z.exe</code>, <code>migrate_vpx109.ini</code>, <code>migration_state.json</code>, and <code>vni.key</code> are preserved untouched. Previous scripts are backed up to <code>_update_backup/</code>.</div>`
+      );
+
+      if (st.is_git_checkout) {
+        lines.push(
+          `<div class="update-git-notice">Git repository checkout detected &mdash; run <code>git pull</code> to update instead of an in-place ZIP install.</div>`
+        );
+      } else if (hasUpdate && !st.can_self_update) {
+        lines.push(
+          `<div class="update-warn-notice">Automatic in-place ZIP install is unavailable for this release. Use the GitHub release link below to update manually.</div>`
+        );
+      }
+
+      metaEl.innerHTML = lines.join('');
+    }
+
+    if (relTitleEl) {
+      relTitleEl.textContent = st.release_name ? `Release Notes — ${st.release_name}` : 'Release Notes';
+    }
+    if (linkEl) {
+      if (st.release_url) {
+        linkEl.href = st.release_url;
+        linkEl.style.display = '';
+      } else {
+        linkEl.href = '#';
+        linkEl.style.display = 'none';
+      }
+    }
+    if (notesEl) {
+      const notes = String(st.release_notes || '').replace(/\r\n/g, '\n').trim();
+      if (notes) {
+        notesEl.innerHTML = esc(notes);
+      } else {
+        notesEl.innerHTML = `<span class="muted">${st.checked ? 'No release notes provided.' : 'Click Re-check to fetch the latest release notes from GitHub.'}</span>`;
+      }
+    }
+
+    if (applyBtn) {
+      applyBtn.disabled = updateModalBusy || !Boolean(st.can_self_update);
+    }
+    if (recheckBtn) recheckBtn.disabled = updateModalBusy;
+    if (closeBtn) closeBtn.disabled = updateModalBusy;
+  }
+
+  function renderUpdateUI(status, opts = {}) {
+    const st = status || appUpdateStatus || {};
+    const silent = ('silent' in opts) ? Boolean(opts.silent) : lastUpdateCheckSilent;
+    const isChecking = Boolean(opts.checking);
+
+    const pillBtn = document.getElementById('btn-update-badge');
+    const curBadge = document.getElementById('settings-update-current');
+    const statusBadge = document.getElementById('settings-update-status');
+    const openModalBtn = document.getElementById('btn-open-update-modal');
+    const checkBtn = document.getElementById('btn-check-updates');
+    const hintEl = document.getElementById('settings-update-hint');
+
+    const curVer = fmtAppVer(st.current_version);
+    const latestVer = fmtAppVer(st.latest_version);
+    const hasUpdate = Boolean(st.update_available && latestVer);
+
+    if (curBadge && curVer) {
+      curBadge.textContent = curVer;
+    }
+
+    if (pillBtn) {
+      if (hasUpdate) {
+        pillBtn.style.display = '';
+        pillBtn.textContent = `\u2191 Update: ${latestVer}`;
+        pillBtn.title = `New version ${latestVer} available \u2014 click to review & install`;
+      } else {
+        pillBtn.style.display = 'none';
+      }
+    }
+
+    if (openModalBtn) {
+      openModalBtn.style.display = hasUpdate ? '' : 'none';
+    }
+
+    if (checkBtn) {
+      checkBtn.disabled = isChecking || updateModalBusy;
+      checkBtn.textContent = isChecking ? 'Checking\u2026' : 'Check for Updates';
+    }
+
+    if (statusBadge) {
+      if (isChecking) {
+        statusBadge.className = 'badge b-empty';
+        statusBadge.textContent = 'Checking\u2026';
+      } else if (hasUpdate) {
+        statusBadge.className = 'badge b-ok';
+        statusBadge.textContent = `Update available: ${latestVer}`;
+      } else if (st.error && !silent) {
+        statusBadge.className = 'badge b-warn';
+        statusBadge.textContent = 'Check failed';
+      } else if (st.checked) {
+        statusBadge.className = 'badge b-ok';
+        statusBadge.textContent = st.is_git_checkout ? 'Up to date (Git)' : 'Up to date';
+      } else if (st.is_git_checkout) {
+        statusBadge.className = 'badge b-warn';
+        statusBadge.textContent = 'Git checkout';
+      } else {
+        statusBadge.className = 'badge b-empty';
+        statusBadge.textContent = 'Not checked';
+      }
+    }
+
+    if (hintEl) {
+      hintEl.classList.remove('is-err');
+      if (isChecking) {
+        hintEl.textContent = 'Checking GitHub Releases for updates\u2026';
+      } else if (st.error && !silent) {
+        hintEl.classList.add('is-err');
+        hintEl.textContent = `Update check failed: ${st.error}`;
+      } else {
+        const parts = [];
+        if (st.checked && latestVer) {
+          parts.push(`Latest (${st.is_prerelease ? 'RC / pre-release' : 'stable'}): ${latestVer}`);
+        }
+        if (st.checked_at) {
+          parts.push(`Last checked ${fmtUpdateTimestamp(st.checked_at)}`);
+        }
+        if (st.is_git_checkout) {
+          parts.push("Git repository checkout detected \u2014 run 'git pull' to update.");
+        }
+        hintEl.textContent = parts.length
+          ? parts.join(' \u00b7 ')
+          : 'Checks GitHub Releases for lightweight script-only updates (preserves Python runtime, tools, config, and keys).';
+      }
+    }
+
+    const modalEl = document.getElementById('update-modal');
+    if (modalEl && modalEl.classList.contains('open') && !updateModalBusy) {
+      renderUpdateModal(st);
+    }
+  }
+
+  async function loadUpdateStatus(opts = {}) {
+    const silent = opts.silent !== false;
+    try {
+      const st = await api('/api/updates/status');
+      appUpdateStatus = st;
+      const savedOpts = (appState && appState.options) || {};
+      if (!('update_stable_only' in savedOpts) && 'stable_only' in st) {
+        const el = document.getElementById('opt-update_stable_only');
+        if (el) el.checked = Boolean(st.stable_only);
+      }
+      if (!('check_updates_on_startup' in savedOpts) && 'check_updates_on_startup' in st) {
+        const el = document.getElementById('opt-check_updates_on_startup');
+        if (el) el.checked = Boolean(st.check_updates_on_startup);
+      }
+      renderUpdateUI(st, { silent });
+      return st;
+    } catch (_err) {
+      if (!silent) {
+        renderUpdateUI(appUpdateStatus, { silent: false });
+      }
+      return null;
+    }
+  }
+
+  async function checkForAppUpdates(opts = {}) {
+    const force = Boolean(opts.force);
+    const silent = Boolean(opts.silent);
+    const seq = ++updateCheckSeq;
+    lastUpdateCheckSilent = silent;
+
+    const stableOnlyEl = document.getElementById('opt-update_stable_only');
+    const stableOnly = stableOnlyEl ? Boolean(stableOnlyEl.checked) : null;
+
+    renderUpdateUI(appUpdateStatus, { checking: true, silent });
+    const recheckBtn = document.getElementById('btn-update-recheck');
+    if (recheckBtn) recheckBtn.disabled = true;
+    const modalEl = document.getElementById('update-modal');
+    const modalOpen = Boolean(modalEl && modalEl.classList.contains('open'));
+    if (!silent && modalOpen && !updateModalBusy) {
+      setUpdateModalStatus('Checking GitHub Releases for updates\u2026', 'info');
+    }
+
+    try {
+      const res = await api('/api/updates/check', {
+        method: 'POST',
+        body: JSON.stringify({ stable_only: stableOnly, force }),
+      });
+      if (seq !== updateCheckSeq) return res;
+      appUpdateStatus = res;
+      renderUpdateUI(res, { checking: false, silent });
+      if (!silent) {
+        if (res && res.ok === false && res.error) {
+          if (modalOpen && !updateModalBusy) {
+            setUpdateModalStatus(`Update check failed: ${res.error}`, 'err');
+          }
+          showBanner(`Update check failed: ${res.error}`, 'warn');
+        } else if (modalOpen && !updateModalBusy) {
+          if (res && res.update_available) {
+            setUpdateModalStatus('', 'info');
+          } else {
+            setUpdateModalStatus('You are already running the latest version.', 'ok');
+          }
+        }
+      }
+      return res;
+    } catch (err) {
+      if (seq !== updateCheckSeq) return null;
+      const prev = appUpdateStatus || {};
+      const errStatus = Object.assign({}, prev, { ok: false, error: err.message });
+      if (!silent) {
+        appUpdateStatus = errStatus;
+        renderUpdateUI(errStatus, { checking: false, silent: false });
+        if (modalOpen && !updateModalBusy) {
+          setUpdateModalStatus(`Update check failed: ${err.message}`, 'err');
+        }
+        showBanner(`Update check failed: ${err.message}`, 'err');
+      } else {
+        renderUpdateUI(prev, { checking: false, silent: true });
+      }
+      return null;
+    } finally {
+      if (seq === updateCheckSeq) {
+        const reBtn = document.getElementById('btn-update-recheck');
+        if (reBtn) reBtn.disabled = updateModalBusy;
+      }
+    }
+  }
+
+  function openUpdateModal() {
+    const modal = document.getElementById('update-modal');
+    if (!modal) return;
+    if (!updateModalBusy) setUpdateModalStatus('', 'info');
+    renderUpdateModal(appUpdateStatus);
+    modal.classList.add('open');
+    if (!appUpdateStatus) {
+      loadUpdateStatus({ silent: true }).then((st) => {
+        if (st && modal.classList.contains('open') && !updateModalBusy) {
+          renderUpdateModal(st);
+        }
+      }).catch(() => {});
+    }
+  }
+
+  function closeUpdateModal() {
+    if (updateModalBusy) return;
+    document.getElementById('update-modal')?.classList.remove('open');
+  }
+
+  async function pollForRestartedServer(oldVer, newVer) {
+    const maxAttempts = 25; // ~30s at 1.2s interval
+    let sawDisconnect = false;
+    let okCount = 0;
+    const normOld = normAppVer(oldVer);
+    const normNew = normAppVer(newVer);
+
+    for (let i = 0; i < maxAttempts; i++) {
+      await new Promise(resolve => setTimeout(resolve, 1200));
+      try {
+        const resp = await fetch('/api/state', { cache: 'no-store' });
+        if (!resp.ok) {
+          sawDisconnect = true;
+          continue;
+        }
+        const st = await resp.json().catch(() => null);
+        okCount += 1;
+        const srvVer = normAppVer(st && (st.version || st.app_version || ''));
+        if (srvVer) {
+          if (srvVer === normNew && (normNew !== normOld || sawDisconnect)) {
+            window.location.reload();
+            return;
+          }
+        } else if (sawDisconnect || okCount >= 3) {
+          window.location.reload();
+          return;
+        }
+      } catch (_e) {
+        sawDisconnect = true;
+      }
+    }
+
+    updateModalBusy = false;
+    const closeBtn = document.getElementById('btn-update-close');
+    const recheckBtn = document.getElementById('btn-update-recheck');
+    if (closeBtn) closeBtn.disabled = false;
+    if (recheckBtn) recheckBtn.disabled = false;
+    setUpdateModalStatus(
+      `Updated to ${fmtAppVer(newVer)}, but automatic reconnect timed out. Please refresh the page or check run_migrator_ui.bat.`,
+      'err'
+    );
+  }
+
+  async function applyAppUpdate() {
+    if (updateModalBusy) return;
+    updateModalBusy = true;
+    const applyBtn = document.getElementById('btn-update-apply');
+    const recheckBtn = document.getElementById('btn-update-recheck');
+    const closeBtn = document.getElementById('btn-update-close');
+    if (applyBtn) applyBtn.disabled = true;
+    if (recheckBtn) recheckBtn.disabled = true;
+    if (closeBtn) closeBtn.disabled = true;
+
+    setUpdateModalStatus('Downloading, verifying SHA-256, and installing update\u2026', 'info');
+
+    const stableOnlyEl = document.getElementById('opt-update_stable_only');
+    const stableOnly = stableOnlyEl ? Boolean(stableOnlyEl.checked) : null;
+
+    try {
+      const res = await api('/api/updates/apply', {
+        method: 'POST',
+        body: JSON.stringify({ stable_only: stableOnly, restart: true }),
+      });
+      const newVer = fmtAppVer(res.new_version) || 'latest';
+      if (res && res.restarting) {
+        setUpdateModalStatus(
+          `Updated to ${newVer}! Restarting server and reloading automatically\u2026`,
+          'ok'
+        );
+        await pollForRestartedServer(res.old_version || '', res.new_version || '');
+      } else {
+        updateModalBusy = false;
+        if (closeBtn) closeBtn.disabled = false;
+        if (recheckBtn) recheckBtn.disabled = false;
+        setUpdateModalStatus(
+          `Updated to ${newVer}! Please restart run_migrator_ui.bat to load the new version.`,
+          'ok'
+        );
+      }
+    } catch (err) {
+      updateModalBusy = false;
+      if (closeBtn) closeBtn.disabled = false;
+      if (recheckBtn) recheckBtn.disabled = false;
+      if (applyBtn) applyBtn.disabled = !Boolean(appUpdateStatus && appUpdateStatus.can_self_update);
+      setUpdateModalStatus(`Update failed: ${err.message}`, 'err');
+    }
+  }
+
+  document.getElementById('btn-update-badge')?.addEventListener('click', openUpdateModal);
+  document.getElementById('btn-open-update-modal')?.addEventListener('click', openUpdateModal);
+  document.getElementById('btn-check-updates')?.addEventListener('click', () => {
+    checkForAppUpdates({ force: true, silent: false });
+  });
+  document.getElementById('btn-update-recheck')?.addEventListener('click', () => {
+    checkForAppUpdates({ force: true, silent: false });
+  });
+  document.getElementById('btn-update-close')?.addEventListener('click', closeUpdateModal);
+  document.getElementById('btn-update-apply')?.addEventListener('click', applyAppUpdate);
+  document.getElementById('update-modal')?.addEventListener('click', (ev) => {
+    if (ev.target && ev.target.id === 'update-modal' && !updateModalBusy) {
+      closeUpdateModal();
+    }
+  });
+  document.getElementById('opt-update_stable_only')?.addEventListener('change', () => {
+    checkForAppUpdates({ force: true, silent: true }).catch(() => {});
   });
 
   document.getElementById('btn-quit').addEventListener('click', async () => {

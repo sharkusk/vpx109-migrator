@@ -6,6 +6,7 @@ import argparse
 import html
 import json
 import secrets
+import sys
 import threading
 import time
 import traceback
@@ -373,6 +374,9 @@ def make_handler(state: MigratorAppState, shutdown_fn: Any) -> type[BaseHTTPRequ
                 return
             if path == "/api/install/session/status":
                 self._send_json(state.install_session_status())
+                return
+            if path == "/api/updates/status":
+                self._send_json(state.get_update_status())
                 return
             self._send_json({"error": "Not found"}, HTTPStatus.NOT_FOUND)
 
@@ -1349,6 +1353,33 @@ def make_handler(state: MigratorAppState, shutdown_fn: Any) -> type[BaseHTTPRequ
                     self._send_json({"ok": True})
                     threading.Thread(target=shutdown_fn, daemon=True).start()
                     return
+                if path == "/api/updates/check":
+                    res = state.check_for_updates(
+                        stable_only=(
+                            bool(body["stable_only"])
+                            if "stable_only" in body and body["stable_only"] is not None
+                            else None
+                        ),
+                        force=bool(body.get("force", False)),
+                    )
+                    self._send_json(res)
+                    return
+                if path == "/api/updates/apply":
+                    try:
+                        res = state.apply_update(
+                            stable_only=(
+                                bool(body["stable_only"])
+                                if "stable_only" in body and body["stable_only"] is not None
+                                else None
+                            ),
+                            restart=bool(body.get("restart", True)),
+                            shutdown_fn=shutdown_fn,
+                        )
+                    except (ValueError, RuntimeError, FileNotFoundError, OSError) as exc:
+                        self._send_json({"error": str(exc)}, HTTPStatus.BAD_REQUEST)
+                        return
+                    self._send_json(res)
+                    return
                 self._send_json({"error": "Not found"}, HTTPStatus.NOT_FOUND)
             except ValueError as exc:
                 self._send_json({"error": str(exc)}, HTTPStatus.BAD_REQUEST)
@@ -1401,6 +1432,27 @@ def serve_web_ui(
 
     server_holder.append(httpd)
     actual_port = httpd.server_address[1]
+    cmd = [
+        sys.executable,
+        str(state.app_root / "migrate_vpx109.py"),
+        "--web",
+        "--port",
+        str(actual_port),
+        "--no-browser",
+    ]
+    if host:
+        cmd.extend(["--host", str(host)])
+    if lan:
+        cmd.append("--lan")
+    if lan_mode and state.access_pin:
+        cmd.extend(["--pin", str(state.access_pin)])
+    if config_path is not None:
+        cmd.extend(["--config", str(config_path)])
+    if no_config:
+        cmd.append("--no-config")
+    if scan_root is not None:
+        cmd.extend(["--scan-root", str(scan_root)])
+    state.restart_cmd = cmd
     local_url = f"http://127.0.0.1:{actual_port}/"
 
     if lan_mode:

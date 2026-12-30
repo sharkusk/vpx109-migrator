@@ -499,4 +499,23 @@ from .info_editor import (
     read_editable_table_info,
     save_editable_table_info,
 )
+from .updater import (
+    GITHUB_RELEASES_API,
+    MANAGED_UPDATE_DIRS,
+    MANAGED_UPDATE_FILES,
+    PRESERVED_ITEMS_NOTE,
+    apply_staged_update,
+    check_for_updates,
+    default_update_stable_only,
+    detect_app_root,
+    download_and_stage_update,
+    is_git_checkout,
+    is_newer_version,
+    is_prerelease_version,
+    parse_semver,
+    pick_update_asset,
+    read_staged_version,
+    select_latest_release,
+    spawn_restart_helper,
+)
 from .tests.test_core import run_self_test

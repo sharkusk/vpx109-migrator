@@ -274,6 +274,8 @@ def _default_options() -> dict[str, Any]:
         "vps_sync_fields": list(core.DEFAULT_VPS_SYNC_FIELDS),
         "vps_fill_blank_only": False,
         "imported_files_action": "keep",
+        "update_stable_only": ("-" not in core.__version__),
+        "check_updates_on_startup": True,
     }
 
 
@@ -311,6 +313,8 @@ def _merge_options(base: dict[str, Any], incoming: dict[str, Any]) -> dict[str, 
     opts["imported_files_action"] = normalize_imported_files_action(
         str(opts.get("imported_files_action") or "keep")
     )
+    opts["update_stable_only"] = bool(opts.get("update_stable_only", "-" not in core.__version__))
+    opts["check_updates_on_startup"] = bool(opts.get("check_updates_on_startup", True))
     return opts
 
 

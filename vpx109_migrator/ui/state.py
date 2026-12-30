@@ -16,6 +16,7 @@ import tempfile
 import threading
 import time
 import traceback
+import urllib.error
 from pathlib import Path
 from typing import Any, Sequence
 
@@ -111,6 +112,11 @@ class MigratorAppState:
         self.install_session: dict[str, Any] | None = None
         self.last_media_sync_plan: _media_sync.MediaSyncPlan | None = None
         self._last_media_sync_key: tuple[Any, ...] | None = None
+        self.app_root: Path = core.detect_app_root()
+        self.restart_cmd: list[str] = []
+        self._update_cache: dict[str, Any] | None = None
+        self._update_cache_ts: float = 0.0
+        self._update_api_url: str = core.GITHUB_RELEASES_API
 
         self.cancel_event = threading.Event()
         self._job_counter = 0
@@ -384,6 +390,10 @@ class MigratorAppState:
                 save_vni_key=bool(self.options.get("save_vni_key", False)),
                 remove_pac=bool(self.options.get("remove_pac", True)),
                 imported_files_action=str(self.options.get("imported_files_action", "keep") or "keep"),
+                update_stable_only=bool(
+                    self.options.get("update_stable_only", core.default_update_stable_only())
+                ),
+                check_updates_on_startup=bool(self.options.get("check_updates_on_startup", True)),
                 exclude=self.exclude_entries or sorted(self.exclude),
                 rom_overrides=self.rom_overrides,
                 pup_overrides=self.pup_overrides,
@@ -5674,6 +5684,167 @@ class MigratorAppState:
                             entry["status"]["info_meta"] = dict(new_info_meta)
                         _manage109._save_scan_snapshot_cache(dest, snap_cache)
         return res
+
+    def get_update_status(self) -> dict[str, Any]:
+        """Return the cached update check status (or a non-blocking default unchecked payload)."""
+        with self.lock:
+            stable_only = bool(
+                self.options.get("update_stable_only", core.default_update_stable_only())
+            )
+            check_on_startup = bool(self.options.get("check_updates_on_startup", True))
+            if self._update_cache is not None:
+                cached = dict(self._update_cache)
+                if isinstance(cached.get("asset"), dict):
+                    cached["asset"] = dict(cached["asset"])
+                cached["stable_only"] = stable_only
+                cached["check_updates_on_startup"] = check_on_startup
+                return cached
+            git_repo = core.is_git_checkout(self.app_root)
+        return {
+            "ok": True,
+            "checked": False,
+            "current_version": core.__version__,
+            "stable_only": stable_only,
+            "check_updates_on_startup": check_on_startup,
+            "is_git_checkout": git_repo,
+            "update_available": False,
+            "latest_version": "",
+            "latest_tag": "",
+            "is_prerelease": False,
+            "release_name": "",
+            "release_url": "",
+            "published_at": "",
+            "release_notes": "",
+            "asset": None,
+            "can_self_update": False,
+            "preserved_items": list(core.PRESERVED_ITEMS_NOTE),
+            "checked_at": "",
+            "error": "",
+        }
+
+    def check_for_updates(
+        self,
+        *,
+        stable_only: bool | None = None,
+        force: bool = False,
+    ) -> dict[str, Any]:
+        """Query GitHub Releases for updates with a 5-minute TTL cache."""
+        with self.lock:
+            eff_stable_only = (
+                bool(stable_only)
+                if stable_only is not None
+                else bool(self.options.get("update_stable_only", core.default_update_stable_only()))
+            )
+            check_on_startup = bool(self.options.get("check_updates_on_startup", True))
+            if (
+                not force
+                and self._update_cache is not None
+                and (time.monotonic() - self._update_cache_ts) < 300.0
+                and self._update_cache.get("stable_only") == eff_stable_only
+            ):
+                cached = dict(self._update_cache)
+                if isinstance(cached.get("asset"), dict):
+                    cached["asset"] = dict(cached["asset"])
+                cached["check_updates_on_startup"] = check_on_startup
+                return cached
+            app_root = self.app_root
+            api_url = self._update_api_url
+
+        try:
+            res = core.check_for_updates(
+                current_version=core.__version__,
+                stable_only=eff_stable_only,
+                app_root=app_root,
+                api_url=api_url,
+            )
+        except (urllib.error.URLError, TimeoutError, OSError, ValueError) as exc:
+            return {
+                "ok": False,
+                "checked": True,
+                "current_version": core.__version__,
+                "stable_only": eff_stable_only,
+                "check_updates_on_startup": check_on_startup,
+                "is_git_checkout": core.is_git_checkout(app_root),
+                "update_available": False,
+                "latest_version": "",
+                "latest_tag": "",
+                "is_prerelease": False,
+                "release_name": "",
+                "release_url": "",
+                "published_at": "",
+                "release_notes": "",
+                "asset": None,
+                "can_self_update": False,
+                "preserved_items": list(core.PRESERVED_ITEMS_NOTE),
+                "checked_at": "",
+                "error": str(exc),
+            }
+
+        res["checked"] = True
+        res["check_updates_on_startup"] = check_on_startup
+        res["error"] = ""
+        with self.lock:
+            self._update_cache = dict(res)
+            self._update_cache_ts = time.monotonic()
+        return dict(res)
+
+    def apply_update(
+        self,
+        *,
+        stable_only: bool | None = None,
+        restart: bool = True,
+        shutdown_fn: Any = None,
+    ) -> dict[str, Any]:
+        """Download, stage, and apply an available release update, then optionally restart."""
+        with self.lock:
+            eff_stable_only = (
+                bool(stable_only)
+                if stable_only is not None
+                else bool(self.options.get("update_stable_only", core.default_update_stable_only()))
+            )
+            app_root = self.app_root
+            restart_cmd = list(self.restart_cmd)
+
+        status = self.check_for_updates(stable_only=eff_stable_only, force=False)
+        if not status.get("ok"):
+            raise RuntimeError(str(status.get("error") or "Update check failed."))
+        if status.get("is_git_checkout"):
+            raise RuntimeError(
+                "In-place ZIP update is disabled inside a git checkout; run 'git pull' instead."
+            )
+        if not status.get("update_available"):
+            raise ValueError(f"Already up to date (version {core.__version__}).")
+        asset = status.get("asset")
+        if not isinstance(asset, dict) or not asset.get("url"):
+            raise RuntimeError("No downloadable update asset found for the latest release.")
+
+        staged = core.download_and_stage_update(
+            str(asset["url"]),
+            expected_version=str(status.get("latest_version") or ""),
+            expected_sha256=str(asset.get("sha256") or ""),
+            app_root=app_root,
+        )
+        applied = core.apply_staged_update(
+            Path(staged["payload_root"]),
+            app_root,
+            current_version=core.__version__,
+        )
+
+        with self.lock:
+            self._update_cache = None
+            self._update_cache_ts = 0.0
+
+        will_restart = bool(restart and restart_cmd and callable(shutdown_fn))
+        if will_restart:
+            def _trigger_restart() -> None:
+                core.spawn_restart_helper(app_root, restart_cmd, os.getpid())
+                shutdown_fn()
+
+            timer = threading.Timer(0.45, _trigger_restart)
+            timer.daemon = True
+            timer.start()
+
+        return {**applied, "restarting": will_restart}
 
 
 def _spawn_win32_vpx_focus_helper(
