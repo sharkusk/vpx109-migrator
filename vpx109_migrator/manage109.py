@@ -2176,13 +2176,15 @@ def scan_109_tables(
                 scoreview_mode = "plain"
 
         if uses_vpmu:
-            if has_nix and custom_nix_kind == "VPMU":
+            if has_nix and (custom_nix_kind == "VPMU" or has_custom_sv_nix):
                 scoreview_mode = "nix"
-                if not any("VPMU" in n for n in notes):
+                if custom_nix_kind == "VPMU" and not any("VPMU" in n for n in notes):
                     notes.append(
                         f"VPMU plugin ScoreView layout ({nix_path.name} via ctrl://VPMU; "
                         "uses full ScoreView automatically — 3-screen B2S Priority.B2S not needed)"
                     )
+                elif has_custom_sv_nix and not any("Custom Nixie" in n for n in notes):
+                    notes.append(f"Custom Nixie ScoreView layout ({nix_path.name})")
             elif not policy.use_b2s_scoreview and not policy.use_pup_scoreview and not sv_disabled:
                 _flag_fix(
                     "VPMU table missing ScoreView .nix layout",
@@ -2964,8 +2966,8 @@ def plan_109_display_actions(
                     "clear stale [Backglass] Priority.B2S so PuP-Pack Backglass renders",
                 )
             nix_p = tdir / f"{cstem}.nix"
-            if nix_p.is_file() and is_custom_scoreview_nix(nix_p)[1] == "VPMU" and not is_migrator_generated_nix(nix_p):
-                pass  # Preserve user's hand-crafted VPMU .nix
+            if nix_p.is_file() and is_custom_scoreview_nix(nix_p)[0] and not is_migrator_generated_nix(nix_p):
+                pass  # Preserve user's hand-crafted custom / VPMU .nix
             else:
                 vpmu_nix_bytes = render_vpmu_nix_layout(table_stem=cstem).encode("utf-8")
                 if not nix_p.is_file():

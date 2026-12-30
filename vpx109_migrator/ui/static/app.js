@@ -7123,6 +7123,7 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
     ['media', 'Media'],
     ['ini', 'Table .ini'],
     ['nix', 'Nixie .nix'],
+    ['nix_asset', 'Nixie Asset'],
     ['script', 'Script (.vbs)'],
     ['pov', 'POV (.pov)'],
     ['doc', 'Doc'],
@@ -8037,7 +8038,13 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
           </td>
           <td><span class="muted" style="font-size:11.5px;">${esc(it.origin_archive || 'local')}</span></td>
           <td><select class="inst-item-kind" data-item-id="${esc(id)}">${kindOpts}</select></td>
-          <td>${showSlot ? `<select class="inst-item-slot" data-item-id="${esc(id)}">${slotOpts}</select>` : '<span class="muted" style="font-size:11px;">—</span>'}</td>
+          <td>${
+            showSlot
+              ? `<select class="inst-item-slot" data-item-id="${esc(id)}">${slotOpts}</select>`
+              : (it.kind === 'nix_asset'
+                  ? `<code style="font-size:11px;">./${esc(it.rel_dest || it.display_name || '')}</code>`
+                  : '<span class="muted" style="font-size:11px;">—</span>')
+          }</td>
           <td class="size-col"><span class="muted" style="font-size:11.5px;">${fmtBytes(it.size)}</span></td>
           <td><button type="button" class="btn-sm btn-inst-rm-item" data-item-id="${esc(id)}" title="Remove staged item">&times;</button></td>
         </tr>

@@ -7321,5 +7321,90 @@ def run_self_test() -> int:
                 folder_name="Pulp Fiction Custom (CGC 2023)",
             )
             assert not any(a.get("action") == "WRITE_VPMU_NIX" for a in inst_plan2["actions"]), inst_plan2["actions"]
+
+            # 40. .nix-referenced assets (e.g. Pulp Fiction SE ./backglass/backglass.webp & ./backglass/dmd.webp):
+            #     auto-classified as nix_asset to preserve relative paths, with fallback .nix Image: rewriting
+            #     if the user explicitly switches an asset to kind="media", plus VPMU custom non-LCD .nix safety.
+            pf_root = cleanup_root.parent / "pulp_fiction_nix_assets"
+            pf_dest = pf_root / "VP109" / "Tables"
+            pf_pop = pf_root / "POPMedia" / "Visual Pinball X"
+            pf_zip = pf_root / "Pulp_Fiction_SE.zip"
+            pf_dest.mkdir(parents=True)
+            pf_pop.mkdir(parents=True)
+            pf_vpx_bytes = build_compound_file(
+                {"GameStg": {"GameData": b'ExecuteGlobal GetTextFile("controller.vbs")\nSet Controller = CreateObject("VPMU.Controller")\nController.GameName = "pf_100"\n'}}
+            )
+            pf_nix_txt = (
+                "# Backglass de Pulp Fiction\n"
+                "- Backglass\n"
+                "\tWidth: 1920\n"
+                "\tHeight: 1080\n"
+                "\tVisuals:\n"
+                "\t\t- Picture:\n"
+                "\t\t\tRect: [0,0,1920,1080]\n"
+                "\t\t\tImage: ./backglass/backglass.webp\n"
+                "\n"
+                "- ScoreView\n"
+                "\tWidth: 1360\n"
+                "\tHeight: 768\n"
+                "\tVisuals:\n"
+                "\t\t- Picture:\n"
+                "\t\t\tRect: [0,0,1360,768]\n"
+                "\t\t\tImage: ./backglass/dmd.webp\n"
+            )
+            with zipfile.ZipFile(pf_zip, "w") as zf:
+                zf.writestr("Pulp_Fiction_SE_(Chicago_Gaming_2023).vpx", pf_vpx_bytes)
+                zf.writestr("Pulp_Fiction_SE_(Chicago_Gaming_2023).nix", pf_nix_txt)
+                zf.writestr("backglass/backglass.webp", b"RIFF_BG_WEBP")
+                zf.writestr("backglass/dmd.webp", b"RIFF_DMD_WEBP")
+            pf_items, pf_warns = classify_staged_paths([pf_zip], staging_root=pf_root / "stage1")
+            assert not pf_warns, pf_warns
+            pf_by_name = {it.display_name: it for it in pf_items}
+            assert pf_by_name["backglass.webp"].kind == "nix_asset", pf_by_name["backglass.webp"]
+            assert pf_by_name["backglass.webp"].rel_dest == "backglass/backglass.webp"
+            assert pf_by_name["dmd.webp"].kind == "nix_asset", pf_by_name["dmd.webp"]
+            assert pf_by_name["dmd.webp"].rel_dest == "backglass/dmd.webp"
+            pf_plan = plan_table_install(
+                pf_dest,
+                pf_items,
+                folder_name="Pulp Fiction SE (Chicago Gaming 2023)",
+                popper_media=pf_pop,
+                update_popper=False,
+            )
+            assert not any(a.get("action") == "WRITE_VPMU_NIX" for a in pf_plan["actions"]), pf_plan["actions"]
+            assert not any(a.get("kind") == "popper_media" for a in pf_plan["actions"]), pf_plan["actions"]
+            pf_exec = execute_table_install(pf_plan, run_scoreview_setup=False)
+            assert pf_exec["ok"] is True, pf_exec
+            pf_tdir = pf_dest / "Pulp Fiction SE (Chicago Gaming 2023)"
+            assert (pf_tdir / "backglass" / "backglass.webp").read_bytes() == b"RIFF_BG_WEBP"
+            assert (pf_tdir / "backglass" / "dmd.webp").read_bytes() == b"RIFF_DMD_WEBP"
+            assert "Image: ./backglass/backglass.webp" in (pf_tdir / "Pulp Fiction SE (Chicago Gaming 2023).nix").read_text(encoding="utf-8")
+            assert "Image: ./backglass/dmd.webp" in (pf_tdir / "Pulp Fiction SE (Chicago Gaming 2023).nix").read_text(encoding="utf-8")
+
+            # Manage 10.9 must NOT flag Pulp Fiction's custom non-LCD .nix as missing VPMU .nix
+            pf_ctx = build_manage109_context(pf_dest)
+            pf_st = scan_109_tables(pf_dest, pf_ctx, only=["Pulp Fiction SE (Chicago Gaming 2023)"])[0]
+            assert pf_st.uses_vpmu is True and pf_st.scoreview_mode == "nix", pf_st
+            assert pf_st.needs_attention is False, (pf_st.attention_reason, pf_st.fix_details)
+
+            # Fallback rewrite: if user switches dmd.webp to kind="media" (scoreview), rewrite its Image: line in .nix
+            pf_items2, _ = classify_staged_paths([pf_zip], staging_root=pf_root / "stage2")
+            for it in pf_items2:
+                if it.display_name == "dmd.webp":
+                    it.kind = "media"
+                    it.slot = "scoreview"
+            pf_plan2 = plan_table_install(
+                pf_dest,
+                pf_items2,
+                folder_name="Pulp Fiction Rewrite (Chicago Gaming 2023)",
+                update_popper=False,
+            )
+            pf_exec2 = execute_table_install(pf_plan2, run_scoreview_setup=False)
+            assert pf_exec2["ok"] is True, pf_exec2
+            pf_tdir2 = pf_dest / "Pulp Fiction Rewrite (Chicago Gaming 2023)"
+            nix2_txt = (pf_tdir2 / "Pulp Fiction Rewrite (Chicago Gaming 2023).nix").read_text(encoding="utf-8")
+            assert "Image: ./backglass/backglass.webp" in nix2_txt, nix2_txt
+            assert "Image: ./medias/(ScoreView) Pulp Fiction Rewrite (Chicago Gaming 2023).webp" in nix2_txt, nix2_txt
+            assert (pf_tdir2 / "medias" / "(ScoreView) Pulp Fiction Rewrite (Chicago Gaming 2023).webp").is_file()
     print("self-test passed")
     return 0

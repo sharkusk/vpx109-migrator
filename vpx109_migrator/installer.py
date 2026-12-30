@@ -327,6 +327,7 @@ class StagedItem:
     kind: str = "other"
     size: int = 0
     slot: str = ""
+    rel_dest: str = ""
     note: str = ""
     enabled: bool = True
 
@@ -334,6 +335,134 @@ class StagedItem:
         data = asdict(self)
         data["source_path"] = str(self.source_path)
         return data
+
+
+_NIX_IMAGE_LINE_RE = re.compile(r"(?im)^([ \t]*Image[ \t]*:[ \t]*)(.+?)[ \t]*$")
+
+
+def _normalize_nix_rel_ref(raw: str) -> str:
+    """Normalize a Nixie ``Image:`` relative path to clean POSIX form, or ``""`` if unsafe/external."""
+    val = (raw or "").strip()
+    if len(val) >= 2 and val[0] == val[-1] and val[0] in {'"', "'"}:
+        val = val[1:-1].strip()
+    if not val:
+        return ""
+    low = val.casefold()
+    if low.startswith(("ctrl://", "http://", "https://")):
+        return ""
+    posix = val.replace("\\", "/")
+    while posix.startswith("./"):
+        posix = posix[2:]
+    if not posix or posix.startswith("/") or (len(posix) >= 2 and posix[1] == ":"):
+        return ""
+    parts = [p for p in posix.split("/") if p and p != "."]
+    if not parts or any(p == ".." for p in parts):
+        return ""
+    return "/".join(parts)
+
+
+def _extract_nix_image_refs(nix_path: Path) -> list[str]:
+    """Return deduplicated relative POSIX paths referenced by ``Image:`` lines in ``nix_path``."""
+    if not nix_path.is_file():
+        return []
+    try:
+        text = read_text(nix_path)
+    except OSError:
+        return []
+    out: list[str] = []
+    seen: set[str] = set()
+    for match in _NIX_IMAGE_LINE_RE.finditer(text):
+        rel = _normalize_nix_rel_ref(match.group(2))
+        if rel and rel.casefold() not in seen:
+            seen.add(rel.casefold())
+            out.append(rel)
+    return out
+
+
+def _rewrite_nix_image_refs(text: str, rewrites_cf: dict[str, str]) -> str:
+    """Rewrite matched ``Image:`` path values in a ``.nix`` file while preserving formatting."""
+    if not rewrites_cf:
+        return text
+
+    def _repl(match: re.Match[str]) -> str:
+        prefix, raw_val = match.group(1), match.group(2)
+        rel = _normalize_nix_rel_ref(raw_val)
+        if not rel:
+            return match.group(0)
+        replacement = rewrites_cf.get(rel.casefold())
+        if not replacement:
+            return match.group(0)
+        return f"{prefix}{replacement}"
+
+    return _NIX_IMAGE_LINE_RE.sub(_repl, text)
+
+
+def _reclassify_nix_referenced_items(items: list[StagedItem]) -> None:
+    """Keep images referenced by a staged ``.nix`` at their relative path (``kind='nix_asset'``).
+
+    Prevents Nixie runtime artwork (such as transparent-cutout backglass masks or static
+    ScoreView art under ``./backglass/``) from being renamed into ``medias/`` or synced into
+    PinUP Popper browsing media, which would break the ``.nix`` layout.
+    """
+    nix_items = [it for it in items if it.kind == "nix" and it.source_path.is_file()]
+    if not nix_items:
+        return
+
+    non_nix = [it for it in items if it.kind != "nix" and it.source_path.is_file()]
+    if not non_nix:
+        return
+
+    claimed_ids: set[str] = set()
+    for nix_it in nix_items:
+        refs = _extract_nix_image_refs(nix_it.source_path)
+        if not refs:
+            continue
+        nix_dir = nix_it.source_path.parent
+        for ref in refs:
+            ref_cf = ref.casefold()
+            ref_name_cf = Path(ref).name.casefold()
+            matched: StagedItem | None = None
+
+            # 1. Exact relative path from the .nix file's directory
+            for cand in non_nix:
+                if cand.id in claimed_ids:
+                    continue
+                try:
+                    cand_rel = cand.source_path.relative_to(nix_dir).as_posix().casefold()
+                except ValueError:
+                    continue
+                if cand_rel == ref_cf:
+                    matched = cand
+                    break
+
+            # 2. Trailing relative suffix match (e.g. archive nested inside a wrapper folder)
+            if matched is None:
+                suffix_hits: list[StagedItem] = []
+                for cand in non_nix:
+                    if cand.id in claimed_ids:
+                        continue
+                    c_posix = cand.source_path.as_posix().casefold()
+                    if c_posix.endswith("/" + ref_cf):
+                        suffix_hits.append(cand)
+                if len(suffix_hits) == 1:
+                    matched = suffix_hits[0]
+
+            # 3. Unambiguous filename match (e.g. flat archive or loose files)
+            if matched is None:
+                name_hits = [
+                    cand
+                    for cand in non_nix
+                    if cand.id not in claimed_ids
+                    and cand.source_path.name.casefold() == ref_name_cf
+                ]
+                if len(name_hits) == 1:
+                    matched = name_hits[0]
+
+            if matched is not None:
+                claimed_ids.add(matched.id)
+                matched.kind = "nix_asset"
+                matched.rel_dest = ref
+                matched.note = f"Referenced by {nix_it.display_name} (./{ref})"
 
 
 def _is_rom_only_zip(zip_path: Path) -> bool:
@@ -633,6 +762,7 @@ def classify_staged_paths(
             )
         )
 
+    _reclassify_nix_referenced_items(items)
     return items, warnings
 
 
@@ -2414,6 +2544,17 @@ def plan_table_install(
                     "note": "Nixie ScoreView configuration",
                 }
             )
+        elif it.kind == "nix_asset":
+            rel_clean = _normalize_nix_rel_ref(it.rel_dest) or src.name
+            actions.append(
+                {
+                    "action": "COPY",
+                    "kind": "nix_asset",
+                    "source": str(src),
+                    "dest": str(dest_dir / Path(rel_clean)),
+                    "note": f"Nixie layout asset (./{rel_clean})",
+                }
+            )
         elif it.kind == "media":
             slot_key = it.slot.casefold()
             sync_slot = SYNC_SLOTS.get(slot_key)
@@ -2468,6 +2609,79 @@ def plan_table_install(
                         "note": "Table media",
                     }
                 )
+
+    # Fallback .nix Image: path rewriting — if a staged .nix references an image whose
+    # staged item was placed at a different path inside dest_dir (e.g. user changed it to
+    # Media -> medias/(Backglass) ...), rewrite the Image: line so the .nix stays valid.
+    planned_dest_by_src: dict[str, Path] = {}
+    planned_rel_cf_set: set[str] = set()
+    for act in actions:
+        if act.get("action") != "COPY" or act.get("kind") == "popper_media":
+            continue
+        dst_raw = str(act.get("dest") or "")
+        src_raw = str(act.get("source") or "")
+        if not dst_raw:
+            continue
+        dst_p = Path(dst_raw)
+        try:
+            rel_p = dst_p.relative_to(dest_dir).as_posix()
+        except ValueError:
+            continue
+        planned_rel_cf_set.add(rel_p.casefold())
+        if src_raw:
+            planned_dest_by_src[str(Path(src_raw)).casefold()] = dst_p
+
+    for act in actions:
+        if act.get("action") != "COPY" or act.get("kind") != "nix":
+            continue
+        nix_src = Path(str(act.get("source") or ""))
+        refs = _extract_nix_image_refs(nix_src)
+        if not refs:
+            continue
+        nix_dir = nix_src.parent
+        rewrites: dict[str, str] = {}
+        for ref in refs:
+            ref_cf = ref.casefold()
+            if ref_cf in planned_rel_cf_set or (dest_dir / Path(ref)).is_file():
+                continue
+            ref_name_cf = Path(ref).name.casefold()
+            matched_dst: Path | None = None
+            # 1. Match staged item by rel_dest or relative path from nix_dir
+            for it in active:
+                if it.kind == "nix":
+                    continue
+                dst_p = planned_dest_by_src.get(str(it.source_path).casefold())
+                if dst_p is None:
+                    continue
+                if _normalize_nix_rel_ref(it.rel_dest).casefold() == ref_cf:
+                    matched_dst = dst_p
+                    break
+                try:
+                    if it.source_path.relative_to(nix_dir).as_posix().casefold() == ref_cf:
+                        matched_dst = dst_p
+                        break
+                except ValueError:
+                    pass
+            # 2. Unambiguous filename match among planned files in dest_dir
+            if matched_dst is None:
+                name_dsts = [
+                    planned_dest_by_src[str(it.source_path).casefold()]
+                    for it in active
+                    if it.kind != "nix"
+                    and it.source_path.name.casefold() == ref_name_cf
+                    and str(it.source_path).casefold() in planned_dest_by_src
+                ]
+                if len(name_dsts) == 1:
+                    matched_dst = name_dsts[0]
+            if matched_dst is not None:
+                try:
+                    new_rel = "./" + matched_dst.relative_to(dest_dir).as_posix()
+                    rewrites[ref_cf] = new_rel
+                except ValueError:
+                    pass
+        if rewrites:
+            act["nix_image_rewrites"] = rewrites
+            act["note"] = f"Nixie configuration (rewriting {len(rewrites)} Image path(s))"
 
     # Central ROM copies & alias.txt
     for c_rom in rom_plan["found_central"]:
@@ -2836,7 +3050,13 @@ def execute_table_install(
             copied_files.append(str(dst))
         elif op == "COPY":
             assert src is not None
-            _atomic_copy_file(src, dst)
+            nix_rewrites = act.get("nix_image_rewrites")
+            if isinstance(nix_rewrites, dict) and nix_rewrites:
+                rewritten = _rewrite_nix_image_refs(read_text(src), nix_rewrites)
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                _atomic_write_bytes(dst, rewritten.encode("utf-8"))
+            else:
+                _atomic_copy_file(src, dst)
             copied_files.append(str(dst))
         elif op == "LINK_MEDIA":
             assert src is not None
