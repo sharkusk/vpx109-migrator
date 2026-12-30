@@ -697,6 +697,56 @@ def _rollback_from_backup(
                 pass
 
 
+_PRESERVED_ROOT_FILENAMES: frozenset[str] = frozenset(
+    {
+        "migrate_vpx109.ini",
+        "migration_state.json",
+        "vni.key",
+        "dof_sync_state.json",
+    }
+)
+
+
+def _discover_managed_update_files(payload: Path) -> list[str]:
+    """Return managed files to install from ``payload``, including new root launchers.
+
+    Using payload discovery ensures future updates can introduce new root ``.bat`` /
+    ``.py`` / ``.md`` files without requiring a prior version's updater allowlist to
+    already know their filenames, while strictly skipping user data and bundled binaries.
+    """
+
+    found: dict[str, str] = {}
+    for rel in MANAGED_UPDATE_FILES:
+        norm = rel.replace("\\", "/")
+        found[norm.casefold()] = norm
+
+    try:
+        for entry in sorted(payload.iterdir(), key=lambda p: p.name.casefold()):
+            if not entry.is_file():
+                continue
+            name = entry.name
+            if name.casefold() in _PRESERVED_ROOT_FILENAMES:
+                continue
+            if entry.suffix.casefold() in {".bat", ".py", ".md"} or name.casefold() == "license":
+                found.setdefault(name.casefold(), name)
+    except OSError:
+        pass
+
+    tools_dir = payload / "tools"
+    if tools_dir.is_dir():
+        try:
+            for entry in sorted(tools_dir.iterdir(), key=lambda p: p.name.casefold()):
+                if not entry.is_file():
+                    continue
+                if entry.suffix.casefold() in {".py", ".txt"}:
+                    rel = f"tools/{entry.name}"
+                    found.setdefault(rel.casefold(), rel)
+        except OSError:
+            pass
+
+    return list(found.values())
+
+
 def apply_staged_update(
     payload_root: Path,
     app_root: Path,
@@ -718,6 +768,7 @@ def apply_staged_update(
         raise ValueError("Invalid staged update payload: missing vpx109_migrator/models.py.")
 
     new_version = read_staged_version(payload)
+    target_files = _discover_managed_update_files(payload)
 
     safe_ver = re.sub(r"[^A-Za-z0-9._-]+", "_", current_version.strip() or "unknown").strip("_") or "unknown"
     stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
@@ -734,7 +785,7 @@ def apply_staged_update(
                 dirs_exist_ok=True,
             )
 
-    for rel_file in MANAGED_UPDATE_FILES:
+    for rel_file in target_files:
         existing_file = root / rel_file
         if existing_file.is_file():
             backup_dst = backup_dir / rel_file
@@ -755,7 +806,7 @@ def apply_staged_update(
             _replace_managed_dir(src_dir, root, dir_name)
             updated_dirs.append(dir_name)
 
-        for rel_file in MANAGED_UPDATE_FILES:
+        for rel_file in target_files:
             src_file = payload / rel_file
             if not src_file.is_file():
                 continue

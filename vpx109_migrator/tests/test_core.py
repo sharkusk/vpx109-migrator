@@ -8356,6 +8356,8 @@ def run_self_test() -> int:
         with zipfile.ZipFile(upd_zip, "w") as zf:
             zf.writestr("vpx109-migrator-v1.3.0/vpx109_migrator/models.py", '__version__ = "1.3.0"\n')
             zf.writestr("vpx109-migrator-v1.3.0/migrate_vpx109.py", 'print("updated-1.3.0")\n')
+            zf.writestr("vpx109-migrator-v1.3.0/run_future_launcher.bat", "@echo off\nrem new-launcher\n")
+            zf.writestr("vpx109-migrator-v1.3.0/migrate_vpx109.ini", "[paths]\noverwritten = bad\n")
             zf.writestr(
                 "vpx109-migrator-v1.3.0/scripts/vpx109_altmode_launch.bat",
                 "@echo off\nrem updated-1.3.0\n",
@@ -8422,6 +8424,9 @@ def run_self_test() -> int:
         assert '"1.3.0"' in (mock_app / "vpx109_migrator" / "models.py").read_text(encoding="utf-8")
         assert "updated-1.3.0" in (mock_app / "migrate_vpx109.py").read_text(encoding="utf-8")
         assert "updated-1.3.0" in (mock_app / "scripts" / "vpx109_altmode_launch.bat").read_text(encoding="utf-8")
+        assert (mock_app / "run_future_launcher.bat").is_file()
+        assert "new-launcher" in (mock_app / "run_future_launcher.bat").read_text(encoding="utf-8")
+        assert (mock_app / "migrate_vpx109.ini").read_text(encoding="utf-8") == sentinel_ini
         assert not (mock_app / "vpx109_migrator" / "stale_old.py").exists()
         backup_models = Path(applied["backup_dir"]) / "vpx109_migrator" / "models.py"
         assert backup_models.is_file() and '"1.3.0-rc14"' in backup_models.read_text(encoding="utf-8")
