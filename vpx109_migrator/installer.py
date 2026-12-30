@@ -329,6 +329,7 @@ class StagedItem:
     size: int = 0
     slot: str = ""
     rel_dest: str = ""
+    keep_original_name: bool = False
     note: str = ""
     enabled: bool = True
 
@@ -796,8 +797,54 @@ def _staged_item_label_cf(item: StagedItem) -> str:
     return item.display_name.casefold()
 
 
+_PAREN_TAG_RE = re.compile(r"\(([^()]{2,40})\)")
+_SCRIPT_B2S_SWITCH_RE = re.compile(
+    r"(?i)(?:\bb2sname\b|\bdirectb2s\b|addoption\s*\([^)]*backglass|table\.option\s*\([^)]*backglass|getoption\s*\([^)]*backglass)"
+)
+
+
+def _script_selects_multi_backglasses(
+    script: str, backglasses: Sequence[StagedItem]
+) -> bool:
+    """Return True if the table's VBScript selects between multiple named backglass files at runtime."""
+    if not script or len(backglasses) < 2:
+        return False
+    # All variants must have distinct filenames to coexist in the table folder.
+    names_cf = {it.display_name.casefold() for it in backglasses}
+    if len(names_cf) < len(backglasses):
+        return False
+    low = script.casefold()
+
+    # 1. Explicit match: >=2 backglass stems or full filenames appear in script
+    stem_hits = 0
+    for it in backglasses:
+        stem_cf = Path(it.display_name).stem.casefold()
+        name_cf = it.display_name.casefold()
+        if (stem_cf and stem_cf in low) or (name_cf and name_cf in low):
+            stem_hits += 1
+    if stem_hits >= 2:
+        return True
+
+    # 2. Dynamic builder: script has a backglass option / B2SName switch AND >=2
+    #    distinguishing parenthetical variant tags (e.g. "(2-screen wide)", "(3-screen)") appear in script
+    if _SCRIPT_B2S_SWITCH_RE.search(script):
+        tag_hits = 0
+        for it in backglasses:
+            tags = [m.group(1).strip().casefold() for m in _PAREN_TAG_RE.finditer(it.display_name)]
+            if any(t and t in low for t in tags):
+                tag_hits += 1
+        if tag_hits >= 2:
+            return True
+    return False
+
+
 def _select_single_slot_defaults(items: list[StagedItem]) -> None:
-    """Keep only one best default enabled per single-slot destination group."""
+    """Keep only one best default enabled per single-slot destination group.
+
+    Exception: when the table's VBScript dynamically selects between multiple named
+    backglass files at runtime (e.g. F12 Table Options -> Backglass), keep all of
+    them enabled with ``keep_original_name=True`` so VPX 10.9 can switch between them.
+    """
 
     if not items:
         return
@@ -805,47 +852,56 @@ def _select_single_slot_defaults(items: list[StagedItem]) -> None:
     backglasses = [it for it in items if it.kind in _SINGLE_SLOT_BACKGLASS_KINDS]
     if len(backglasses) > 1:
         is_vpmu = False
+        vpx_script = ""
         for it in items:
             if it.kind == "vpx" and it.source_path.is_file():
                 try:
                     script, _reason = extract_script(it.source_path, None)
-                    if script and parse_script(script).uses_vpmu:
-                        is_vpmu = True
+                    if script:
+                        vpx_script = script
+                        if parse_script(script).uses_vpmu:
+                            is_vpmu = True
                         break
                 except Exception:
                     pass
 
-        def _bg_rank_key(it: StagedItem) -> tuple[int, int, str]:
-            txt = f"{it.archive_subpath} {it.display_name}".casefold()
-            is_3s = bool(_BG_3S_RE.search(txt))
-            is_2s_wide = bool(_BG_2S_WIDE_RE.search(txt))
-            is_2s = bool(_BG_2S_RE.search(txt)) and not is_2s_wide
-            if is_vpmu:
-                if is_2s:
-                    rank = 0
-                elif not is_3s and not is_2s_wide:
-                    rank = 1
-                elif is_2s_wide:
-                    rank = 2
+        if _script_selects_multi_backglasses(vpx_script, backglasses):
+            for bg_it in backglasses:
+                bg_it.enabled = True
+                bg_it.keep_original_name = True
+                _append_staged_note(bg_it, "Script-selected backglass (original filename preserved)")
+        else:
+            def _bg_rank_key(it: StagedItem) -> tuple[int, int, str]:
+                txt = f"{it.archive_subpath} {it.display_name}".casefold()
+                is_3s = bool(_BG_3S_RE.search(txt))
+                is_2s_wide = bool(_BG_2S_WIDE_RE.search(txt))
+                is_2s = bool(_BG_2S_RE.search(txt)) and not is_2s_wide
+                if is_vpmu:
+                    if is_2s:
+                        rank = 0
+                    elif not is_3s and not is_2s_wide:
+                        rank = 1
+                    elif is_2s_wide:
+                        rank = 2
+                    else:
+                        rank = 3
                 else:
-                    rank = 3
-            else:
-                if is_3s:
-                    rank = 0
-                elif not is_2s and not is_2s_wide:
-                    rank = 1
-                elif is_2s:
-                    rank = 2
-                else:
-                    rank = 3
-            ext_rank = 0 if it.kind == "b2spro" else 1
-            return (rank, ext_rank, _staged_item_label_cf(it))
+                    if is_3s:
+                        rank = 0
+                    elif not is_2s and not is_2s_wide:
+                        rank = 1
+                    elif is_2s:
+                        rank = 2
+                    else:
+                        rank = 3
+                ext_rank = 0 if it.kind == "b2spro" else 1
+                return (rank, ext_rank, _staged_item_label_cf(it))
 
-        ranked_bg = sorted(backglasses, key=_bg_rank_key)
-        ranked_bg[0].enabled = True
-        for alt in ranked_bg[1:]:
-            alt.enabled = False
-            _append_staged_note(alt, "Alternate backglass variant (unchecked - check to use instead)")
+            ranked_bg = sorted(backglasses, key=_bg_rank_key)
+            ranked_bg[0].enabled = True
+            for alt in ranked_bg[1:]:
+                alt.enabled = False
+                _append_staged_note(alt, "Alternate backglass variant (unchecked - check to use instead)")
 
     vpx_items = [it for it in items if it.kind == "vpx"]
     if len(vpx_items) > 1:
@@ -2478,23 +2534,33 @@ def plan_table_install(
 
         src = it.source_path
         if it.kind in {"directb2s", "b2s"}:
+            dst_bg_name = src.name if it.keep_original_name else f"{resolved_folder}.directb2s"
             actions.append(
                 {
                     "action": "COPY",
                     "kind": "directb2s",
                     "source": str(src),
-                    "dest": str(dest_dir / f"{resolved_folder}.directb2s"),
-                    "note": "Companion backglass named after table folder",
+                    "dest": str(dest_dir / dst_bg_name),
+                    "note": (
+                        "Script-selected backglass (original filename preserved)"
+                        if it.keep_original_name
+                        else "Companion backglass named after table folder"
+                    ),
                 }
             )
         elif it.kind == "b2spro":
+            dst_pro_name = src.name if it.keep_original_name else f"{resolved_folder}.B2SPro"
             actions.append(
                 {
                     "action": "COPY",
                     "kind": "b2spro",
                     "source": str(src),
-                    "dest": str(dest_dir / f"{resolved_folder}.B2SPro"),
-                    "note": "Companion B2SPro backglass named after table folder",
+                    "dest": str(dest_dir / dst_pro_name),
+                    "note": (
+                        "Script-selected B2SPro backglass (original filename preserved)"
+                        if it.keep_original_name
+                        else "Companion B2SPro backglass named after table folder"
+                    ),
                 }
             )
         elif it.kind == "b2spro_displays":

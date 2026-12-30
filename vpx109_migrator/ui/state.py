@@ -4087,8 +4087,9 @@ class MigratorAppState:
         kind: str | None = None,
         slot: str | None = None,
         enabled: bool | None = None,
+        keep_original_name: bool | None = None,
     ) -> dict[str, Any]:
-        """Update kind, media slot, or enabled state of a staged item."""
+        """Update kind, media slot, original-name flag, or enabled state of a staged item."""
         target = (item_id or "").strip()
         if not target:
             raise ValueError("item_id is required.")
@@ -4105,6 +4106,8 @@ class MigratorAppState:
                 item.slot = str(slot).strip().casefold()
             if enabled is not None:
                 item.enabled = bool(enabled)
+            if keep_original_name is not None:
+                item.keep_original_name = bool(keep_original_name)
             sess["last_plan"] = None
             sess["completed"] = False
             sess["last_completed"] = None

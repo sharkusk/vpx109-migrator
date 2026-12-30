@@ -888,6 +888,11 @@ def make_handler(state: MigratorAppState, shutdown_fn: Any) -> type[BaseHTTPRequ
                             kind=body.get("kind") if "kind" in body else None,
                             slot=body.get("slot") if "slot" in body else None,
                             enabled=bool(body["enabled"]) if "enabled" in body else None,
+                            keep_original_name=(
+                                bool(body["keep_original_name"])
+                                if "keep_original_name" in body
+                                else None
+                            ),
                         )
                     else:
                         res = state.install_session_update(

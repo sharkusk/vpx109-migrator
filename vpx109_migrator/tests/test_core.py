@@ -7521,5 +7521,73 @@ def run_self_test() -> int:
                 update_popper=False,
             )
             assert sub_dup_plan["blocked_by_duplicate_targets"] is True, sub_dup_plan
+
+            # 41e. Script-selected multi-backglass tables (e.g. Galactic Tank Force) keep all
+            # backglasses enabled with their original filenames and zero collision block.
+            gtf_dyn_vpx = build_compound_file(
+                {
+                    "GameStg": {
+                        "GameData": (
+                            b'Option Explicit\r\n'
+                            b'ExecuteGlobal GetTextFile("core.vbs")\r\n'
+                            b'Const cGameName = "gtf_dyn"\r\n'
+                            b'Sub SelectBackglass(mode)\r\n'
+                            b'  If mode = 0 Then B2SName = "Gal Tank force (2-screen wide)"\r\n'
+                            b'  If mode = 1 Then B2SName = "Gal Tank force (2-screen)"\r\n'
+                            b'  If mode = 2 Then B2SName = "Gal Tank force (3-screen)"\r\n'
+                            b'End Sub\r\n'
+                        )
+                    }
+                }
+            )
+            gtf_dyn_zip = mv_var_root / "Galactic_Tank_Force_Dynamic.zip"
+            with zipfile.ZipFile(gtf_dyn_zip, "w") as zf:
+                zf.writestr("Galactic Tank Force.vpx", gtf_dyn_vpx)
+                zf.writestr("Gal Tank force (2-screen wide).directb2s", b"DYN_2S_WIDE")
+                zf.writestr("Gal Tank force (2-screen).directb2s", b"DYN_2S")
+                zf.writestr("Gal Tank force (3-screen).directb2s", b"DYN_3S")
+            gtf_dyn_items, _ = classify_staged_paths(
+                [gtf_dyn_zip], staging_root=mv_var_root / "stage_dyn"
+            )
+            gtf_dyn_bgs = {it.display_name: it for it in gtf_dyn_items if it.kind == "directb2s"}
+            assert len(gtf_dyn_bgs) == 3, gtf_dyn_bgs
+            for bg_name, bg_it in gtf_dyn_bgs.items():
+                assert bg_it.enabled is True, (bg_name, bg_it)
+                assert bg_it.keep_original_name is True, (bg_name, bg_it)
+
+            gtf_dyn_plan = plan_table_install(
+                mv_var_dest,
+                gtf_dyn_items,
+                folder_name="Galactic Tank Force (American Pinball 2023)",
+                update_popper=False,
+            )
+            assert gtf_dyn_plan["blocked_by_duplicate_targets"] is False, gtf_dyn_plan
+            gtf_dyn_exec = execute_table_install(gtf_dyn_plan, run_scoreview_setup=False)
+            assert gtf_dyn_exec["ok"] is True, gtf_dyn_exec
+            gtf_dyn_dir = mv_var_dest / "Galactic Tank Force (American Pinball 2023)"
+            assert (gtf_dyn_dir / "Gal Tank force (2-screen wide).directb2s").read_bytes() == b"DYN_2S_WIDE"
+            assert (gtf_dyn_dir / "Gal Tank force (2-screen).directb2s").read_bytes() == b"DYN_2S"
+            assert (gtf_dyn_dir / "Gal Tank force (3-screen).directb2s").read_bytes() == b"DYN_3S"
+            assert not (gtf_dyn_dir / "Galactic Tank Force (American Pinball 2023).directb2s").exists()
+
+            # Manual "Keep all (original names)" toggle on a standard multi-B2S archive clears collision block
+            for it in gtf_std_items:
+                if it.kind in ("directb2s", "b2s"):
+                    it.kind = "directb2s"
+                    it.enabled = True
+                    it.keep_original_name = True
+            gtf_keepall_plan = plan_table_install(
+                mv_var_dest,
+                gtf_std_items,
+                folder_name="Galactic Tank Force KeepAll",
+                update_popper=False,
+            )
+            assert gtf_keepall_plan["blocked_by_duplicate_targets"] is False, gtf_keepall_plan
+            gtf_keepall_exec = execute_table_install(gtf_keepall_plan, run_scoreview_setup=False)
+            assert gtf_keepall_exec["ok"] is True
+            ka_dir = mv_var_dest / "Galactic Tank Force KeepAll"
+            assert (ka_dir / "Gal Tank force (2-screen wide).directb2s").read_bytes() == b"BG_2S_WIDE"
+            assert (ka_dir / "Gal Tank force (2-screen).directb2s").read_bytes() == b"BG_2S"
+            assert (ka_dir / "Gal Tank force (3-screen).directb2s").read_bytes() == b"BG_3S"
     print("self-test passed")
     return 0

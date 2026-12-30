@@ -8042,24 +8042,36 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
     }
     box.style.display = '';
     box.innerHTML = multiGroups.map((grp) => {
-      const checkedCnt = grp.items.filter((it) => it.enabled !== false).length;
+      const checkedItems = grp.items.filter((it) => it.enabled !== false);
+      const checkedCnt = checkedItems.length;
+      const distinctNames = new Set(grp.items.map((it) => String(it.display_name || '').toLowerCase())).size === grp.items.length;
+      const canKeepAll = grp.key === 'backglass' && distinctNames;
+      const allKeepOrig = canKeepAll && checkedCnt === grp.items.length && checkedItems.every((it) => Boolean(it.keep_original_name));
+      const allCheckedKeepOrig = canKeepAll && checkedCnt > 1 && checkedItems.every((it) => Boolean(it.keep_original_name));
       let statusBadge = '';
-      if (checkedCnt > 1) {
-        statusBadge = ` <span class="badge b-warn">${checkedCnt} selected &mdash; pick one</span>`;
+      if (allKeepOrig) {
+        statusBadge = ' <span class="badge b-ok">All kept (original filenames)</span>';
+      } else if (allCheckedKeepOrig) {
+        statusBadge = ` <span class="badge b-ok">${checkedCnt} kept (original filenames)</span>`;
+      } else if (checkedCnt > 1) {
+        statusBadge = ` <span class="badge b-warn">${checkedCnt} selected &mdash; pick one or keep all with original names</span>`;
       } else if (checkedCnt === 0) {
         statusBadge = ' <span class="badge b-empty">None selected</span>';
       }
       const pills = grp.items.map((it) => {
-        const isAct = it.enabled !== false;
+        const isAct = !allKeepOrig && it.enabled !== false;
         const fullName = it.archive_subpath ? `${it.archive_subpath}/${it.display_name || ''}` : (it.display_name || '');
         const pillText = formatInstallVariantPillLabel(it);
         return `<button type="button" class="inst-rom-alias-chip ${isAct ? 'active' : ''}" data-var-group="${esc(grp.key)}" data-var-id="${esc(it.id || '')}" title="${esc(fullName)}">${esc(pillText)}</button>`;
       }).join('');
+      const keepAllBtn = canKeepAll
+        ? `<button type="button" class="inst-rom-alias-chip ${allKeepOrig ? 'active' : ''}" data-var-keep-all="${esc(grp.key)}" title="Install all ${grp.items.length} backglasses with their original filenames (for tables that switch backglasses via F12 Table Options)">Keep all (original names)</button>`
+        : '';
       return `
         <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap; margin-bottom:6px;">
           <div class="inst-rom-alias-lbl">Choose ${esc(grp.label)} variant (${grp.items.length} in archive):${statusBadge}</div>
         </div>
-        <div class="inst-rom-alias-chips" style="margin-bottom:6px;">${pills}</div>
+        <div class="inst-rom-alias-chips" style="margin-bottom:6px;">${pills}${keepAllBtn}</div>
       `;
     }).join('');
 
@@ -8068,6 +8080,44 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
         selectInstallVariant(btn.dataset.varGroup || '', btn.dataset.varId || '');
       });
     });
+    box.querySelectorAll('button[data-var-keep-all]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        selectInstallKeepAllVariants(btn.dataset.varKeepAll || '');
+      });
+    });
+  }
+
+  async function selectInstallKeepAllVariants(groupKey) {
+    if (!groupKey) return;
+    const grp = groupInstallSingleSlotItems(instState.items || []).find((g) => g.key === groupKey);
+    if (!grp) return;
+    const changes = [];
+    const changedSet = new Set();
+    grp.items.forEach((it) => {
+      if (!it.id) return;
+      if (it.enabled === false || !it.keep_original_name) {
+        changedSet.add(it.id);
+        changes.push({ item_id: it.id, enabled: true, keep_original_name: true });
+      }
+    });
+    if (!changes.length) return;
+    instState.items = (instState.items || []).map((it) =>
+      changedSet.has(it.id) ? Object.assign({}, it, { enabled: true, keep_original_name: true }) : it
+    );
+    renderInstallVpuBanner();
+    renderInstallStagedTable();
+    let lastRes = null;
+    try {
+      for (const ch of changes) {
+        lastRes = await api('/api/install/session/update', {
+          method: 'POST',
+          body: JSON.stringify(ch),
+        });
+      }
+      if (lastRes) applyInstallSessionData(lastRes);
+    } catch (err) {
+      showBanner(err.message, 'err');
+    }
   }
 
   async function selectInstallVariant(groupKey, chosenId) {
@@ -8079,14 +8129,17 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
     grp.items.forEach((it) => {
       const wantEnabled = it.id === chosenId;
       const curEnabled = it.enabled !== false;
-      if (curEnabled !== wantEnabled && it.id) {
+      const curKeepOrig = Boolean(it.keep_original_name);
+      if ((curEnabled !== wantEnabled || curKeepOrig) && it.id) {
         changedMap.set(it.id, wantEnabled);
-        changes.push({ item_id: it.id, enabled: wantEnabled });
+        changes.push({ item_id: it.id, enabled: wantEnabled, keep_original_name: false });
       }
     });
     if (!changes.length) return;
     instState.items = (instState.items || []).map((it) =>
-      changedMap.has(it.id) ? Object.assign({}, it, { enabled: changedMap.get(it.id) }) : it
+      changedMap.has(it.id)
+        ? Object.assign({}, it, { enabled: changedMap.get(it.id), keep_original_name: false })
+        : it
     );
     renderInstallVpuBanner();
     renderInstallStagedTable();
