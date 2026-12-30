@@ -7636,6 +7636,7 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
     selected_playlists: new Set(),
     folder_touched: false,
     folder_collision: null,
+    explicit_new_install: false,
     last_plan: null,
     imported_action_override: false,
     import_archive_dir: '',
@@ -7699,11 +7700,104 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
     }
   }
 
+  function suggestedFolderNameForVpsGame(g) {
+    if (!g) return '';
+    const mfrYr = [g.manufacturer || '', g.year || ''].filter(Boolean).join(' ');
+    const rawSuggested = mfrYr ? `${g.name || ''} (${mfrYr})` : (g.name || '');
+    const libSort = Boolean(collectOptions().library_sort_tables);
+    return libSort ? jsFormatLibrary(rawSuggested) : rawSuggested;
+  }
+
+  async function switchInstallToUpgradeFolder(folderName) {
+    const clean = String(folderName || '').trim();
+    if (!clean) return;
+    if (instFolderCheckTimer) {
+      clearTimeout(instFolderCheckTimer);
+      instFolderCheckTimer = null;
+    }
+    instState.mode = 'upgrade';
+    instState.existing_folder = clean;
+    instState.explicit_new_install = false;
+    instState.folder_touched = true;
+    instState.folder_collision = null;
+    const fnEl = document.getElementById('inst-folder-name');
+    if (fnEl) fnEl.value = clean;
+    renderInstallCollisionBanner();
+    renderInstallModeHeader();
+    renderInstallVpsDetail();
+    try {
+      const res = await api('/api/install/session/update', {
+        method: 'POST',
+        body: JSON.stringify({
+          mode: 'upgrade',
+          existing_folder: clean,
+          folder_name: clean,
+        }),
+      });
+      applyInstallSessionData(res);
+    } catch (_e) {}
+  }
+
+  async function switchInstallToNewCopy() {
+    if (instFolderCheckTimer) {
+      clearTimeout(instFolderCheckTimer);
+      instFolderCheckTimer = null;
+    }
+    instState.mode = 'new';
+    instState.existing_folder = '';
+    instState.explicit_new_install = true;
+    instState.folder_touched = false;
+    instState.folder_collision = null;
+    const suggested = suggestedFolderNameForVpsGame(instState.vps_game);
+    const fnEl = document.getElementById('inst-folder-name');
+    if (fnEl && suggested) fnEl.value = suggested;
+    renderInstallCollisionBanner();
+    renderInstallModeHeader();
+    renderInstallVpsDetail();
+    try {
+      const res = await api('/api/install/session/update', {
+        method: 'POST',
+        body: JSON.stringify({
+          mode: 'new',
+          existing_folder: '',
+          folder_name: (fnEl && fnEl.value ? fnEl.value.trim() : suggested),
+        }),
+      });
+      applyInstallSessionData(res);
+    } catch (_e) {}
+  }
+
   function renderInstallCollisionBanner() {
     const el = document.getElementById('inst-collision-banner');
     if (!el) return;
     const c = instState.folder_collision;
     if (!c || instState.mode === 'upgrade') {
+      const g = instState.vps_game;
+      const matchedTables = (g && instState.mode !== 'upgrade' && !instState.explicit_new_install)
+        ? getGameInstalledTablesIn109(g)
+        : [];
+      if (matchedTables.length > 1) {
+        const upgBtns = matchedTables.map((t) => {
+          const fld = t.folder_name || t.stem;
+          return `<button type="button" class="btn-primary btn-sm btn-inst-pick-upgrade" data-folder="${esc(fld)}">Upgrade &ldquo;${esc(fld)}&rdquo; in Place</button>`;
+        }).join(' ');
+        el.style.display = 'flex';
+        el.innerHTML = `
+          <div class="inst-collision-title">&#9888; ${matchedTables.length} copies of this VPS game are already installed</div>
+          <div class="inst-collision-detail">Choose which existing table folder to upgrade in place (preserves ROMs, NVRAM, .pov &amp; .ini), or install side-by-side as a new table:</div>
+          <div class="inst-collision-actions">
+            ${upgBtns}
+            <button id="btn-inst-force-new-copy" type="button" class="btn-sm">Install Side-by-Side as New Table</button>
+          </div>
+        `;
+        el.querySelectorAll('.btn-inst-pick-upgrade').forEach((b) => {
+          b.addEventListener('click', () => switchInstallToUpgradeFolder(b.dataset.folder || ''));
+        });
+        el.querySelector('#btn-inst-force-new-copy')?.addEventListener('click', () => {
+          switchInstallToNewCopy();
+        });
+        return;
+      }
       el.style.display = 'none';
       el.innerHTML = '';
       return;
@@ -7725,6 +7819,7 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
         clearTimeout(instFolderCheckTimer);
         instFolderCheckTimer = null;
       }
+      instState.explicit_new_install = true;
       instState.folder_touched = true;
       const fnEl = document.getElementById('inst-folder-name');
       if (fnEl) fnEl.value = variantFolder;
@@ -7744,32 +7839,8 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
         showBanner(err.message, 'err');
       }
     });
-    el.querySelector('#btn-inst-switch-upgrade')?.addEventListener('click', async () => {
-      if (instFolderCheckTimer) {
-        clearTimeout(instFolderCheckTimer);
-        instFolderCheckTimer = null;
-      }
-      instState.mode = 'upgrade';
-      instState.existing_folder = existingFolder;
-      instState.folder_touched = true;
-      instState.folder_collision = null;
-      const fnEl = document.getElementById('inst-folder-name');
-      if (fnEl) fnEl.value = existingFolder;
-      renderInstallCollisionBanner();
-      renderInstallModeHeader();
-      try {
-        const res = await api('/api/install/session/update', {
-          method: 'POST',
-          body: JSON.stringify({
-            mode: 'upgrade',
-            existing_folder: existingFolder,
-            folder_name: existingFolder,
-          }),
-        });
-        applyInstallSessionData(res);
-      } catch (err) {
-        showBanner(err.message, 'err');
-      }
+    el.querySelector('#btn-inst-switch-upgrade')?.addEventListener('click', () => {
+      switchInstallToUpgradeFolder(existingFolder);
     });
   }
 
@@ -7793,9 +7864,20 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
 
   function renderInstallModeHeader() {
     const el = document.getElementById('inst-mode-header');
+    const fnEl = document.getElementById('inst-folder-name');
+    if (fnEl) {
+      const isUpg = Boolean(instState.mode === 'upgrade' && instState.existing_folder);
+      fnEl.readOnly = isUpg;
+      fnEl.title = isUpg
+        ? 'Locked to existing table folder while upgrading — click "Install as New Copy Instead" to install into a new folder'
+        : '';
+    }
     if (!el) return;
     if (instState.mode === 'upgrade' && instState.existing_folder) {
-      el.innerHTML = `<span class="badge b-warn">Upgrading: ${esc(instState.existing_folder)}</span><span class="muted" style="font-size:12px;">Existing user scores, NVRAM, .pov &amp; .ini are preserved.</span>`;
+      el.innerHTML = `<span class="badge b-warn">Upgrading: ${esc(instState.existing_folder)}</span><span class="muted" style="font-size:12px;">Existing ROMs, NVRAM, .pov &amp; .ini are preserved.</span><button id="btn-inst-mode-new-copy" type="button" class="btn-sm" style="margin-left:auto;">Install as New Copy Instead</button>`;
+      el.querySelector('#btn-inst-mode-new-copy')?.addEventListener('click', () => {
+        switchInstallToNewCopy();
+      });
     } else if (instState.vps_game) {
       el.innerHTML = `<span class="badge b-popper">New Table Install</span><span class="muted" style="font-size:12px;">${esc(instState.vps_game.name || '')}</span>`;
     } else {
@@ -7951,6 +8033,7 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
     instState.last_completed = null;
     instState.folder_touched = false;
     instState.folder_collision = null;
+    instState.explicit_new_install = false;
     instState.last_plan = null;
     instState.imported_action_override = false;
     const fnEl = document.getElementById('inst-folder-name');
@@ -8276,8 +8359,12 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
     }
     let installedSummaryHtml = '';
     if (matchedTables.length) {
+      const activeUpgLc = (instState.mode === 'upgrade' && instState.existing_folder)
+        ? instState.existing_folder.trim().toLowerCase()
+        : '';
       const sumBits = matchedTables.map((t) => {
         const vs = t.vps_status || {};
+        const fld = t.folder_name || t.stem;
         const name = m109DisplayName(t);
         const curVer = vs.installed_version ? formatVerBadge(vs.installed_version) : '';
         let stTag = '<span class="badge b-ok">Up-to-Date</span>';
@@ -8290,9 +8377,13 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
         } else if (!vs.matched_file) {
           stTag = '<span class="badge b-empty">Game Only</span>';
         }
-        return `<span><strong>${esc(name)}</strong>${curVer ? ` <span class="muted">(${esc(curVer)})</span>` : ''} ${stTag}</span>`;
+        const isCurrentTarget = activeUpgLc && fld.trim().toLowerCase() === activeUpgLc;
+        const upgBtn = isCurrentTarget
+          ? ' <span class="badge b-warn">Upgrade Target</span>'
+          : ` <button type="button" class="btn-sm btn-inst-target-upgrade" data-folder="${esc(fld)}" style="padding:1px 7px; font-size:11px;">Upgrade This</button>`;
+        return `<span><strong>${esc(name)}</strong>${curVer ? ` <span class="muted">(${esc(curVer)})</span>` : ''} ${stTag}${upgBtn}</span>`;
       }).join(' &middot; ');
-      installedSummaryHtml = `<div class="muted" style="font-size:12px; background:var(--card2); border:1px solid var(--border); border-radius:6px; padding:6px 9px;">Installed in 10.9: ${sumBits}</div>`;
+      installedSummaryHtml = `<div class="muted" style="font-size:12px; background:var(--card2); border:1px solid var(--border); border-radius:6px; padding:6px 9px; display:flex; flex-wrap:wrap; align-items:center; gap:6px;"><span>Installed in 10.9:</span> ${sumBits}</div>`;
     }
     const rels = Array.isArray(g.table_files) ? g.table_files : [];
     const relHtml = rels.length ? rels.map((f) => {
@@ -8399,6 +8490,9 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
     box.querySelectorAll('.btn-inst-stage-rel').forEach((b) => {
       b.addEventListener('click', () => selectInstallRelease(b.dataset.fid || ''));
     });
+    box.querySelectorAll('.btn-inst-target-upgrade').forEach((b) => {
+      b.addEventListener('click', () => switchInstallToUpgradeFolder(b.dataset.folder || ''));
+    });
     box.querySelectorAll('[data-comp-tab]').forEach((b) => {
       b.addEventListener('click', () => {
         instState.comp_tab = b.dataset.compTab;
@@ -8417,11 +8511,36 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
     instState.last_completed = null;
     renderInstallCompleteCard(null);
 
+    // If this VPS game is already installed in 10.9 (even under a custom folder name like
+    // "Star Wars LE" instead of "Star Wars (Stern 2017)"), default to upgrading the matching
+    // installed folder in place unless the user explicitly chose "Install as New Copy Instead".
+    const matchedTables = getGameInstalledTablesIn109(g);
+    if (
+      instState.mode !== 'upgrade' &&
+      !instState.existing_folder &&
+      !instState.explicit_new_install &&
+      matchedTables.length > 0
+    ) {
+      const fidLc = String(fileId || '').trim().toLowerCase();
+      const exactFileMatches = fidLc
+        ? matchedTables.filter((t) => String((t.vps_status && t.vps_status.vps_file_id) || '').trim().toLowerCase() === fidLc)
+        : [];
+      const autoTarget = exactFileMatches.length === 1
+        ? exactFileMatches[0]
+        : (matchedTables.length === 1 ? matchedTables[0] : null);
+      if (autoTarget) {
+        const targetFolder = autoTarget.folder_name || autoTarget.stem;
+        instState.mode = 'upgrade';
+        instState.existing_folder = targetFolder;
+        instState.folder_touched = false;
+        instState.folder_collision = null;
+        const fnEl = document.getElementById('inst-folder-name');
+        if (fnEl) fnEl.value = targetFolder;
+      }
+    }
+
     if (instState.mode !== 'upgrade' && !instState.folder_touched) {
-      const mfrYr = [g.manufacturer || '', g.year || ''].filter(Boolean).join(' ');
-      const rawSuggested = mfrYr ? `${g.name || ''} (${mfrYr})` : (g.name || '');
-      const libSort = Boolean(collectOptions().library_sort_tables);
-      const suggested = libSort ? jsFormatLibrary(rawSuggested) : rawSuggested;
+      const suggested = suggestedFolderNameForVpsGame(g);
       const fnEl = document.getElementById('inst-folder-name');
       if (fnEl && suggested) fnEl.value = suggested;
     }
@@ -8429,6 +8548,7 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
     renderInstallVpsDetail();
     renderInstallModeHeader();
     renderInstallVpuBanner();
+    renderInstallCollisionBanner();
 
     const romList = Array.isArray(g.roms) ? g.roms : [];
     const firstRom = romList[0] ? (romList[0].version || romList[0]) : '';
@@ -8469,8 +8589,25 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
     } catch (_e) {}
   }
 
-  async function loadInstallVpsGame(gameId, preferredFileId) {
+  async function loadInstallVpsGame(gameId, preferredFileId, opts = {}) {
     if (!gameId) return;
+    const prevGid = String((instState.vps_game && instState.vps_game.id) || '').trim().toLowerCase();
+    const nextGid = String(gameId || '').trim().toLowerCase();
+    if (!opts.preserveUpgradeTarget && prevGid && prevGid !== nextGid) {
+      instState.explicit_new_install = false;
+      if (instState.mode === 'upgrade' && instState.existing_folder) {
+        const curTbl = m109Tables.find((t) =>
+          (t.folder_name || t.stem).toLowerCase() === instState.existing_folder.toLowerCase()
+        );
+        const curVpsId = String((curTbl && curTbl.vps_status && curTbl.vps_status.vps_id) || '').trim().toLowerCase();
+        if (!curVpsId || curVpsId !== nextGid) {
+          instState.mode = 'new';
+          instState.existing_folder = '';
+          instState.folder_touched = false;
+          instState.folder_collision = null;
+        }
+      }
+    }
     const box = document.getElementById('inst-vps-detail');
     if (box) {
       box.style.display = 'flex';
@@ -8485,7 +8622,9 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
         instState.selected_file_id = '';
         instState.selected_release = null;
         renderInstallVpsDetail();
+        renderInstallModeHeader();
         renderInstallVpuBanner();
+        renderInstallCollisionBanner();
       }
       renderInstallVpsResults();
     } catch (err) {
@@ -8501,6 +8640,7 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
     const folder = tbl.folder_name || tbl.stem;
     instState.mode = 'upgrade';
     instState.existing_folder = folder;
+    instState.explicit_new_install = false;
     instState.folder_touched = false;
     instState.folder_collision = null;
     instState.last_completed = null;
@@ -8547,7 +8687,7 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
       applyInstallSessionData(res);
     } catch (_e) {}
     if (vpsId) {
-      await loadInstallVpsGame(vpsId, fileId || '');
+      await loadInstallVpsGame(vpsId, fileId || '', { preserveUpgradeTarget: true });
     } else {
       renderInstallModeHeader();
     }
