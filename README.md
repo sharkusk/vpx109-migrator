@@ -4,7 +4,7 @@
 
 Migrate a legacy **Visual Pinball X (≤ 10.8) + PinUP Popper** cabinet into **VPX 10.9's per-table folder layout** — via a browser UI or CLI, with no external dependencies *(tested against **Visual Pinball X 10.9.0 Release Candidate 4 (RC4, Windows x64 BGFX, commit `60138bc76`)**)*.
 
-[Quick Start](#-quick-start) · [New in v1.3.0](#-new-in-v130) · [Video Demo](#-video-demo) · [Features](#-features) · [CLI Reference](#-cli-reference) · [After Migrating](#-after-migrating) · [Technical Docs](#-technical-docs)
+[Quick Start](#-quick-start) · [New in v1.3.1](#-new-in-v131) · [Video Demo](#-video-demo) · [Features](#-features) · [CLI Reference](#-cli-reference) · [After Migrating](#-after-migrating) · [Technical Docs](#-technical-docs)
 
 ---
 
@@ -30,7 +30,13 @@ python3 migrate_vpx109.py         # Guided terminal wizard (or run_migrator.bat)
 
 ---
 
-## ✨ New in v1.3.0
+## ✨ New in v1.3.1
+
+- **DirectOutput (DOF) Config Tool Updater (`configtool.vpuniverse.com`):** Download and extract your cabinet's latest DOF config files right from **Settings** or **Manage 10.9** — auto-detects `VPinballX.ini` `DOFPath` / `directoutputconfig`, backs up existing `.ini`/`.xml` files to `_dof_backup/`, optionally syncs a sibling 10.8 `Config/` folder, checks for updates automatically at most once per day, and hides your saved API key from the UI once configured (safe for demos/screen shares).
+- **Cleaner Manage 10.9 Layout & Button Alignment:** Reorganized Manage 10.9 into a dedicated Cabinet Actions bar (`Rescan ▾`, `Refresh VPS-DB`, `Popper ▾`, `Update DOF`, `Trash`), a non-colliding Search & Filter row, and selection-scoped actions (`Fix`, `Media Sync`, grouped `More ▾`, and checkbox-guarded `Delete`) right in the Table List header — plus centered DMD target pills under the ScoreView preview and fixed right-aligned action columns across release/table rows.
+
+<details>
+<summary><strong>Previous Release Highlights (v1.3.0)</strong></summary>
 
 - **Install / VPS Tab & Update Tracker:** Browse the Virtual Pinball Spreadsheet catalog, track updates for your installed author builds (`Update`) and alternate rebuilds (`Newer Alt`), automatically highlight the best release using your table's author & version, auto-fill Installed Dates, and choose which metadata to import.
 - **Guided Table Installer & Upgrader:** Drop `.zip`, `.7z`, `.rar`, or loose table files to install or upgrade tables in-place — with automatic VPU `.dif` patching, old `.vpx` archiving, a multi-variant backglass/table picker (plus automatic support for multi-backglass tables like *Galactic Tank Force*), `.nix` artwork preservation, color/variant ROM aliasing (including automatic PuP-Pack folder matching), and optional post-install archive/delete cleanup of downloads.
@@ -38,6 +44,8 @@ python3 migrate_vpx109.py         # Guided terminal wizard (or run_migrator.bat)
 - **Full VPMU & B2SPro Support:** Automatic VPMU detection with ready-to-play ScoreView `.nix` layouts, plus full `.B2SPro` backglass overlay, `.ini` mirroring, and plugin version checks.
 - **Day-to-Day 10.9 Table Management:** Launch tables directly with **▶ Play** (normal or **PuP Off**), **Rename** or bulk **Library Sort / Normalize** table folders (`"The X"` → `"X, The"`), edit **`.info` + Popper DB** metadata together, inspect all metadata sources in one modal, and **Delete** 10.9 tables safely to a reversible trash folder (protecting media still shared with 10.8).
 - **Unified Settings Tab & 1-Click Auto-Updater:** Manage all paths and defaults in one **Settings** tab, and update right inside the Web UI (~680 KB download, automatic backup & restart, with opt-in Release Candidate updates).
+
+</details>
 
 <details>
 <summary><strong>Previous Release Highlights (v1.2.0)</strong></summary>
@@ -90,7 +98,7 @@ Expanding a table lists every planned or completed file transfer (`COPY`, `LINK`
 
 - **Local Web UI, Remote LAN Control, Unified Settings & 1-Click Auto-Updater**
 - **10.8 → 10.9 Migration:** ROMs, aliases, `.pac` colorizations, PuP-Packs, UltraDMD/FlexDMD, `VPReg.stg` splitting, Copy/Hardlink/Move & staged 10.8 retirement
-- **Displays & Plugins:** DMD overrides, 3-screen B2S / `.B2SPro` overlays, FullDMD backgrounds, automatic VPMU layouts, visual DMD position editor & `VPinballX.ini` / DOF checks
+- **Displays & Plugins:** DMD overrides, 3-screen B2S / `.B2SPro` overlays, FullDMD backgrounds, automatic VPMU layouts, visual DMD position editor, `VPinballX.ini` checks & 1-click DOF Config Tool updates
 - **Manage 10.9 Cabinet Manager:** Play/test tables, rename & library-sort folders, edit `.info` & Popper DB metadata, convert `.pac`, and safely delete/restore tables
 - **Install / VPS & Update Tracking:** VPS-DB catalog browser, dual-level update alerts, guided archive/loose-file installer, auto VPU `.dif` patching & ROM variant preservation
 - **Two-Way Popper Media Sync:** Bidirectional `POPMedia` ↔ `medias/` sync with conflict review, CRC check & space-saving NTFS media hardlinks
