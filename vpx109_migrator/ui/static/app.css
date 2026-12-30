@@ -457,6 +457,11 @@
     background:rgba(88,166,255,.13) !important;
     box-shadow:inset 3px 0 0 var(--accent);
   }
+  .m109-vpx-sub {
+    font-size:11px; color:var(--muted); opacity:.78; line-height:1.25; margin-top:1px;
+    font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+    white-space:nowrap; overflow:hidden; text-overflow:ellipsis; max-width:420px;
+  }
 
   .m109-inspector {
     position:sticky; top:12px;

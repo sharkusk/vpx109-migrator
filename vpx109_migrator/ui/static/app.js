@@ -2999,6 +2999,15 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
     return 'none';
   }
 
+  function m109DisplayName(t) {
+    return String((t && (t.folder_name || t.stem)) || '');
+  }
+
+  function m109VpxFileLabel(t) {
+    if (!t) return '';
+    return String(t.vpx_name || (t.stem ? `${t.stem}.vpx` : ''));
+  }
+
   function m109IsVpsGameOnly(t) {
     const vs = t && t.vps_status;
     return Boolean(vs && vs.linked && !vs.matched_file);
@@ -3020,9 +3029,15 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
       else if (m109Filter === 'vps-game-only' && !m109IsVpsGameOnly(t)) return false;
       else if (m109Filter === 'vps-unlinked' && (t.vps_status && t.vps_status.linked)) return false;
 
-      if (q && !t.stem.toLowerCase().includes(q) && !(t.rom || '').toLowerCase().includes(q)) return false;
+      if (
+        q &&
+        !m109DisplayName(t).toLowerCase().includes(q) &&
+        !t.stem.toLowerCase().includes(q) &&
+        !m109VpxFileLabel(t).toLowerCase().includes(q) &&
+        !(t.rom || '').toLowerCase().includes(q)
+      ) return false;
       return true;
-    });
+    }).sort((a, b) => m109DisplayName(a).localeCompare(m109DisplayName(b), undefined, { sensitivity: 'base' }));
   }
 
   function m109TargetTables() {
@@ -3752,10 +3767,19 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
       ? '<button type="button" class="btn-sm" id="insp-btn-play-pupoff" title="Launch in VPX 10.9 with PuP disabled (-TableIni [Plugin.PUP] Enable=0) to test PuP-Off fallback">PuP Off</button>'
       : '';
 
+    const inspDispName = m109DisplayName(tbl);
+    const inspVpxFile = m109VpxFileLabel(tbl);
+    const inspVpxSub = inspVpxFile
+      ? `<div class="m109-vpx-sub" title="${esc(inspVpxFile)}">${esc(inspVpxFile)}</div>`
+      : '';
+
     panel.innerHTML = `
       <div class="insp-head">
         <div class="insp-head-row">
-          <div class="insp-title">${esc(tbl.stem)}</div>
+          <div style="min-width:0;">
+            <div class="insp-title">${esc(inspDispName)}</div>
+            ${inspVpxSub}
+          </div>
           <div class="insp-play-actions">
             <button type="button" class="btn-sm" id="insp-btn-head-rename" title="Manually rename this table's 10.9 folder, media, .info, and Popper paths">Rename</button>
             <button type="button" class="btn-sm" id="insp-btn-head-edit-info" title="Edit .info metadata and Popper DB fields">Edit .info</button>
@@ -4180,10 +4204,16 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
         subBits.push('<span class="badge b-empty" title="Matched to VPS game only (no specific table release linked)">VPS Game Only</span>');
       }
       if (t.needs_attention) subBits.push(`<span style="color:var(--warn);">&#9888; ${esc(t.attention_reason)}</span>`);
+      const dispName = m109DisplayName(t);
+      const vpxFile = m109VpxFileLabel(t);
+      const vpxSubHtml = vpxFile
+        ? `<div class="m109-vpx-sub" title="${esc(vpxFile)}">${esc(vpxFile)}</div>`
+        : '';
       return `<tr class="${activeCls}" data-stem="${esc(t.stem)}">
         <td class="chk-col"><input type="checkbox" class="m109-row-chk" data-stem="${esc(t.stem)}" ${checked}></td>
         <td>
-          <div><strong>${esc(t.stem)}</strong></div>
+          <div><strong>${esc(dispName)}</strong></div>
+          ${vpxSubHtml}
           ${subBits.length ? `<div class="sub" style="margin-top:2px;">${subBits.join(' &middot; ')}</div>` : ''}
         </td>
         <td>${m109ModeBadge(t.scoreview_mode)}</td>
