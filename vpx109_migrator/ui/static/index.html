@@ -336,7 +336,6 @@
       </div>
       <div class="row" style="gap:8px;">
         <button id="btn-m109-scan" type="button" class="btn-primary">Scan 10.9 Tables</button>
-        <button type="button" class="btn-sm" data-goto-settings="1">Settings&hellip;</button>
       </div>
     </div>
     <div class="muted" id="m109-target-summary" style="font-size:12px;">Target: <code>not set</code></div>
@@ -357,47 +356,66 @@
   <section id="m109-results" style="display:none;">
     <div id="m109-ini-slot"></div>
 
-    <div class="m109-topbar">
-      <input id="m109-q" type="search" placeholder="Search 10.9 tables or ROMs..." style="width:230px; max-width:100%;">
-      <div id="m109-filter-pills" class="row" style="gap:5px; flex-wrap:wrap;"></div>
-      <div style="flex:1;"></div>
-      <button type="button" class="btn-sm" data-goto-settings="1">Settings&hellip;</button>
-      <button id="btn-m109-vps-refresh" type="button" class="btn-sm" title="Refresh local VPS-DB catalog cache">Refresh VPS-DB</button>
-      <span id="m109-vps-cache-status" class="muted" style="font-size:11.5px;"></span>
-      <button id="btn-m109-rescan" type="button" class="btn-sm" title="Incremental rescan — checks for new or changed tables only">Rescan</button>
-      <button id="btn-m109-full-rescan" type="button" class="btn-sm" title="Bypass scan cache and re-read every table from disk">Full Rescan</button>
-      <div class="m109-bulk-wrap">
-        <button id="btn-m109-bulk-toggle" type="button" class="btn-primary btn-sm">Bulk Actions &#9662;</button>
-        <div id="m109-bulk-menu" class="m109-bulk-menu" role="menu">
-          <button type="button" class="m109-bulk-item" data-bulk="fix-attention" role="menuitem">Fix Attention Tables&hellip; <span class="muted" id="m109-bulk-cnt-attn"></span></button>
-          <button type="button" class="m109-bulk-item" data-bulk="switch-fulldmd" role="menuitem">Switch FullDMD / PuP-Off Fallback&hellip;</button>
-          <button type="button" class="m109-bulk-item" data-bulk="reset-global-default" role="menuitem">Reset Selected to Global Default&hellip;</button>
-          <div class="m109-bulk-sep"></div>
-          <button type="button" class="m109-bulk-item" data-bulk="b2s-reapply" role="menuitem">Apply / Re-apply 3-Screen B2S Overlays&hellip; <span class="muted" id="m109-bulk-cnt-b2s"></span></button>
-          <button type="button" class="m109-bulk-item" data-bulk="b2s-remove" role="menuitem">Remove 3-Screen B2S Overlays&hellip;</button>
-          <button type="button" class="m109-bulk-item" data-bulk="sync-b2spro-inis" role="menuitem">Mirror [Plugin.B2S] &rarr; [Plugin.B2SPro] INIs&hellip; <span class="muted" id="m109-bulk-cnt-b2spro"></span></button>
-          <div class="m109-bulk-sep"></div>
-          <button type="button" class="m109-bulk-item" data-bulk="media-sync-2way" id="btn-m109-media-sync-2way" role="menuitem">Two-Way Media Sync&hellip;</button>
-          <button type="button" class="m109-bulk-item" data-bulk="sync-media" role="menuitem">Sync Popper Media &amp; .info&hellip;</button>
-          <button type="button" class="m109-bulk-item" data-bulk="bulk-rename-tables" role="menuitem">Bulk Rename / Normalize Folders&hellip;</button>
-          <button type="button" class="m109-bulk-item" data-bulk="popper-add" role="menuitem">Add to Popper 10.9&hellip; <span class="muted" id="m109-bulk-cnt-pop"></span></button>
-          <button type="button" class="m109-bulk-item" data-bulk="popper-launch-script" role="menuitem">Popper 10.9 Launch Script (PuP Off)&hellip;</button>
-          <button type="button" class="m109-bulk-item" data-bulk="convert-pac" role="menuitem">Convert Encrypted .pac&hellip; <span class="muted" id="m109-bulk-cnt-pac"></span></button>
-          <button type="button" class="m109-bulk-item" data-bulk="dof-sync" role="menuitem">Update DOF Config (configtool.vpuniverse.com)&hellip;</button>
-          <div class="m109-bulk-sep"></div>
-          <button type="button" class="m109-bulk-item" data-bulk="delete-tables" role="menuitem" style="color:var(--danger);">Delete Selected 10.9 Table(s)&hellip;</button>
-          <button type="button" class="m109-bulk-item" data-bulk="deleted-trash" role="menuitem">Trash / Restore Deleted 10.9 Tables&hellip;</button>
+    <div class="m109-cab-bar">
+      <div class="m109-cab-group">
+        <div class="m109-menu-wrap m109-split-btn">
+          <button id="btn-m109-rescan" type="button" class="btn-sm" title="Incremental rescan — checks for new or changed tables only">Rescan</button>
+          <button id="btn-m109-rescan-toggle" type="button" class="btn-sm m109-split-caret" aria-haspopup="menu" aria-expanded="false" title="More scan options">&#9662;</button>
+          <div id="m109-rescan-menu" class="m109-bulk-menu m109-menu-left" role="menu">
+            <button id="btn-m109-full-rescan" type="button" class="m109-bulk-item" role="menuitem">Full Rescan <span class="muted">(ignore cache)</span></button>
+          </div>
         </div>
+        <button id="btn-m109-vps-refresh" type="button" class="btn-sm" title="Refresh local VPS-DB catalog cache">Refresh VPS-DB</button>
+        <span id="m109-vps-cache-status" class="muted m109-vps-status"></span>
       </div>
+      <div class="m109-cab-group m109-cab-right">
+        <div class="m109-menu-wrap" id="m109-popper-wrap">
+          <button id="btn-m109-popper-toggle" type="button" class="btn-sm" aria-haspopup="menu" aria-expanded="false">Popper <span class="muted" id="m109-popper-badge"></span>&#9662;</button>
+          <div id="m109-popper-menu" class="m109-bulk-menu" role="menu">
+            <button type="button" class="m109-bulk-item" data-bulk="popper-add" role="menuitem">Add to Popper 10.9&hellip; <span class="muted" id="m109-bulk-cnt-pop"></span></button>
+            <button type="button" class="m109-bulk-item" data-bulk="popper-launch-script" role="menuitem">Popper 10.9 Launch Script (PuP Off)&hellip;</button>
+          </div>
+        </div>
+        <button id="btn-m109-dof-sync" type="button" class="btn-sm" data-bulk="dof-sync" title="Download latest DirectOutput (DOF) config from configtool.vpuniverse.com">Update DOF</button>
+        <button id="btn-m109-trash" type="button" class="btn-sm" data-bulk="deleted-trash" title="View or restore deleted VPX 10.9 tables">Trash</button>
+      </div>
+    </div>
+
+    <div class="m109-filter-bar">
+      <input id="m109-q" type="search" placeholder="Search 10.9 tables or ROMs..." class="m109-search-input">
+      <div id="m109-filter-pills" class="m109-filter-pills"></div>
     </div>
 
     <div class="m109-split">
       <div class="m109-master">
         <div class="m109-master-bar">
-          <span id="m109-sel-summary" class="muted" style="font-size:12px;">0 tables</span>
-          <div class="row" style="gap:6px;">
-            <button id="btn-m109-sel-vis" type="button" class="btn-sm">Select Visible</button>
-            <button id="btn-m109-desel-vis" type="button" class="btn-sm">Deselect</button>
+          <div class="m109-sel-left">
+            <span id="m109-sel-summary" class="m109-sel-summary">0 tables</span>
+            <button id="btn-m109-sel-vis" type="button" class="btn-sm m109-mini-btn" title="Check all visible tables">All</button>
+            <button id="btn-m109-desel-vis" type="button" class="btn-sm m109-mini-btn" title="Clear table selection">Clear</button>
+          </div>
+          <div class="m109-sel-actions">
+            <button id="btn-m109-act-fix" type="button" class="btn-sm" data-bulk="fix-attention" title="Apply recommended Display / INI / ROM alias repairs to targeted tables">Fix <span id="m109-bulk-cnt-attn"></span></button>
+            <button id="btn-m109-media-sync-2way" type="button" class="btn-sm" data-bulk="media-sync-2way" title="Two-way media sync between VPX 10.9 medias/ and PinUP Popper">Media Sync</button>
+            <div class="m109-menu-wrap m109-bulk-wrap">
+              <button id="btn-m109-bulk-toggle" type="button" class="btn-sm" aria-haspopup="menu" aria-expanded="false">More &#9662;</button>
+              <div id="m109-bulk-menu" class="m109-bulk-menu" role="menu">
+                <div class="m109-menu-hdr">Display &amp; ScoreView</div>
+                <button type="button" class="m109-bulk-item" data-bulk="switch-fulldmd" role="menuitem">Switch FullDMD / PuP-Off Fallback&hellip;</button>
+                <button type="button" class="m109-bulk-item" data-bulk="reset-global-default" role="menuitem">Reset to Global Default&hellip;</button>
+                <div class="m109-bulk-sep"></div>
+                <div class="m109-menu-hdr">Backglass &amp; B2S</div>
+                <button type="button" class="m109-bulk-item" id="btn-m109-b2s-reapply" data-bulk="b2s-reapply" role="menuitem">Apply / Re-apply 3-Screen B2S Overlays&hellip; <span class="muted" id="m109-bulk-cnt-b2s"></span></button>
+                <button type="button" class="m109-bulk-item" id="btn-m109-b2s-remove" data-bulk="b2s-remove" role="menuitem">Remove 3-Screen B2S Overlays&hellip; <span class="muted" id="m109-bulk-cnt-b2s-rm"></span></button>
+                <button type="button" class="m109-bulk-item" data-bulk="sync-b2spro-inis" role="menuitem">Mirror [Plugin.B2S] &rarr; [Plugin.B2SPro] INIs&hellip; <span class="muted" id="m109-bulk-cnt-b2spro"></span></button>
+                <div class="m109-bulk-sep"></div>
+                <div class="m109-menu-hdr">Files &amp; Assets</div>
+                <button type="button" class="m109-bulk-item" data-bulk="bulk-rename-tables" role="menuitem">Bulk Rename / Normalize Folders&hellip;</button>
+                <button type="button" class="m109-bulk-item" data-bulk="sync-media" role="menuitem">Sync Popper Media &amp; .info (1-Way)&hellip;</button>
+                <button type="button" class="m109-bulk-item" id="btn-m109-convert-pac" data-bulk="convert-pac" role="menuitem">Convert Encrypted .pac&hellip; <span class="muted" id="m109-bulk-cnt-pac"></span></button>
+              </div>
+            </div>
+            <button id="btn-m109-act-delete" type="button" class="btn-sm btn-danger-subtle" data-bulk="delete-tables" disabled title="Check one or more tables to delete">Delete</button>
           </div>
         </div>
         <div class="table-wrap m109-master-table">

@@ -796,6 +796,7 @@
     const mWrap = document.getElementById('m109-progress-wrap');
     const mBtn = document.getElementById('btn-m109-scan');
     const mRescanBtn = document.getElementById('btn-m109-rescan');
+    const mRescanToggle = document.getElementById('btn-m109-rescan-toggle');
     const mFullBtn = document.getElementById('btn-m109-full-rescan');
     const mCancel = document.getElementById('btn-m109-cancel');
     const msWrap = document.getElementById('msync-progress-wrap');
@@ -806,7 +807,8 @@
       if (mWrap) mWrap.classList.remove('visible');
       if (mBtn) { mBtn.disabled = false; mBtn.textContent = 'Scan 10.9 Tables'; }
       if (mRescanBtn) { mRescanBtn.disabled = false; mRescanBtn.textContent = 'Rescan'; }
-      if (mFullBtn) { mFullBtn.disabled = false; mFullBtn.textContent = 'Full Rescan'; }
+      if (mRescanToggle) mRescanToggle.disabled = false;
+      if (mFullBtn) { mFullBtn.disabled = false; mFullBtn.innerHTML = 'Full Rescan <span class="muted">(ignore cache)</span>'; }
       if (mCancel) mCancel.style.display = 'none';
       if (msWrap) msWrap.classList.remove('visible');
       if (msScanBtn) { msScanBtn.disabled = false; msScanBtn.textContent = 'Scan Media'; }
@@ -837,9 +839,10 @@
         mRescanBtn.disabled = running;
         mRescanBtn.textContent = running ? 'Scanning...' : 'Rescan';
       }
+      if (mRescanToggle) mRescanToggle.disabled = running;
       if (mFullBtn) {
         mFullBtn.disabled = running;
-        mFullBtn.textContent = running ? 'Full Rescan...' : 'Full Rescan';
+        mFullBtn.innerHTML = running ? 'Full Rescan... <span class="muted">(ignore cache)</span>' : 'Full Rescan <span class="muted">(ignore cache)</span>';
       }
       if (mCancel) mCancel.style.display = running ? 'inline-block' : 'none';
       setBusy(running);
@@ -851,7 +854,8 @@
       if (mWrap) mWrap.classList.remove('visible');
       if (mBtn) { mBtn.disabled = false; mBtn.textContent = 'Scan 10.9 Tables'; }
       if (mRescanBtn) { mRescanBtn.disabled = false; mRescanBtn.textContent = 'Rescan'; }
-      if (mFullBtn) { mFullBtn.disabled = false; mFullBtn.textContent = 'Full Rescan'; }
+      if (mRescanToggle) mRescanToggle.disabled = false;
+      if (mFullBtn) { mFullBtn.disabled = false; mFullBtn.innerHTML = 'Full Rescan <span class="muted">(ignore cache)</span>'; }
       if (mCancel) mCancel.style.display = 'none';
       msWrap.classList.add('visible');
       const msFill = document.getElementById('msync-progress-fill');
@@ -877,7 +881,8 @@
     if (mWrap) mWrap.classList.remove('visible');
     if (mBtn) { mBtn.disabled = running; mBtn.textContent = 'Scan 10.9 Tables'; }
     if (mRescanBtn) { mRescanBtn.disabled = running; mRescanBtn.textContent = 'Rescan'; }
-    if (mFullBtn) { mFullBtn.disabled = running; mFullBtn.textContent = 'Full Rescan'; }
+    if (mRescanToggle) mRescanToggle.disabled = running;
+    if (mFullBtn) { mFullBtn.disabled = running; mFullBtn.innerHTML = 'Full Rescan <span class="muted">(ignore cache)</span>'; }
     if (mCancel) mCancel.style.display = 'none';
     if (msWrap) msWrap.classList.remove('visible');
     if (msScanBtn) { msScanBtn.disabled = running; msScanBtn.textContent = 'Scan Media'; }
@@ -3087,29 +3092,64 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
     const vis = m109FilteredTables();
     const targets = m109TargetTables();
     const checkedInVis = vis.filter((t) => m109Selected.has(t.stem)).length;
+    const masterBar = document.querySelector('#tab-manage .m109-master-bar');
+    if (masterBar) masterBar.classList.toggle('has-selection', checkedInVis > 0);
     const el = document.getElementById('m109-sel-summary');
     if (el) {
-      el.textContent = checkedInVis > 0
-        ? `${checkedInVis} checked (bulk applies to checked)`
-        : `${vis.length} of ${m109Tables.length} table(s)`;
+      if (checkedInVis > 0) {
+        el.textContent = `${checkedInVis} selected`;
+      } else if (vis.length === m109Tables.length) {
+        el.textContent = `${vis.length} table${vis.length === 1 ? '' : 's'}`;
+      } else {
+        el.textContent = `${vis.length} of ${m109Tables.length} tables`;
+      }
     }
+    const deselBtn = document.getElementById('btn-m109-desel-vis');
+    if (deselBtn) deselBtn.disabled = m109Selected.size === 0;
     const master = document.getElementById('m109-chk-master');
     if (master) {
       master.checked = vis.length > 0 && checkedInVis === vis.length;
       master.indeterminate = checkedInVis > 0 && checkedInVis < vis.length;
     }
-    // Update live Bulk Actions menu counts
+    // Update live selection-scoped action buttons & menu counts
     const fixable = targets.filter((t) => t.needs_attention && !m109IsPathOnlyWarn(t) && !m109IsPacOnlyWarn(t)).length;
     const b2sNeed = targets.filter((t) => t.b2s_overlay_state === 'eligible' || t.b2s_overlay_state === 'needs_reapply').length;
+    const b2sRemovable = targets.filter((t) => t.b2s_overlay_state === 'active').length;
     const b2sProSyncCnt = targets.filter((t) => t.b2s_needs_pro_ini_sync).length;
     const notPop = m109Tables.filter((t) => t.in_popper_109 === false).length;
     const pacCnt = targets.filter((t) => t.has_pac_only).length;
     const setTxt = (id, s) => { const x = document.getElementById(id); if (x) x.textContent = s; };
-    setTxt('m109-bulk-cnt-attn', fixable > 0 ? `(${fixable})` : '(0)');
+    setTxt('m109-bulk-cnt-attn', fixable > 0 ? `(${fixable})` : '');
     setTxt('m109-bulk-cnt-b2s', b2sNeed > 0 ? `(${b2sNeed})` : '');
+    setTxt('m109-bulk-cnt-b2s-rm', b2sRemovable > 0 ? `(${b2sRemovable})` : '');
     setTxt('m109-bulk-cnt-b2spro', b2sProSyncCnt > 0 ? `(${b2sProSyncCnt})` : '');
     setTxt('m109-bulk-cnt-pop', notPop > 0 ? `(${notPop} new)` : '');
-    setTxt('m109-bulk-cnt-pac', pacCnt > 0 ? `(${pacCnt})` : '(0)');
+    setTxt('m109-popper-badge', notPop > 0 ? `(${notPop}) ` : '');
+    setTxt('m109-bulk-cnt-pac', pacCnt > 0 ? `(${pacCnt})` : '');
+    const fixBtn = document.getElementById('btn-m109-act-fix');
+    if (fixBtn) {
+      fixBtn.disabled = fixable === 0;
+      fixBtn.classList.toggle('btn-warn-subtle', fixable > 0);
+      fixBtn.title = fixable > 0
+        ? `Apply recommended Display / INI / ROM alias repairs to ${fixable} targeted table(s)`
+        : 'No fixable Display / INI / ROM alias issues in targeted tables';
+    }
+    const delBtn = document.getElementById('btn-m109-act-delete');
+    if (delBtn) {
+      delBtn.disabled = checkedInVis === 0;
+      delBtn.textContent = checkedInVis > 0 ? `Delete (${checkedInVis})` : 'Delete';
+      delBtn.title = checkedInVis > 0
+        ? `Delete ${checkedInVis} checked 10.9 table(s)`
+        : 'Check one or more tables to delete';
+    }
+    const b2sReapplyBtn = document.getElementById('btn-m109-b2s-reapply');
+    if (b2sReapplyBtn) b2sReapplyBtn.disabled = b2sNeed === 0;
+    const b2sRemoveBtn = document.getElementById('btn-m109-b2s-remove');
+    if (b2sRemoveBtn) b2sRemoveBtn.disabled = b2sRemovable === 0;
+    const pacBtn = document.getElementById('btn-m109-convert-pac');
+    if (pacBtn) pacBtn.disabled = pacCnt === 0;
+    const popToggle = document.getElementById('btn-m109-popper-toggle');
+    if (popToggle) popToggle.classList.toggle('has-new', notPop > 0);
   }
 
   function renderM109FilterPills() {
@@ -4332,10 +4372,12 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
     hideBanner();
     const btn = document.getElementById('btn-m109-scan');
     const rescanBtn = document.getElementById('btn-m109-rescan');
+    const rescanToggle = document.getElementById('btn-m109-rescan-toggle');
     const fullBtn = document.getElementById('btn-m109-full-rescan');
     if (btn) { btn.disabled = true; btn.textContent = forceFull ? 'Full Rescanning...' : 'Scanning...'; }
     if (rescanBtn) { rescanBtn.disabled = true; if (!forceFull) rescanBtn.textContent = 'Scanning...'; }
-    if (fullBtn) { fullBtn.disabled = true; if (forceFull) fullBtn.textContent = 'Full Rescanning...'; }
+    if (rescanToggle) rescanToggle.disabled = true;
+    if (fullBtn) { fullBtn.disabled = true; if (forceFull) fullBtn.innerHTML = 'Full Rescanning... <span class="muted">(ignore cache)</span>'; }
     try {
       if (settingsDirty) await syncSettingsToServer();
       const res = await api('/api/manage109/scan', {
@@ -4366,13 +4408,15 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
         showBanner(msg, 'ok');
         if (btn) { btn.disabled = false; btn.textContent = 'Scan 10.9 Tables'; }
         if (rescanBtn) { rescanBtn.disabled = false; rescanBtn.textContent = 'Rescan'; }
-        if (fullBtn) { fullBtn.disabled = false; fullBtn.textContent = 'Full Rescan'; }
+        if (rescanToggle) rescanToggle.disabled = false;
+        if (fullBtn) { fullBtn.disabled = false; fullBtn.innerHTML = 'Full Rescan <span class="muted">(ignore cache)</span>'; }
       }
     } catch (err) {
       showBanner(err.message, 'err');
       if (btn) { btn.disabled = false; btn.textContent = 'Scan 10.9 Tables'; }
       if (rescanBtn) { rescanBtn.disabled = false; rescanBtn.textContent = 'Rescan'; }
-      if (fullBtn) { fullBtn.disabled = false; fullBtn.textContent = 'Full Rescan'; }
+      if (rescanToggle) rescanToggle.disabled = false;
+      if (fullBtn) { fullBtn.disabled = false; fullBtn.innerHTML = 'Full Rescan <span class="muted">(ignore cache)</span>'; }
     }
   }
 
@@ -4430,8 +4474,14 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
   }
 
   document.getElementById('btn-m109-scan')?.addEventListener('click', () => runM109Scan());
-  document.getElementById('btn-m109-rescan')?.addEventListener('click', () => runM109Scan());
-  document.getElementById('btn-m109-full-rescan')?.addEventListener('click', () => runM109Scan({ forceFull: true }));
+  document.getElementById('btn-m109-rescan')?.addEventListener('click', () => {
+    closeAllM109Menus();
+    runM109Scan();
+  });
+  document.getElementById('btn-m109-full-rescan')?.addEventListener('click', () => {
+    closeAllM109Menus();
+    runM109Scan({ forceFull: true });
+  });
   document.getElementById('btn-m109-cancel')?.addEventListener('click', async () => {
     try { await api('/api/cancel', { method: 'POST', body: '{}' }); } catch (_e) {}
   });
@@ -4535,21 +4585,48 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
     openGlobalDefaultDmdModal(!getSettingPath('dest_tables'));
   });
 
-  // Bulk Actions dropdown menu & Bulk Switch modal
-  const bulkMenu = document.getElementById('m109-bulk-menu');
-  document.getElementById('btn-m109-bulk-toggle')?.addEventListener('click', (ev) => {
-    ev.stopPropagation();
-    updateM109SelectionSummary();
-    if (bulkMenu) bulkMenu.classList.toggle('open');
+  // Unified Manage 10.9 dropdown menus & Bulk/Selection action dispatcher
+  const m109Dropdowns = [
+    { toggleId: 'btn-m109-rescan-toggle', menuId: 'm109-rescan-menu' },
+    { toggleId: 'btn-m109-popper-toggle', menuId: 'm109-popper-menu' },
+    { toggleId: 'btn-m109-bulk-toggle', menuId: 'm109-bulk-menu' },
+  ];
+  function closeAllM109Menus(exceptMenuId) {
+    m109Dropdowns.forEach(({ toggleId, menuId }) => {
+      if (exceptMenuId && menuId === exceptMenuId) return;
+      document.getElementById(menuId)?.classList.remove('open');
+      document.getElementById(toggleId)?.setAttribute('aria-expanded', 'false');
+    });
+  }
+  m109Dropdowns.forEach(({ toggleId, menuId }) => {
+    const toggleBtn = document.getElementById(toggleId);
+    const menuEl = document.getElementById(menuId);
+    if (!toggleBtn || !menuEl) return;
+    toggleBtn.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      const willOpen = !menuEl.classList.contains('open');
+      closeAllM109Menus();
+      if (willOpen) {
+        if (menuId === 'm109-bulk-menu' || menuId === 'm109-popper-menu') {
+          updateM109SelectionSummary();
+        }
+        menuEl.classList.add('open');
+        toggleBtn.setAttribute('aria-expanded', 'true');
+      }
+    });
   });
   document.addEventListener('click', (ev) => {
-    if (bulkMenu && bulkMenu.classList.contains('open') && !ev.target.closest('.m109-bulk-wrap')) {
-      bulkMenu.classList.remove('open');
+    if (!ev.target.closest('.m109-menu-wrap')) {
+      closeAllM109Menus();
     }
   });
-  document.querySelectorAll('.m109-bulk-item').forEach((item) => {
+  document.addEventListener('keydown', (ev) => {
+    if (ev.key === 'Escape') closeAllM109Menus();
+  });
+
+  document.querySelectorAll('#tab-manage [data-bulk]').forEach((item) => {
     item.addEventListener('click', () => {
-      if (bulkMenu) bulkMenu.classList.remove('open');
+      closeAllM109Menus();
       const act = item.dataset.bulk;
       const targets = m109TargetTables();
       if (act === 'fix-attention') {
@@ -4617,9 +4694,9 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
           });
         }
       } else if (act === 'delete-tables') {
-        const stems = targets.map((t) => t.folder_name || t.stem);
-        if (!stems.length) { showBanner('No 10.9 tables selected or visible to delete.', 'info'); return; }
-        openDelete109Modal(stems);
+        const checked = m109FilteredTables().filter((t) => m109Selected.has(t.stem));
+        if (!checked.length) { showBanner('Check one or more tables to delete.', 'info'); return; }
+        openDelete109Modal(checked.map((t) => t.folder_name || t.stem));
       } else if (act === 'deleted-trash') {
         openTrash109Modal();
       }
@@ -11366,6 +11443,13 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
       } else {
         pillBtn.style.display = 'none';
       }
+    }
+
+    const m109DofBtn = document.getElementById('btn-m109-dof-sync');
+    if (m109DofBtn) {
+      const hasUpd = Boolean(st && st.update_available);
+      m109DofBtn.classList.toggle('has-update', hasUpd);
+      m109DofBtn.textContent = hasUpd ? '\u2B06 Update DOF' : 'Update DOF';
     }
 
     if (inputRow) {
