@@ -3548,13 +3548,13 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
             <span>ScoreView &amp; DMD Preview</span>
             <button type="button" class="btn-primary btn-sm" id="insp-btn-expand-dmd">Visual Editor &amp; Auto-Detect&hellip;</button>
           </div>
-          <div class="row" style="gap:5px; flex-wrap:wrap;">${tabsHtml}</div>
           <div class="insp-dmd-wrap" style="max-width:${maxBoxW}px;">
             <div class="insp-dmd-box" style="padding-top:${padPct}%;">
               ${prevUrl ? `<img src="${esc(prevUrl)}" class="dmd-pos-bg" alt="" onerror="this.style.display='none'">` : ''}
               <div class="insp-dmd-rect" style="left:${pctL}%;top:${pctT}%;width:${pctW}%;height:${pctH}%;">${rw}&times;${rh}</div>
             </div>
           </div>
+          <div class="row" style="gap:5px; flex-wrap:wrap; justify-content:center;">${tabsHtml}</div>
           <div class="muted" style="font-size:11.5px;">
             Canvas ${cw}&times;${ch}${esc(stretchNote)} &middot; Rect <code>[${rx}, ${ry}, ${rw}, ${rh}]</code>${tInfo.is_pup_fallback ? ' &middot; <strong>PuP-Off fallback</strong>' : ''}
           </div>
