@@ -18,6 +18,7 @@ from typing import Any, Callable, Sequence
 
 from .cfb import read_vpx_table_info
 from .diagnostics import load_vpinmame_rom_registry
+from .displays import render_vpmu_nix_layout
 from .discovery import (
     BUILTIN_VPM_ALIASES,
     load_aliases,
@@ -51,6 +52,7 @@ from .popper import is_popper_running, upsert_popper_109_game
 from .script_parser import extract_script, parse_script, select_script_rom
 from .vps import (
     format_info_title,
+    is_vps_vpmu_entry,
     normalize_vps_sync_fields,
     read_info_vps_fields,
     write_info_vps_link,
@@ -2080,6 +2082,17 @@ def plan_table_install(
     else:
         vpx_filename = f"{resolved_folder}.vpx"
 
+    script_uses_vpmu = False
+    vpmu_inspect_vpx = inspect_vpx if inspect_vpx is not None else base_vpx_path
+    if (staged_vpx is not None or staged_dif is not None) and vpmu_inspect_vpx is not None and vpmu_inspect_vpx.is_file():
+        try:
+            vpx_script_text, _vpx_reason = extract_script(vpmu_inspect_vpx, None)
+            if vpx_script_text:
+                script_uses_vpmu = bool(parse_script(vpx_script_text).uses_vpmu)
+        except Exception:
+            script_uses_vpmu = False
+    is_vpmu_table = bool(script_uses_vpmu or is_vps_vpmu_entry(meta))
+
     # Effective ROM & metadata
     clean_alias_target = (rom_alias_target or "").strip()
     if clean_alias_target.casefold().endswith(".zip"):
@@ -2591,6 +2604,25 @@ def plan_table_install(
         fill_blank_only=bool(fill_blank_only),
     )
 
+    if is_vpmu_table and active and not blocked_by_collision:
+        has_staged_nix = any(it.kind == "nix" for it in active)
+        has_dest_nix = False
+        if dest_dir.is_dir():
+            try:
+                has_dest_nix = any(p.is_file() and p.suffix.casefold() == ".nix" for p in dest_dir.iterdir())
+            except OSError:
+                has_dest_nix = False
+        if not has_staged_nix and not has_dest_nix:
+            actions.append(
+                {
+                    "action": "WRITE_VPMU_NIX",
+                    "kind": "nix",
+                    "source": "",
+                    "dest": str(dest_dir / f"{Path(vpx_filename).stem}.nix"),
+                    "note": "Create universal multi-resolution VPMU ScoreView .nix layout",
+                }
+            )
+
     if active or actions:
         actions.append(
             {
@@ -2836,6 +2868,9 @@ def execute_table_install(
             if not pac_key:
                 raise RuntimeError(f"PAC decryption key required to convert {src.name}")
             convert_pac_via_subprocess(src, dst.parent, dst.stem, pac_key, overwrite=True)
+            copied_files.append(str(dst))
+        elif op == "WRITE_VPMU_NIX":
+            _atomic_write_bytes(dst, render_vpmu_nix_layout(table_stem=dst.stem).encode("utf-8"))
             copied_files.append(str(dst))
         elif op == "WRITE_ALIAS":
             note_line = str(act.get("note") or "").strip()

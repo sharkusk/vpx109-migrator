@@ -58,6 +58,7 @@ _YEAR_RE = re.compile(r"\b(19\d{2}|20\d{2})\b")
 _PAREN_GROUP_RE = re.compile(r"[\(\[\{]([^\)\]\}]*)[\)\]\}]")
 _VERSION_TOKEN_RE = re.compile(r"\bv?(\d+(?:\.\d+)+[a-z]?)\b", re.IGNORECASE)
 _NON_ALNUM_RE = re.compile(r"[^a-z0-9]+")
+_VPMU_WORD_RE = re.compile(r"\bvpmu\b", re.IGNORECASE)
 
 # Tokens commonly found in VPX filenames/folders that are not part of a table's title.
 _NOISE_TOKENS = frozenset(
@@ -193,6 +194,31 @@ def _is_vr_only(table_file: dict[str, Any]) -> bool:
         return True
     if "vr" in feats and not (feats & {"cabinet", "desktop", "fs", "fss", "2d"}):
         return True
+    return False
+
+
+def _has_vpmu_token(value: Any) -> bool:
+    if isinstance(value, str):
+        return bool(_VPMU_WORD_RE.search(value))
+    if isinstance(value, (list, tuple, set, frozenset)):
+        return any(_has_vpmu_token(item) for item in value)
+    return False
+
+
+def is_vps_vpmu_entry(data: dict[str, Any] | None) -> bool:
+    """Return True when a VPS status, info_meta, vps_meta, or table_file dict mentions ``VPMU``."""
+
+    if not isinstance(data, dict):
+        return False
+    for key in ("features", "tags", "comment"):
+        if _has_vpmu_token(data.get(key)):
+            return True
+    for nested_key in ("matched_file", "matched_release"):
+        nested = data.get(nested_key)
+        if isinstance(nested, dict):
+            for key in ("comment", "features", "tags"):
+                if _has_vpmu_token(nested.get(key)):
+                    return True
     return False
 
 
@@ -1358,6 +1384,7 @@ def read_info_vps_fields(info_path: Path) -> dict[str, Any]:
         "year": None,
         "ipdb_id": "",
         "rom": "",
+        "tags": [],
     }
     path = Path(info_path)
     if not path.is_file():
@@ -1380,6 +1407,14 @@ def read_info_vps_fields(info_path: Path) -> dict[str, Any]:
         rel_date = _int_or_none(info.get("VPSUpdatedAt"))
     installed_at = _int_or_none(info.get("VPSInstalledAt"))
 
+    user_block = doc.get("User")
+    raw_tags = user_block.get("Tags") if isinstance(user_block, dict) else None
+    tags = (
+        [_str(t) for t in raw_tags if _str(t)]
+        if isinstance(raw_tags, (list, tuple))
+        else []
+    )
+
     return {
         "vps_id": parsed_gid,
         "vps_file_id": file_id,
@@ -1395,6 +1430,7 @@ def read_info_vps_fields(info_path: Path) -> dict[str, Any]:
         "year": _int_or_none(info.get("Year")),
         "ipdb_id": _str(info.get("IPDBId")),
         "rom": _str(info.get("ROM")),
+        "tags": tags,
     }
 
 

@@ -58,6 +58,7 @@ from .displays import (
     load_vpx109_display_origins,
     merge_ini_section,
     parse_dmd_origin,
+    render_vpmu_nix_layout,
     resolve_cabinet_monitors,
     resolve_default_dmd_cutout,
     resolve_nixie_layout_folder,
@@ -1142,6 +1143,11 @@ def _table_file_transfers(
         is_custom_scoreview_nix(plan.vpx.parent / f"{plan.stem}.nix")[0]
         or is_custom_scoreview_nix(dest / f"{plan.stem}.nix")[0]
     )
+    is_vpmu = bool(
+        info.uses_vpmu
+        or (is_custom_scoreview_nix(plan.vpx.parent / f"{plan.stem}.nix")[1] == "VPMU")
+        or (is_custom_scoreview_nix(dest / f"{plan.stem}.nix")[1] == "VPMU")
+    )
     policy = resolve_display_policy(
         pup_screens=pup_screens,
         is_native_pupdmd=is_pupdmd_table,
@@ -1158,6 +1164,7 @@ def _table_file_transfers(
         has_table_media=bool(table_static_img or table_video_bg or existing_nix_bg_rel),
         has_global_dmd_default=has_global_dmd_default,
         custom_nix_scoreview=has_custom_sv_nix,
+        is_vpmu=is_vpmu,
     )
 
     use_pup_scoreview = (not is_desktop) and policy.use_pup_scoreview
@@ -1172,7 +1179,26 @@ def _table_file_transfers(
     pup_video_planned = False
     nix_planned = False
 
-    if not is_desktop and not protect_109_display:
+    if is_vpmu and (not is_desktop):
+        has_existing_nix = bool(
+            any(tr.dest.suffix.casefold() == ".nix" for tr in plan.transfers)
+            or _dir_has_suffix(dest, ".nix")
+            or cabinet.cache.child(plan.vpx.parent, f"{plan.stem}.nix") is not None
+        )
+        if not has_existing_nix:
+            _add(
+                plan,
+                "CREATE",
+                None,
+                dest / f"{plan.stem}.nix",
+                "nix",
+                "Universal multi-resolution VPMU ScoreView layout",
+                payload=render_vpmu_nix_layout(table_stem=plan.stem).encode("utf-8"),
+            )
+            nix_planned = True
+        dmd_ini_handled = True
+
+    if not is_desktop and not protect_109_display and not is_vpmu:
         # Guard against overwriting an existing user-installed PuP-Pack under dest/pupvideos/<rom>
         eff_mode_for_sv = effective_fulldmd
         if eff_mode_for_sv == "pup-video" and plan.pup_dir is None and plan.rom:

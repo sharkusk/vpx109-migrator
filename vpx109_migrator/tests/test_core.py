@@ -73,6 +73,7 @@ from ..displays import (
     parse_dmd_origin,
     render_b2spro_displays_xml,
     render_nix_layout,
+    render_vpmu_nix_layout,
     resolve_cabinet_monitors,
     resolve_default_dmd_cutout,
 )
@@ -98,6 +99,7 @@ from ..manage109 import (
     sync_b2spro_table_inis,
 )
 from ..installer import (
+    StagedItem,
     classify_staged_paths,
     execute_table_install,
     extract_folder_variant_suffix,
@@ -128,6 +130,7 @@ from ..vps import (
     _release_date_ms,
     evaluate_table_vps_status,
     format_info_title,
+    is_vps_vpmu_entry,
     normalize_vps_sync_fields,
     read_info_vps_fields,
     suggest_vps_matches,
@@ -238,7 +241,14 @@ from ..pup import (
     render_pup_displays_json,
 )
 from ..reporting import archive_existing_report, write_html_report
-from ..script_parser import eval_vbs_expr, extract_script_version_hints, parse_script
+from ..scoreview import is_custom_scoreview_nix
+from ..script_parser import (
+    eval_vbs_expr,
+    extract_script_version_hints,
+    merge_included_scripts,
+    parse_script,
+    table_has_dmd,
+)
 
 def run_self_test() -> int:
     """Check the script parser, alias resolution, and the empty VPReg document."""
@@ -7178,5 +7188,138 @@ def run_self_test() -> int:
             assert gz_st.scoreview_mode == "nix", gz_st
             assert gz_st.needs_attention is False, (gz_st.attention_reason, gz_st.fix_details)
             assert any("VPMU" in n for n in gz_st.notes), gz_st.notes
+
+            # 39. Automatic VPMU detection & universal multi-resolution .nix generation:
+            # 39a. Script parser detection (VPMU.Controller, spike2.vbs, cgc.vbs, merge_included_scripts, table_has_dmd)
+            vpmu_s1 = parse_script('Set Controller = CreateObject("VPMU.Controller")\n')
+            assert vpmu_s1.uses_vpmu is True, vpmu_s1
+            assert table_has_dmd(vpmu_s1, 'Set Controller = CreateObject("VPMU.Controller")') is True
+            assert table_has_dmd(vpmu_s1, 'Set Controller = CreateObject("VPMU.Controller")', dmd_disabled=True) is False
+            vpmu_s2 = parse_script('ExecuteGlobal GetTextFile("spike2.vbs")\n')
+            assert vpmu_s2.uses_vpmu is True, vpmu_s2
+            vpmu_s3 = parse_script('LoadVPM "01560000", "cgc.vbs", 3.26\n')
+            assert vpmu_s3.uses_vpmu is True, vpmu_s3
+            vpmu_inc_dir = dmd_bg_root / "vpmu_inc_scripts"
+            vpmu_inc_dir.mkdir(parents=True, exist_ok=True)
+            (vpmu_inc_dir / "helper.vbs").write_text('Set Controller = CreateObject("VPMU.Controller")\n', encoding="utf-8")
+            base_inc_info = parse_script('ExecuteGlobal GetTextFile("helper.vbs")\n')
+            assert base_inc_info.uses_vpmu is False
+            merge_included_scripts('ExecuteGlobal GetTextFile("helper.vbs")\n', base_inc_info, {"helper.vbs": vpmu_inc_dir / "helper.vbs"})
+            assert base_inc_info.uses_vpmu is True
+
+            # 39b. VPS metadata detection
+            assert is_vps_vpmu_entry({"comment": "Stern SPIKE 2 VPMU release"}) is True
+            assert is_vps_vpmu_entry({"features": ["Hybrid", "VPMU"]}) is True
+            assert is_vps_vpmu_entry({"matched_file": {"comment": "Runs with vpmu plugin"}}) is True
+            assert is_vps_vpmu_entry({"matched_release": {"features": ["VPMU"]}}) is True
+            assert is_vps_vpmu_entry({"comment": "Standard PinMAME release"}) is False
+            assert is_vps_vpmu_entry(None) is False
+
+            # 39c. Universal multi-resolution VPMU .nix rendering & recognition
+            vpmu_nix_txt = render_vpmu_nix_layout(table_stem="FooVPMU")
+            for res_tok in ("1360x768", "1280x720", "1366x768", "1280x390", "1920x445"):
+                assert res_tok in vpmu_nix_txt, res_tok
+            assert "Src: ctrl://VPMU/display?id=0" in vpmu_nix_txt
+            assert "\tWidth: 1360\n" in vpmu_nix_txt
+            assert "\t\t- Screen:\n" in vpmu_nix_txt
+            assert "\t\t\tSrc: ctrl://VPMU/display?id=0\n" in vpmu_nix_txt
+            vpmu_probe_nix = dmd_bg_root / "probe_vpmu.nix"
+            vpmu_probe_nix.write_text(vpmu_nix_txt, encoding="utf-8")
+            assert is_custom_scoreview_nix(vpmu_probe_nix) == (True, "VPMU")
+
+            # 39d. Manage 10.9: VPMU table missing .nix (even with 3-screen .directb2s)
+            vpmu_m109_dir = dmd_bg_dest / "James Bond 007 (Stern 2022)"
+            vpmu_m109_dir.mkdir(parents=True)
+            vpmu_vpx_bytes = build_compound_file(
+                {"GameStg": {"GameData": b'ExecuteGlobal GetTextFile("spike2.vbs")\nSet Controller = CreateObject("VPMU.Controller")\n'}}
+            )
+            (vpmu_m109_dir / "James Bond 007 (Stern 2022).vpx").write_bytes(vpmu_vpx_bytes)
+            (vpmu_m109_dir / "James Bond 007 (Stern 2022).directb2s").write_text(
+                space_b2s.read_text(encoding="utf-8"), encoding="utf-8"
+            )
+            jb_st = scan_109_tables(dmd_bg_dest, m109_bg_ctx, only=["James Bond 007 (Stern 2022)"])[0]
+            assert jb_st.uses_vpmu is True, jb_st
+            assert jb_st.needs_attention is True, jb_st
+            assert jb_st.attention_reason == "VPMU table missing ScoreView .nix layout", jb_st.attention_reason
+            assert "Priority.B2S = 40" not in jb_st.attention_reason
+            assert not any("Priority.B2S = 40" in d for d in jb_st.fix_details), jb_st.fix_details
+
+            jb_plans = plan_109_display_actions([jb_st], m109_bg_ctx, stems=[jb_st.stem])
+            assert jb_plans and any(tr.kind == "nix" and tr.action == "CREATE" for tr in jb_plans[0].transfers), jb_plans
+            execute_109_plans(jb_plans, dry_run=False)
+            jb_nix = vpmu_m109_dir / "James Bond 007 (Stern 2022).nix"
+            assert jb_nix.is_file()
+            assert is_custom_scoreview_nix(jb_nix) == (True, "VPMU")
+
+            jb_st_after = scan_109_tables(dmd_bg_dest, m109_bg_ctx, only=["James Bond 007 (Stern 2022)"])[0]
+            assert jb_st_after.needs_attention is False, (jb_st_after.attention_reason, jb_st_after.fix_details)
+            assert jb_st_after.uses_vpmu is True
+            assert jb_st_after.scoreview_mode == "nix", jb_st_after.scoreview_mode
+
+            # Existing hand-crafted VPMU .nix must never be overwritten by plan_109_display_actions
+            gz_nix_path = gz_dir / "Godzilla Pro (Stern 2021) VR v1.2.nix"
+            gz_orig_bytes = gz_nix_path.read_bytes()
+            gz_plans = plan_109_display_actions([gz_st], m109_bg_ctx, stems=[gz_st.stem])
+            if gz_plans:
+                execute_109_plans(gz_plans, dry_run=False)
+            assert gz_nix_path.read_bytes() == gz_orig_bytes, "Hand-crafted VPMU .nix must not be overwritten"
+
+            # 39e. Migrate planner: VPMU table auto-generates universal .nix without B2S overlay
+            vpmu_108_root = dmd_bg_root / "vpmu_108"
+            vpmu_108_tables = vpmu_108_root / "Tables"
+            vpmu_108_dest = dmd_bg_root / "vpmu_109" / "Tables"
+            vpmu_108_tables.mkdir(parents=True)
+            (vpmu_108_tables / "JawsVPMU.vpx").write_bytes(vpmu_vpx_bytes)
+            (vpmu_108_tables / "JawsVPMU.directb2s").write_text(
+                space_b2s.read_text(encoding="utf-8"), encoding="utf-8"
+            )
+            vpmu_mig_args = build_parser().parse_args(
+                [
+                    "--no-config",
+                    "--source-vpx", str(vpmu_108_root),
+                    "--source-tables", str(vpmu_108_tables),
+                    "--dest-tables", str(vpmu_108_dest),
+                    "--fulldmd-mode", "pup-video",
+                ]
+            )
+            vpmu_cab = Cabinet.open(vpmu_mig_args)
+            jaws_plan = analyze_table(vpmu_108_tables / "JawsVPMU.vpx", vpmu_cab, {})
+            assert any(tr.kind == "nix" and tr.action == "CREATE" for tr in jaws_plan.transfers), jaws_plan.transfers
+            assert not any(tr.kind == "directb2s_overlay" for tr in jaws_plan.transfers), jaws_plan.transfers
+
+            # 39f. Installer: plan_table_install + execute_table_install auto-creates <vpx_stem>.nix (WRITE_VPMU_NIX)
+            inst_vpmu_stage = dmd_bg_root / "vpmu_inst_stage"
+            inst_vpmu_stage.mkdir(parents=True)
+            inst_vpmu_vpx = inst_vpmu_stage / "Pulp Fiction (CGC 2023).vpx"
+            inst_vpmu_vpx.write_bytes(
+                build_compound_file({"GameStg": {"GameData": b'ExecuteGlobal GetTextFile("cgc.vbs")\n'}})
+            )
+            inst_vpmu_dest = dmd_bg_root / "vpmu_inst_dest" / "Tables"
+            inst_vpmu_dest.mkdir(parents=True)
+            staged_no_nix = [
+                StagedItem(id="vpx_1", source_path=inst_vpmu_vpx, display_name=inst_vpmu_vpx.name, kind="vpx")
+            ]
+            inst_plan1 = plan_table_install(inst_vpmu_dest, staged_no_nix, folder_name="Pulp Fiction (CGC 2023)")
+            write_vpmu_acts = [a for a in inst_plan1["actions"] if a.get("action") == "WRITE_VPMU_NIX"]
+            assert len(write_vpmu_acts) == 1, inst_plan1["actions"]
+            inst_res1 = execute_table_install(inst_plan1, run_scoreview_setup=False)
+            created_vpmu_nix = inst_vpmu_dest / "Pulp Fiction (CGC 2023)" / "Pulp Fiction (CGC 2023).nix"
+            assert created_vpmu_nix.is_file(), inst_res1
+            assert str(created_vpmu_nix) in inst_res1["copied_files"], inst_res1["copied_files"]
+            assert is_custom_scoreview_nix(created_vpmu_nix) == (True, "VPMU")
+
+            # Skips WRITE_VPMU_NIX when a .nix is already staged
+            staged_nix_file = inst_vpmu_stage / "custom.nix"
+            staged_nix_file.write_text("- ScoreView\n\tWidth: 1280\n\tHeight: 720\n", encoding="utf-8")
+            staged_with_nix = [
+                StagedItem(id="vpx_1", source_path=inst_vpmu_vpx, display_name=inst_vpmu_vpx.name, kind="vpx"),
+                StagedItem(id="nix_1", source_path=staged_nix_file, display_name=staged_nix_file.name, kind="nix"),
+            ]
+            inst_plan2 = plan_table_install(
+                inst_vpmu_dest,
+                staged_with_nix,
+                folder_name="Pulp Fiction Custom (CGC 2023)",
+            )
+            assert not any(a.get("action") == "WRITE_VPMU_NIX" for a in inst_plan2["actions"]), inst_plan2["actions"]
     print("self-test passed")
     return 0

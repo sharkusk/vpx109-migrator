@@ -403,6 +403,7 @@ def run_ui_self_test() -> int:
             (dest_dir / "Attack from Mars (Bally 1995)" / "medias" / "(ScoreView) Attack from Mars (Bally 1995).mp4").write_bytes(b"MP4")
             m_scan = post_json("/api/manage109/scan", {"dest_tables": str(dest_dir)})
             assert m_scan["counts"]["total"] == 2, m_scan
+            assert all("uses_vpmu" in t and isinstance(t["uses_vpmu"], bool) for t in m_scan["tables"]), m_scan["tables"]
             assert m_scan["vpx109_ini_check"] is not None, m_scan
             # Async Manage 10.9 scan reports live progress via /api/job and returns summary in job.result
             m_async = post_json("/api/manage109/scan", {"dest_tables": str(dest_dir), "async": True})
@@ -932,6 +933,7 @@ def run_ui_self_test() -> int:
             assert (mb_vps_game.get("matched_file") or {}).get("file_id") == "tf_mb_1", mb_vps_game
             assert "1.0 (Const TableVersion)" in (mb_meta.get("script_versions") or []), mb_meta
             assert mb_meta.get("has_b2s") is True and mb_meta.get("b2s_filename") == "Monster Bash (Williams 1998).directb2s", mb_meta
+            assert "uses_vpmu" in mb_meta and isinstance(mb_meta["uses_vpmu"], bool), mb_meta
             for bad_payload in ({}, {"stem": ""}, {"stem": "Nonexistent Table (2099)"}):
                 try:
                     post_json("/api/manage109/table-metadata", bad_payload)

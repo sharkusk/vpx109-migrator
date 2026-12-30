@@ -3119,6 +3119,8 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
           overrides[tbl.stem] = 'blank-nodmd';
         }
         dmdOverrides[tbl.stem] = 'hide';
+      } else if (tbl.uses_vpmu && tbl.needs_attention) {
+        overrides[tbl.stem] = 'nix';
       } else if (curEdit !== null) {
         overrides[tbl.stem] = curEdit;
       } else if (tbl.scoreview_mode === 'pup-real' && tbl.bg_media_kind === 'image') {
@@ -3267,6 +3269,9 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
       : '';
     const b2sProBadge = tbl.b2s_is_pro
       ? '<span class="badge b-popper" title="B2S Pro backglass (.B2SPro — DMD positions saved in .B2SPro.displays.xml)">B2SPro</span>'
+      : '';
+    const vpmuBadge = tbl.uses_vpmu
+      ? '<span class="badge b-popper" title="VPMU plugin table (full-screen LCD on ScoreView via ctrl://VPMU)">VPMU</span>'
       : '';
     const popBadge = tbl.in_popper_109 === true
       ? '<span class="badge b-popper">In Popper 10.9</span>'
@@ -3730,6 +3735,7 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
         <div class="insp-meta">
           <code>${esc(tbl.rom || 'no ROM')}</code>
           ${typeBadge}
+          ${vpmuBadge}
           ${b2sProBadge}
           ${colorBadge}
           ${infoBadge}
@@ -4118,6 +4124,7 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
         subBits.push(`<span class="badge b-warn" title="${esc(offerTip)}">ROM Alias</span>`);
       }
       if (t.has_pac_only) subBits.push('<span class="badge b-warn">.pac</span>');
+      if (t.uses_vpmu) subBits.push('<span class="badge b-popper" title="VPMU plugin table (full-screen LCD on ScoreView via ctrl://VPMU)">VPMU</span>');
       if (t.b2s_is_pro) subBits.push('<span class="badge b-popper" title="B2S Pro backglass (.B2SPro)">B2SPro</span>');
       if ((t.long_path_count || 0) > 0) subBits.push('<span class="badge b-warn">260+ path</span>');
       if (t.vps_status && t.vps_status.matched_update_available) {
@@ -6292,6 +6299,7 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
         'PuP',
         pupLabel ? `<code>${esc(pupLabel)}</code>` : '<span class="muted">None</span>'
       ),
+      ...(d.uses_vpmu ? [chip('Plugin', '<code>VPMU</code>', 'VPMU plugin table (full-screen LCD on ScoreView via ctrl://VPMU)')] : []),
       chip(
         'VPS',
         curVpsId ? renderMetaVpsLinkHtml(curVpsId) : '<span class="muted">Unlinked</span>'
@@ -8331,6 +8339,7 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
       VPU_PATCH: 'act-patch',
       PAC_CONVERT: 'act-patch',
       WRITE_ALIAS: 'act-create',
+      WRITE_VPMU_NIX: 'act-create',
       WRITE_INFO: 'act-info',
     };
     const actsHtml = acts.length

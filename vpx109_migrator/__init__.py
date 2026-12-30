@@ -81,6 +81,8 @@ from .models import (
     ULTRADMD_RE,
     VNI_EXT,
     VPINSPA_RE,
+    VPMU_DISPLAY_RESOLUTIONS,
+    VPMU_RE,
     VPM_HW_VBS,
     WINDOWS_MAX_DIR_PATH,
     WINDOWS_MAX_PATH,
@@ -268,6 +270,7 @@ from .displays import (
     render_b2s_overlay_sidecar_json,
     render_b2spro_displays_xml,
     render_nix_layout,
+    render_vpmu_nix_layout,
     resolve_cabinet_monitors,
     resolve_default_dmd_cutout,
     resolve_nixie_layout_folder,
@@ -442,6 +445,7 @@ from .pac_bridge import (
 )
 from .scoreview import (
     ScoreViewPlanResult,
+    is_custom_scoreview_nix,
     plan_scoreview_setup,
     pup_scoreview_ini_settings,
 )
@@ -452,6 +456,7 @@ from .vps import (
     default_vps_cache_dir,
     evaluate_table_vps_status,
     format_info_title,
+    is_vps_vpmu_entry,
     normalize_vps_sync_fields,
     refresh_vps_db,
     suggest_vps_matches,

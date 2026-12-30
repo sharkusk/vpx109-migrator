@@ -46,6 +46,7 @@ from .models import (
     ScriptInfo,
     ULTRADMD_RE,
     VPINSPA_RE,
+    VPMU_RE,
     VPM_HW_VBS,
     read_text,
     safe_parts,
@@ -436,6 +437,8 @@ def parse_script(text: str) -> ScriptInfo:
     for statement in statements:
         if VPINSPA_RE.search(statement):
             info.uses_vpinspa = True
+        if VPMU_RE.search(statement):
+            info.uses_vpmu = True
         if LOADVPM_CALL_RE.match(statement):
             info.uses_vpinmame = True
 
@@ -582,6 +585,8 @@ def parse_script(text: str) -> ScriptInfo:
                 info.includes.append(filename)
                 if filename.casefold() in VPM_HW_VBS:
                     info.uses_vpinmame = True
+                if filename.casefold() in {"spike2.vbs", "cgc.vbs"}:
+                    info.uses_vpmu = True
 
         if FLEXDMD_RE.search(statement) or ULTRADMD_RE.search(statement):
             info.uses_flex_or_ultradmd = True
@@ -657,6 +662,7 @@ def merge_included_scripts(
         info.uses_vpreg = info.uses_vpreg or extra.uses_vpreg
         info.uses_vpinmame = info.uses_vpinmame or extra.uses_vpinmame
         info.uses_vpinspa = info.uses_vpinspa or extra.uses_vpinspa
+        info.uses_vpmu = info.uses_vpmu or extra.uses_vpmu
         info.uses_flex_or_ultradmd = info.uses_flex_or_ultradmd or extra.uses_flex_or_ultradmd
         if not info.roms:
             info.roms.extend(extra.roms)
@@ -749,7 +755,7 @@ def table_has_dmd(
 
     if dmd_disabled:
         return False
-    if info.uses_vpinmame or info.uses_vpinspa or is_native_pupdmd or bool((rom or "").strip()):
+    if info.uses_vpinmame or info.uses_vpinspa or info.uses_vpmu or is_native_pupdmd or bool((rom or "").strip()):
         return True
     if info.uses_flex_or_ultradmd:
         if script_text:

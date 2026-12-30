@@ -238,13 +238,14 @@ _CUSTOM_NIX_VISUAL_RE = re.compile(r"(?im)^\s*(?:-\s*(?:Screen|DMD|Picture)\s*:|
 
 
 def is_custom_scoreview_nix(nix_path: Path) -> tuple[bool, str]:
-    """Return ``(is_custom_scoreview, kind)`` for a user/plugin-authored ``.nix`` layout.
+    """Return ``(is_custom_scoreview, kind)`` for a user/plugin-authored or VPMU ``.nix`` layout.
 
-    Detects custom Nixie layouts (such as VPMU full-ScoreView LCD layouts using
-    ``Src: ctrl://VPMU/display?id=0``) so 3-screen ``.directb2s`` backglasses do not
+    Detects VPMU full-ScoreView LCD layouts (``Src: ctrl://VPMU/display?id=0``)
+    including migrator-generated universal VPMU ``.nix`` files, as well as custom
+    non-migrator Nixie layouts, so 3-screen ``.directb2s`` backglasses do not
     falsely override them with ``Priority.B2S = 40``.
     """
-    if not nix_path.is_file() or is_migrator_generated_nix(nix_path):
+    if not nix_path.is_file():
         return False, ""
     try:
         text = read_text(nix_path)
@@ -254,7 +255,7 @@ def is_custom_scoreview_nix(nix_path: Path) -> tuple[bool, str]:
         return False, ""
     if "ctrl://vpmu" in text.casefold():
         return True, "VPMU"
-    if _CUSTOM_NIX_VISUAL_RE.search(text):
+    if (not is_migrator_generated_nix(nix_path)) and _CUSTOM_NIX_VISUAL_RE.search(text):
         return True, "Custom Nixie"
     return False, ""
 
@@ -392,6 +393,7 @@ def resolve_display_policy(
     has_table_media: bool = False,
     has_global_dmd_default: bool = False,
     custom_nix_scoreview: bool = False,
+    is_vpmu: bool = False,
 ) -> DisplayPolicy:
     """Compute Backglass and ScoreView ownership using one shared rule set.
 
@@ -414,10 +416,11 @@ def resolve_display_policy(
         and pup_screens.has_active_scoreview
         and not (pup_screens.scoreview_claims_empty and not is_native_pupdmd)
     )
+    vpmu_or_custom = bool(custom_nix_scoreview or is_vpmu)
     is_fullframe = is_fullframe_b2s_dmd_image(b2s_dmd_img_size)
     b2s_type_b_fullframe = bool(
         (not use_pup_scoreview)
-        and (not custom_nix_scoreview)
+        and (not vpmu_or_custom)
         and has_b2s
         and b2s_has_3rd_dmd
         and not b2s_self_contained_dmd
@@ -432,7 +435,7 @@ def resolve_display_policy(
         and (
             b2s_scoreview_claimed
             or (
-                (not custom_nix_scoreview)
+                (not vpmu_or_custom)
                 and b2s_has_3rd_dmd
                 and not scoreview_disabled
                 and (b2s_self_contained_dmd or b2s_type_b_fullframe or dmd_disabled)

@@ -60,6 +60,7 @@ from .displays import (
     merge_ini_section,
     nix_relative_image_path,
     render_nix_layout,
+    render_vpmu_nix_layout,
     resolve_cabinet_monitors,
     resolve_default_dmd_cutout,
     resolve_nixie_layout_folder,
@@ -92,6 +93,7 @@ from .vps import (
     default_vps_cache_dir,
     evaluate_table_vps_status,
     format_info_title,
+    is_vps_vpmu_entry,
     normalize_vps_sync_fields,
     read_info_vps_fields,
     write_info_vps_link,
@@ -329,9 +331,9 @@ def _read_pup_dmd_rect(pup_dir: Path, cw: int, ch: int) -> tuple[int, int, int, 
     return None
 
 
-SCAN_META_CACHE_SCHEMA = 1
+SCAN_META_CACHE_SCHEMA = 2
 SCAN_META_CACHE_FILENAME = "scan_meta_cache.json"
-SCAN_SNAPSHOT_CACHE_SCHEMA = 3
+SCAN_SNAPSHOT_CACHE_SCHEMA = 4
 SCAN_SNAPSHOT_CACHE_FILENAME = "scan_snapshot_cache.json"
 _PUP_FP_CONTROL_FILES = (
     "screens.pup",
@@ -628,6 +630,7 @@ def _table_status_to_cache_dict(tbl: Table109Status) -> dict[str, Any]:
         "rom_variant_candidates": list(tbl.rom_variant_candidates),
         "rom_variant_offer": tbl.rom_variant_offer,
         "uses_vpinmame": bool(tbl.uses_vpinmame),
+        "uses_vpmu": bool(tbl.uses_vpmu),
         "is_native_pupdmd": bool(tbl.is_native_pupdmd),
         "has_dmd": bool(tbl.has_dmd),
         "dmd_visible": bool(tbl.dmd_visible),
@@ -732,6 +735,7 @@ def _table_status_from_cache_dict(
         rom_variant_candidates=rom_variant_candidates,
         rom_variant_offer=rom_variant_offer,
         uses_vpinmame=bool(data.get("uses_vpinmame")),
+        uses_vpmu=bool(data.get("uses_vpmu")),
         is_native_pupdmd=bool(data.get("is_native_pupdmd")),
         has_dmd=bool(data.get("has_dmd", True)),
         dmd_visible=bool(data.get("dmd_visible", True)),
@@ -1009,6 +1013,7 @@ class Table109Status:
     rom_variant_candidates: list[str] = field(default_factory=list)
     rom_variant_offer: dict[str, Any] | None = None
     uses_vpinmame: bool = False
+    uses_vpmu: bool = False
     is_native_pupdmd: bool = False
     has_dmd: bool = True
     dmd_visible: bool = True
@@ -1554,6 +1559,7 @@ def scan_109_tables(
 
         rom = ""
         uses_vpinmame = False
+        uses_vpmu_script = False
         uses_flex_or_ultradmd = False
         is_native_pupdmd = False
         has_dmd_if_enabled = True
@@ -1569,9 +1575,11 @@ def scan_109_tables(
             and cached_vpx.get("size") == vpx_size
             and cached_vpx.get("mtime_ns") == vpx_mtime_ns
             and cached_vpx.get("scripts_sig") == scripts_sig
+            and "uses_vpmu" in cached_vpx
         ):
             rom = str(cached_vpx.get("rom") or "")
             uses_vpinmame = bool(cached_vpx.get("uses_vpinmame"))
+            uses_vpmu_script = bool(cached_vpx.get("uses_vpmu"))
             uses_flex_or_ultradmd = bool(cached_vpx.get("uses_flex_or_ultradmd"))
             is_native_pupdmd = bool(cached_vpx.get("is_native_pupdmd"))
             has_dmd_if_enabled = bool(cached_vpx.get("has_dmd_if_enabled", True))
@@ -1583,6 +1591,7 @@ def scan_109_tables(
                 sel_rom, _sel_src, _sel_alt, _sel_warn = select_script_rom(info)
                 rom = sel_rom or ""
                 uses_vpinmame = bool(info.uses_vpinmame)
+                uses_vpmu_script = bool(info.uses_vpmu)
                 uses_flex_or_ultradmd = bool(info.uses_flex_or_ultradmd)
                 is_native_pupdmd = is_native_pupdmd_script(combined_script, uses_vpinmame)
                 has_dmd_if_enabled = bool(
@@ -1601,6 +1610,7 @@ def scan_109_tables(
                         "scripts_sig": scripts_sig,
                         "rom": rom,
                         "uses_vpinmame": uses_vpinmame,
+                        "uses_vpmu": uses_vpmu_script,
                         "uses_flex_or_ultradmd": uses_flex_or_ultradmd,
                         "is_native_pupdmd": is_native_pupdmd,
                         "has_dmd_if_enabled": has_dmd_if_enabled,
@@ -1671,6 +1681,12 @@ def scan_109_tables(
             manual_version=vps_manual_val,
             exclude_vpu_patch=ctx.vps_exclude_vpu_patch,
             exclude_vr_only=ctx.vps_exclude_vr_only,
+        )
+        uses_vpmu = bool(
+            uses_vpmu_script
+            or custom_nix_kind == "VPMU"
+            or is_vps_vpmu_entry(vps_status)
+            or is_vps_vpmu_entry(info_meta)
         )
 
         medias_dir = dir_subdirs.get("medias")
@@ -1868,7 +1884,7 @@ def scan_109_tables(
                     b2s_dmd_rect = _read_b2s_dmd_rect(b2s_path)
                 b2s_scoreview_claimed = bool(
                     (not pup_claims_scoreview)
-                    and (not has_custom_sv_nix or sv_has_b2s_prio)
+                    and (not (has_custom_sv_nix or uses_vpmu) or sv_has_b2s_prio)
                     and (
                         has_tail_ov
                         or has_dmd_scores
@@ -1953,6 +1969,7 @@ def scan_109_tables(
             has_table_media=bg_media is not None,
             has_global_dmd_default=global_dmd_active,
             custom_nix_scoreview=has_custom_sv_nix,
+            is_vpmu=uses_vpmu,
         )
         b2s_fb_capable = bool(
             b2s_path is not None
@@ -1975,7 +1992,7 @@ def scan_109_tables(
             elif b2s_has_3rd_dmd and (sv_has_b2s_prio or (policy.use_b2s_scoreview and not policy.b2s_type_b_fullframe)):
                 # Non-DMD or non-full-frame 3-screen B2S artwork/speaker panel (e.g. classic alphanumeric/EM tables)
                 b2s_overlay_state = "native"
-            elif policy.b2s_type_b_fullframe or (b2s_can_overlay and not user_overrode_b2s):
+            elif policy.b2s_type_b_fullframe or (b2s_can_overlay and not user_overrode_b2s and not has_custom_sv_nix and not uses_vpmu):
                 b2s_overlay_state = "eligible"
 
         # Check for unconverted encrypted .pac colorizations inside 10.9 vni/
@@ -2157,6 +2174,20 @@ def scan_109_tables(
                 nix_bg_source = "global-default-dmd"
             else:
                 scoreview_mode = "plain"
+
+        if uses_vpmu:
+            if has_nix and custom_nix_kind == "VPMU":
+                scoreview_mode = "nix"
+                if not any("VPMU" in n for n in notes):
+                    notes.append(
+                        f"VPMU plugin ScoreView layout ({nix_path.name} via ctrl://VPMU; "
+                        "uses full ScoreView automatically — 3-screen B2S Priority.B2S not needed)"
+                    )
+            elif not policy.use_b2s_scoreview and not policy.use_pup_scoreview and not sv_disabled:
+                _flag_fix(
+                    "VPMU table missing ScoreView .nix layout",
+                    f"Create universal multi-resolution VPMU {comp_stem}.nix (1360x768, 1280x720, 1366x768, 1280x390, 1920x445, etc. via ctrl://VPMU/display?id=0) so VPX 10.9 renders the VPMU display on ScoreView.",
+                )
 
         # PinMAME tables whose .directb2s already renders scores on the backglass still emit a live
         # PinMAME display in VPX 10.9 unless masked by a Picture-only .nix, ScoreViewOutput = 0, or
@@ -2350,6 +2381,7 @@ def scan_109_tables(
             rom_variant_candidates=rom_variant_candidates,
             rom_variant_offer=rom_variant_offer,
             uses_vpinmame=uses_vpinmame,
+            uses_vpmu=uses_vpmu,
             is_native_pupdmd=is_native_pupdmd,
             has_dmd=has_dmd,
             dmd_visible=dmd_visible,
@@ -2878,6 +2910,7 @@ def plan_109_display_actions(
                 else bool(tbl.b2s_self_contained or (tbl.b2s_overlay_state == "native" and dmd_vis != "show"))
             )
         )
+        explicit_override_mode = ov_map.get(tbl.stem.casefold(), "")
         policy = resolve_display_policy(
             pup_screens=ps_real,
             is_native_pupdmd=tbl.is_native_pupdmd,
@@ -2909,7 +2942,78 @@ def plan_109_display_actions(
                 and (not explicit_b2s_native)
                 and is_custom_scoreview_nix(tdir / f"{cstem}.nix")[0]
             ),
+            is_vpmu=(False if (explicit_b2s_overlay or explicit_b2s_native) else tbl.uses_vpmu),
         )
+        if tbl.uses_vpmu and explicit_override_mode not in {"b2s-overlay", "b2s-native", "blank-nodmd", "pup-video"}:
+            if policy.backglass_needs_b2s_priority:
+                _append_ini_merge(
+                    plan,
+                    tdir,
+                    cstem,
+                    "Backglass",
+                    dict(B2S_BACKGLASS_INI_SETTINGS),
+                    "prefer .directb2s on Backglass (PuP Screen 2 has no background media)",
+                )
+            elif policy.backglass_clear_stale_b2s:
+                _append_ini_merge(
+                    plan,
+                    tdir,
+                    cstem,
+                    "Backglass",
+                    dict(PUP_BACKGLASS_INI_CLEANUP),
+                    "clear stale [Backglass] Priority.B2S so PuP-Pack Backglass renders",
+                )
+            nix_p = tdir / f"{cstem}.nix"
+            if nix_p.is_file() and is_custom_scoreview_nix(nix_p)[1] == "VPMU" and not is_migrator_generated_nix(nix_p):
+                pass  # Preserve user's hand-crafted VPMU .nix
+            else:
+                vpmu_nix_bytes = render_vpmu_nix_layout(table_stem=cstem).encode("utf-8")
+                if not nix_p.is_file():
+                    plan.transfers.append(
+                        Transfer(
+                            "CREATE",
+                            None,
+                            nix_p,
+                            "nix",
+                            "Universal multi-resolution VPMU ScoreView layout",
+                            payload=vpmu_nix_bytes,
+                        )
+                    )
+                else:
+                    try:
+                        existing_nix_bytes = nix_p.read_bytes()
+                    except OSError:
+                        existing_nix_bytes = b""
+                    if existing_nix_bytes != vpmu_nix_bytes:
+                        plan.transfers.append(
+                            Transfer(
+                                "UPDATE",
+                                None,
+                                nix_p,
+                                "nix",
+                                "Universal multi-resolution VPMU ScoreView layout",
+                                payload=vpmu_nix_bytes,
+                                already_exists=True,
+                            )
+                        )
+            ini_p = _resolve_companion_file(tdir, cstem, ".ini")
+            if ini_p.is_file():
+                try:
+                    cur_sv = read_ini_values(ini_p).get("scoreview", {})
+                except OSError:
+                    cur_sv = {}
+                if cur_sv.get("priority.b2s") == "40" or cur_sv.get("scoreviewoutput") == "0":
+                    _append_ini_merge(
+                        plan,
+                        tdir,
+                        cstem,
+                        "ScoreView",
+                        dict(NIXIE_SCOREVIEW_INI_SETTINGS),
+                        "Prefer Nixie VPMU layout on ScoreView",
+                    )
+            if plan.transfers or plan.warnings:
+                plans.append(plan)
+            continue
         if explicit_non_b2s and tbl.b2s_fallback_capable:
             from dataclasses import replace as _dc_replace
 

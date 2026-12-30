@@ -269,6 +269,19 @@ SAVEVALUE_RE = re.compile(r"(?i)(?<![\w])(?:SaveValue|LoadValue)\b")
 
 VPINSPA_RE = re.compile(r'(?i)CreateObject\s*\(\s*"VPinSPA\.Controller"\s*\)')
 
+VPMU_RE = re.compile(r'(?i)(?:CreateObject\s*\(\s*"VPMU\.Controller"\s*\)|"\s*(?:spike2|cgc)\.vbs\s*")')
+
+VPMU_DISPLAY_RESOLUTIONS: tuple[tuple[int, int, str], ...] = (
+    (1360, 768, "Stern SPIKE 2 (85:48)"),
+    (1280, 720, "16:9 HD / Spooky / FullHD"),
+    (1366, 768, "1366x768 LCD (683:384)"),
+    (1280, 390, "Pedretti FunHouse 2.0 / Whirlwind Total Chaos"),
+    (1920, 445, "Pedretti TOTAN 2.0"),
+    (1280, 800, "16:10 LCD"),
+    (1024, 600, "1024x600 LCD"),
+    (640, 480, "4:3 LCD / CRT"),
+)
+
 FLEXDMD_RE = re.compile(r'(?i)(?:CreateObject\s*\(\s*"FlexDMD\.FlexDMD"\s*\)|\bFlexDMD\s*\.\s*(?:Run|Init|GameName)\b)')
 
 ULTRADMD_RE = re.compile(r'(?i)(?:CreateObject\s*\(\s*"UltraDMD\.DMDObject"\s*\)|\bLoadUltraDMD\b|\bUltraDMD\s*\.\s*(?:Init|SetProjectFolder)\b)')
@@ -316,6 +329,7 @@ class ScriptInfo:
     uses_vpreg: bool = False
     uses_vpinmame: bool = False
     uses_vpinspa: bool = False
+    uses_vpmu: bool = False
     uses_flex_or_ultradmd: bool = False
 
 

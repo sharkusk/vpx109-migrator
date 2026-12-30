@@ -120,7 +120,7 @@ Not all `.directb2s` files with a `<DMDImage>` behave the same way:
 1. **Type A — Self-contained 3-screen B2S:**
    - Contains `<Score Parent="DMD">` segment/score reels baked into the B2S (e.g., *Taxi*, *FunHouse*, *BK2K*), **or** the table disables virtual DMD (`enabled = false` in `DmdDevice.ini`, e.g., *Centaur*).
    - **Action:** Set `[ScoreView] Priority.B2S = 40` in `<TableName>.ini` (and strip any stale `ScoreViewWnd*` keys). No DMD overlay is needed.
-   - **Colorized alphanumeric/segmented ROMs (Serum `.cROMc`/`.cRZ` or VNI `.pal`/`.vni`, e.g., *Bad Cats*):** In **VPX 10.9.0 RC4 (`60138bc76`)** `plugins/b2s/B2SRenderer.cpp`, `B2SRenderer::RenderScoreView()` draws `<DMDImage>` → bulbs → `RenderScores()` (`<Score Parent="DMD">`) → `RenderDisplays()` (`<DMD Target="ScoreView">`) in sequence on the same ScoreView canvas. When a segmented table has a ROM colorization **and** a full-frame 3-screen `.directb2s` speaker panel, embedding `<DMD Target="ScoreView">` lets B2S render both the panel/segments and the colorized DMD simultaneously (with user-selectable placement), while still allowing an override to Nixie (`.nix` / Global Default via `Priority.Nixie = 40`) or an Animated FullDMD PuP-Pack (`Priority.PUP = 40`). On 2-screen `<Score Parent="Backglass">` tables with a ROM colorization, keep `has_dmd = True` so the colorized DMD renders on ScoreView alongside the Backglass segments.
+   - **Colorized alphanumeric/segmented ROMs (Serum `.cROMc`/`.cRZ` or VNI `.pal`/`.vni`, e.g., *Bad Cats*):** In **Visual Pinball X 10.9.0 Release Candidate 4 (RC4, Windows x64 BGFX, commit `60138bc76`)**, `plugins/b2s/B2SRenderer.cpp` (`B2SRenderer::RenderScoreView()`) draws `<DMDImage>` → bulbs → `RenderScores()` (`<Score Parent="DMD">`) → `RenderDisplays()` (`<DMD Target="ScoreView">`) in sequence on the same ScoreView canvas. When a segmented game has a ROM colorization **and** a full-frame 3-screen `.directb2s` speaker panel, default to B2S (`Priority.B2S = 40`) with an embedded `<DMD Target="ScoreView">` overlay so the colorized DMD renders on ScoreView rather than legacy segmented B2S scores (while still allowing overrides to Nixie via `Priority.Nixie = 40` or an Animated FullDMD PuP-Pack via `Priority.PUP = 40`). On 2-screen `<Score Parent="Backglass">` tables with a ROM colorization, keep DMD rendering enabled so the colorized DMD renders on ScoreView alongside the Backglass segments.
 2. **Type B — Full-frame 3-screen B2S speaker panel expecting a DMD on top:**
    - Has a non-empty Base64 `<DMDImage Value="...">` whose decoded image header (PNG/JPEG/BMP) is at least **`400×200`** with aspect ratio **`≤ 3.0`** (distinguishing full speaker panels like *24*, *Big Bang Bar*, or *Congo* from thin ornamental strips), is **not** a bogus duplicate of `<BackglassImage>`, and is **not** hidden by `<HideB2SDMD>1</HideB2SDMD>` in `B2STableSettings.xml` or superseded by a real ScoreView PuP-Pack.
    - **Action:** Give B2S ownership (`Priority.B2S = 40`) and embed VPX 10.9's native `<Displays>` DMD overlay directly inside the 10.9 `.directb2s` copy.
@@ -153,10 +153,17 @@ VPX 10.9's B2S plugin reads a `<Displays>` block inside `<DirectB2SData>` (befor
   - Visual DMD editors and aspect-locked resize / Auto-Detect tools working in `<DMDImage>` pixel space should preview `<DMDImage>` stretched to the ScoreView monitor's aspect ratio and compensate locked aspect ratios as:
     `canvas_ratio = target_display_ratio * (img_w / img_h) / (display_w / display_h)` (e.g., a visually `4:1` on-screen DMD on an `800×300` image stretched to `1920×1080` is `6:1` in `<DMDImage>` pixels).
 
+### `.B2SPro` & `[Plugin.B2SPro]` (`KWildman69/B2S-Pro-Plugin`)
+When using the drop-in **B2S Pro** plugin (`KWildman69/B2S-Pro-Plugin`) alongside or in place of VPX 10.9's built-in B2S plugin:
+- **File format & 3-step lookup:** `.B2SPro` uses the same `<DirectB2SData>` XML schema as `.directb2s`. B2S Pro never requires mutating `.B2SPro` files directly for ScoreView overlays — instead, it stores `<Displays>` overlays non-destructively in a sidecar `<name>.B2SPro.displays.xml` file and resolves files in 3 steps: `<name>.B2SPro.displays.xml` → `<name>.B2SPro` → `<name>.directb2s`.
+- **Plugin configuration (`[Plugin.B2SPro]`):** `[Plugin.B2SPro]` is a superset of `[Plugin.B2S]`. When B2S Pro is enabled (`[Plugin.B2SPro] Enable = 1`), `[Plugin.B2S]` must be disabled (`Enable = 0`) and its 6 B2S settings (`UsedLEDType`, `AllAnimationSlowDown`, `ShowGrill`, `DualMode`, `UpgradedSegmentRendering`, `AnimationSlowDowns`) must be copied into `[Plugin.B2SPro]` so per-table overrides remain active.
+- **Renderer ID compatibility:** B2S Pro retains the ancillary renderer ID `"B2S"`, so `[ScoreView] Priority.B2S` and `[Backglass] Priority.B2S` continue to work unchanged in both `VPinballX.ini` and `<TableName>.ini`.
+- **Minimum version requirement (`1.9.2+`):** B2S Pro Plugin **`<= 1.9.0`** silently dropped the colorized/upscaled `SBGRA8888` DMD frame format introduced in VPX 10.9 RC2–RC4. **Version `1.9.2+`** is required for colorized (`Serum` / `VNI`) and upscaled DMDs on **Visual Pinball X 10.9.0 Release Candidate 4 (RC4, Windows x64 BGFX, commit `60138bc76`)**.
+
 ### Implementation Recommendations for Tool Authors
 - **Stream-scan `.directb2s` files:** Many 3-screen `.directb2s` files contain 4–15 MB Base64 `<DMDImage>` blobs. Read in overlapping chunks (e.g., 256 KB) or parse only the first ~100 Base64 bytes of `<DMDImage Value="...">` to decode PNG/JPEG/BMP width & height without loading the entire XML DOM.
-- **Respect existing overlays:** If a `.directb2s` or B2SPro file already contains `<DMD ... Target="ScoreView" ...>`, leave it intact.
-- **Never edit shared or 10.8 originals:** Only patch the isolated 10.9 copy (and never hardlink a patched `.directb2s`).
+- **Respect existing overlays:** If a `.directb2s`, `.B2SPro`, or `.B2SPro.displays.xml` file already contains `<DMD ... Target="ScoreView" ...>`, leave it intact.
+- **Never edit shared or 10.8 originals:** Only patch the isolated 10.9 copy (and never hardlink a patched `.directb2s`), and avoid mutating `.B2SPro` files directly by writing overlays to `<name>.B2SPro.displays.xml` instead.
 - **Store a reversible sidecar (e.g. `<TableName>.b2s-overlay.json`):** Recording the original cutout, image dimensions, and inserted XML lets a user cleanly revert to exact original bytes or re-apply (auto-rescaling to new `<DMDImage>` dimensions) after downloading an updated `.directb2s`.
 - **Ignore Popper `Menu` video for gameplay on 3-screen B2S tables:** Many cabinets show an animated FullDMD video while browsing Popper, even for 3-screen B2S tables. That video should only be copied to `medias/(ScoreView)` for VPX's Mini Frontend — not turned into a gameplay FullDMD background that would hide the 3-screen B2S.
 
@@ -170,7 +177,7 @@ Leaving PinUP Popper's `KeepDisplays` cleared on the VPX 10.9 emulator lets VPX 
 *(For developers who specifically need Popper's `KeepDisplays` running behind a shrunk VPX ScoreView window via `ProfileName = _Popper` + dual-aspect `.nix`, see the archived reference in [Dual-Mode Popper KeepDisplays](dual-mode-popper-keepdisplays.md).)*
 
 ### Minimal FullDMD Background PuP-Pack Recipe
-For any VPinMAME table with a looping FullDMD `.mp4` (typically from Popper's `POPMedia\Visual Pinball X\Menu\`), VPX 10.9's built-in PUP plugin can play the video natively behind the live DMD using a minimal 5-file PuP-Pack in `pupvideos\<rom>\` plus `[ScoreView] Priority.PUP = 40` in `<TableName>.ini`:
+For any VPinMAME table with a looping FullDMD `.mp4` (typically sourced exclusively from Popper's `POPMedia\Visual Pinball X\Menu\` with `KeepDisplays=5`, or explicit `FullDMD` / `ScoreView` media — **never** from `POPMedia\DMD`, which holds browsing-only 4:1 attract/high-score clips), VPX 10.9's built-in PUP plugin can play the video natively behind the live DMD using a minimal 5-file PuP-Pack in `pupvideos\<rom>\` plus `[ScoreView] Priority.PUP = 40` in `<TableName>.ini`:
 
 1. **`pupvideos\<rom>\FullDMD\<video>.mp4`** — the looping FullDMD background video.
 2. **`pupvideos\<rom>\screens.pup`** (CRLF CSV):
@@ -240,8 +247,123 @@ When animated `.mp4` decoding isn't wanted (or on non-ROM tables / static PNG ba
    - `Screen` styles: `LCD`, `CRT` (different hardware family check than `DMD`).
    - `SegDisplay` requires explicit segment sources (`ctrl://default/seg?id=0`).
    - `Picture` loads an image path relative to the table folder (e.g., `medias/(Nixie) <Table>.png`).
-5. **Controller source URIs:** `DMD` and `Screen` default to `ctrl://default/display` (`?dmd_only=1` / `?dmd_only=0` filters exist). Explicit plugin URIs such as `ctrl://VPMU/display?id=0` are required for some VPMU tables, and VPMU resource IDs are table-specific (not aspect-ratio codes).
-6. **Popper media selection:** Check Popper's `Emulators.KeepDisplays` and per-game `Games.GKeepDisplays` (`5` maps to `POPMedia\...\Menu\`). Skip browsing-only `DMD` attract videos and tables with `GKeepDisplays = NONE`. Extract a single `.png` frame from `.mp4` via `ffmpeg` (`-ss 1 -vframes 1`) for `medias/(Nixie) <Table>.png`.
+5. **Controller source URIs:** `DMD` and `Screen` default to `ctrl://default/display` (`?dmd_only=1` / `?dmd_only=0` filters exist). Explicit plugin URIs such as `ctrl://VPMU/display?id=0` are required for VPMU tables (see [VPMU Full-ScoreView LCD Layouts](#vpmu-vpmunleashedvpmu-full-scoreview-lcd-layouts--exact-aspect-ratio-matching)), and VPMU resource IDs are display indices (`id=0` primary, `id=1` secondary), not aspect-ratio codes.
+6. **Popper media selection:** Check Popper's `Emulators.KeepDisplays` and per-game `Games.GKeepDisplays` (`5` maps to `POPMedia\...\Menu\`). **`POPMedia\DMD` is browsing-only (4:1 attract / high-score clips) and is NEVER a FullDMD / ScoreView background** — FullDMD / ScoreView backgrounds come exclusively from `POPMedia\Menu` (`KeepDisplays=5`) or `FullDMD` / `ScoreView` media, and tables with `GKeepDisplays = NONE` should be skipped. Extract a single `.png` frame from `.mp4` via `ffmpeg` (`-ss 1 -vframes 1`) for `medias/(Nixie) <Table>.png`.
+
+### VPMU (`VPMUnleashed/vpmu`) Full-ScoreView LCD Layouts & Exact Aspect-Ratio Matching
+Modern ROM/emulator tables powered by **`VPMU`** (`CreateObject("VPMU.Controller")`, `spike2.vbs`, `cgc.vbs`) — including Stern SPIKE 2, Spooky, Chicago Gaming, Pedretti Gaming, American Pinball, Dutch Pinball, Barrels of Fun, and Pinball Brothers — expose their full LCD video feeds via `Src: ctrl://VPMU/display?id=0` (and `ctrl://VPMU/display?id=1` for secondary screens such as toppers or aprons).
+
+Verified in **Visual Pinball X 10.9.0 Release Candidate 4 (RC4, Windows x64 BGFX, commit `60138bc76`, `plugins/nixie/Nixie.cpp`)**:
+- **Exact integer aspect-ratio check:** `Nixie.cpp` tests every `- Screen:` visual against the live controller source using exact cross-multiplication with zero tolerance:
+  ```cpp
+  display.source->width * visual.displaySize.y == visual.displaySize.x * display.source->height
+  ```
+  If the integer products differ by even a small amount, `unmatchedVisuals` increments and that entire `- ScoreView` block is discarded:
+  - **`1280×720`** (e.g., Spooky / *Evil Dead*) and **`1920×1080`** match VPX's built-in `lay16x9-lcd.nix` (`Size: [16, 9]`), because `1280 * 9 == 16 * 720` (`11520 == 11520`).
+  - **Stern SPIKE 2 (`1360×768`) FAILS `Size: [16, 9]`**, because `1360 * 9 = 12240 != 16 * 768 = 12288` (its exact reduced integer ratio is `85:48`). Unless a `- ScoreView` block explicitly specifies `Size: [1360, 768]` (or `[85, 48]`), ScoreView stays completely blank.
+  - **Other observed VPMU display resolutions:** `1366×768` (`683:384`), Pedretti *FunHouse 2.0* / *Whirlwind Total Chaos* (`1280×390`), Pedretti *Tales of the Arabian Nights 2.0* (`1920×445`), `1280×800`, `1024×600`, and `640×480`.
+- **Universal multi-resolution VPMU `.nix`:** Because `Nixie.cpp` natively evaluates multiple `- ScoreView` sections in a single `.nix` file and selects the block with `unmatchedVisuals == 0` and the highest `matchedVisuals`, a single `.nix` file can declare all known VPMU resolutions so Nixie automatically selects whichever display resolution the ROM emits at runtime:
+
+```yaml
+- ScoreView
+	Width: 1920
+	Height: 1080
+	Fit: Contain
+
+	Visuals:
+		- Screen:
+			Rect: [0, 0, 1920, 1080]
+			Style: LCD
+			Src: ctrl://VPMU/display?id=0
+			Size: [1360, 768]
+
+- ScoreView
+	Width: 1920
+	Height: 1080
+	Fit: Contain
+
+	Visuals:
+		- Screen:
+			Rect: [0, 0, 1920, 1080]
+			Style: LCD
+			Src: ctrl://VPMU/display?id=0
+			Size: [1366, 768]
+
+- ScoreView
+	Width: 1920
+	Height: 1080
+	Fit: Contain
+
+	Visuals:
+		- Screen:
+			Rect: [0, 0, 1920, 1080]
+			Style: LCD
+			Src: ctrl://VPMU/display?id=0
+			Size: [16, 9]
+
+- ScoreView
+	Width: 1920
+	Height: 1080
+	Fit: Contain
+
+	Visuals:
+		- Screen:
+			Rect: [0, 0, 1920, 1080]
+			Style: LCD
+			Src: ctrl://VPMU/display?id=0
+			Size: [1280, 390]
+
+- ScoreView
+	Width: 1920
+	Height: 1080
+	Fit: Contain
+
+	Visuals:
+		- Screen:
+			Rect: [0, 0, 1920, 1080]
+			Style: LCD
+			Src: ctrl://VPMU/display?id=0
+			Size: [1920, 445]
+
+- ScoreView
+	Width: 1920
+	Height: 1080
+	Fit: Contain
+
+	Visuals:
+		- Screen:
+			Rect: [0, 0, 1920, 1080]
+			Style: LCD
+			Src: ctrl://VPMU/display?id=0
+			Size: [1280, 800]
+
+- ScoreView
+	Width: 1920
+	Height: 1080
+	Fit: Contain
+
+	Visuals:
+		- Screen:
+			Rect: [0, 0, 1920, 1080]
+			Style: LCD
+			Src: ctrl://VPMU/display?id=0
+			Size: [1024, 600]
+
+- ScoreView
+	Width: 1920
+	Height: 1080
+	Fit: Contain
+
+	Visuals:
+		- Screen:
+			Rect: [0, 0, 1920, 1080]
+			Style: LCD
+			Src: ctrl://VPMU/display?id=0
+			Size: [640, 480]
+```
+
+- **`EnsureLayouts` lookup chain caveat:** `NixiePlugin.cpp` resolves layouts in 4 tiers (`<vpx_stem>.nix` → `<folder_name>.nix` → `[Plugin.Nixie] LayoutFolder` → built-in `plugins/nixie/layouts/`) and **stops at the first tier providing *any* `- ScoreView` block**. Any custom `LayoutFolder` or per-table `.nix` that overrides `ScoreView` must therefore include the VPMU `- ScoreView` blocks (if VPMU tables rely on that tier), because VPX will not fall through to built-in `plugins/nixie/layouts/lay16x9-lcd.nix`.
+- **Do not assign `[ScoreView] Priority.B2S = 40` to VPMU tables:** Even when a VPMU table has a 3-screen `.directb2s`, giving B2S ScoreView priority causes B2S to take over the `ScoreView` window and cover the VPMU LCD. Leave `Nixie` as the highest ScoreView priority (`Priority.Nixie = 40` or global `Priority.Nixie = 30 > Priority.B2S = 20`).
 
 ### Centralized Default Layouts via `[Plugin.Nixie] LayoutFolder` (VPX 10.9.0 RC4)
 Verified directly in **Visual Pinball X 10.9.0 RC4** (`60138bc76`, `plugins/nixie/NixiePlugin.cpp` & `plugins/nixie/Nixie.cpp`): VPX 10.9 natively supports a **single global Nixie folder** so cabinets do not need to duplicate default `.nix` and PNG artwork into dozens of table folders:
@@ -388,4 +510,7 @@ When adding a dedicated `"Visual Pinball X 10.9"` emulator alongside 10.8 in `PU
 - **Share `POPMedia`:** Point the 10.9 emulator's `DirMedia` at the existing `POPMedia\Visual Pinball X` folder so no wheel/playfield/backglass/FullDMD media is duplicated.
 - **Subfolder scanning & `GameFileName`:** Enable subfolder scanning (`DirGames` = `10.9\Tables`) and store `GameFileName` as `<TableFolder>\<TableName>.vpx`, clearing legacy 10.8 `ALTEXE` values.
 - **Clear `KeepDisplays` on 10.9** (both emulator-level and cloned game-level) so VPX 10.9 drives ScoreView natively.
+- **FullDMD / ScoreView media boundary:** `POPMedia\DMD` holds browsing-only 4:1 attract / high-score clips and is **never** a FullDMD / ScoreView gameplay background. FullDMD / ScoreView backgrounds come exclusively from `POPMedia\Menu` (Popper `KeepDisplays=5`) or explicit `FullDMD` / `ScoreView` media.
+- **Popper `[ALTMODE]` / PuP-Off launches via `-TableIni`:** In **Visual Pinball X 10.9.0 Release Candidate 4 (RC4, Windows x64 BGFX, commit `60138bc76`)**, there is no `-c` CLI flag (unknown flags abort launch immediately). To support Popper `[ALTMODE] = backglass` (or any PuP-Off launch), copy the table's `<TableName>.ini` (when present) to a temporary `.ini`, set `[Plugin.PUP] Enable = 0`, and launch with `-TableIni "<temp.ini>"`. Because `-TableIni` overrides global and per-table INI layers, PuP disables cleanly while Nixie or B2S fallback (`Priority.B2S = 35` / `Priority.Nixie = 35` or global `Priority.Nixie = 30`) takes over ScoreView automatically.
+- **Windows Direct-Launch SDL3 Focus & Analog Plunger Quirk:** Verified in **Visual Pinball X 10.9.0 Release Candidate 4 (RC4, Windows x64 BGFX, commit `60138bc76`)**, `main.cpp` sets `SDL_HINT_WINDOWS_RAW_KEYBOARD = 1` (so keyboard buttons work even without OS window focus) but does **not** set `SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS`. Consequently, if `VPinballX_BGFX64.exe` is spawned from a background launcher or helper process without explicitly granting foreground focus to the `"Visual Pinball Player"` window, SDL3 silently ignores analog plunger / joystick axis events until the user Alt-Tabs to VPX. Frontends and launch wrappers should explicitly bring `"Visual Pinball Player"` to the foreground (`SetForegroundWindow` / `AttachThreadInput`) after launch.
 - **Metadata continuity:** Clone `GamesExtra` notes and manual playlist memberships (`PlayListDetails`), and merge 10.8 play counts / `HighScores` if retiring a 10.8 entry later.
