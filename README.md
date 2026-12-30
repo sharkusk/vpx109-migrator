@@ -2,9 +2,9 @@
 
 # VPX 10.9 Cabinet Migrator
 
-Migrate a legacy **Visual Pinball X (≤ 10.8) + PinUP Popper** cabinet into **VPX 10.9's per-table folder layout** — via a browser UI or CLI, with no external dependencies *(tested against **Visual Pinball X 10.9.0 RC4**)*.
+Migrate a legacy **Visual Pinball X (≤ 10.8) + PinUP Popper** cabinet into **VPX 10.9's per-table folder layout** — via a browser UI or CLI, with no external dependencies *(tested against **Visual Pinball X 10.9.0 Release Candidate 4 (RC4, Windows x64 BGFX, commit `60138bc76`)**)*.
 
-[Quick Start](#-quick-start) · [New in v1.2.0](#-new-in-v120) · [Coming in v1.2.1](#-coming-in-v121) · [Video Demo](#-video-demo) · [Features](#-features) · [CLI Reference](#-cli-reference) · [After Migrating](#-after-migrating) · [Technical Docs](#-technical-docs)
+[Quick Start](#-quick-start) · [New in v1.3.0](#-new-in-v130) · [Video Demo](#-video-demo) · [Features](#-features) · [CLI Reference](#-cli-reference) · [After Migrating](#-after-migrating) · [Technical Docs](#-technical-docs)
 
 ---
 
@@ -14,10 +14,10 @@ Migrate a legacy **Visual Pinball X (≤ 10.8) + PinUP Popper** cabinet into **V
 
 ### Windows (No Python Required)
 1. Download a Windows portable ZIP from [Releases](https://github.com/sharkusk/vpx109-migrator/releases):
-   - **`vpx109-migrator-*-win64-portable.zip`** (~11 MB — uses Popper's `ffmpeg.exe` if present).
-   - **`vpx109-migrator-*-win64-portable-ffmpeg.zip`** (includes `ffmpeg.exe` for `.mp4` → `.png` static FullDMD frame extraction).
+   - **`vpx109-migrator-*-win64-portable-ffmpeg.zip`** *(Recommended)* — Self-contained Python + FFmpeg + 7-Zip + Popper AltMode launch script.
+   - **`vpx109-migrator-*-win64-portable.zip`** (~13 MB — Python + 7-Zip + Popper AltMode script; uses Popper's `ffmpeg.exe` if present).
 2. Extract anywhere and double-click **`run_migrator_ui.bat`**.
-3. Click **Auto-Discover** → **Scan Cabinet** → review → **Migrate Selected Tables**.
+3. Configure your paths in **Settings** (or click **Auto-Discover**) → **Migrate**, **Manage 10.9**, or **Install / VPS**. Future updates are 1-click right inside the Web UI.
 
 ### macOS / Linux / Existing Python 3.9+
 ```bash
@@ -30,13 +30,30 @@ python3 migrate_vpx109.py         # Guided terminal wizard (or run_migrator.bat)
 
 ---
 
-## ✨ New in v1.2.0
+## ✨ New in v1.3.0
+
+- **Install / VPS Tab & Dual-Level VPS-DB Update Tracker:** Browse, search, and sort the Virtual Pinball Spreadsheet catalog, track both your installed author release (`Update`) and newer alternate author rebuilds (`Newer Alt`), auto-highlight the best release using **`.vpx`-prioritized author matching** + `version >= installed` ranking, auto-fill **Installed Date** by source priority with 1-click chips, and choose exactly which VPS metadata categories to import.
+- **Guided Table Installer & Upgrader (with Auto VPU-Patching & Multi-Variant Picker):** Drop `.zip` / `.7z` / `.rar` (bundled 7-Zip) or loose table/backglass/ROM/PuP/AltSound/`.dif` files to install or upgrade tables in-place (archiving old `.vpx` files outside `Tables/`), apply VPU `.dif` patches automatically, pick between multi-variant backglasses/tables (or auto-keep script-selected multi-backglass packs like *Galactic Tank Force* with original filenames), preserve `.nix`-referenced artwork (*Pulp Fiction SE*), preserve color/variant ROM aliases (`pinmame/alias.txt` + auto-renaming aliased `pupvideos/<rom>/` packs), and optionally archive or delete imported source files after install.
+- **Two-Way Media Sync & Hardlink Media Mode:** Bidirectionally sync artwork between PinUP Popper (`POPMedia`) and VPX 10.9 (`medias/`) with async scan progress, clickable status filters (`Conflicts`, `Missing`, etc.), optional same-size CRC32 comparison, and same-drive NTFS hardlink support (`hardlink_media`) with hardlink deduplication.
+- **Full VPMU & `.B2SPro` Support:** Automatic VPMU detection (`.vpx` script, VPS-DB, `.nix`) with universal multi-resolution VPMU `.nix` generation (`1360×768`, `1280×720`, `1280×390`, `1920×445`, etc.) + full `.B2SPro` / `[Plugin.B2SPro]` DMD overlay & INI mirroring support (with `VPinballX.ini` health check for B2S Pro Plugin ≥ `1.9.2`).
+- **Complete Manage 10.9 Table Lifecycle:**
+  - **▶ Play in VPX 10.9** (normal & **PuP Off** test launches, with Windows `SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS=1` + foreground focus helper for analog plungers).
+  - **Single & Bulk Folder Rename / Library Sort / Normalize:** One-click Inspector **Rename**, bulk **Library Sort** (`"The X"` → `"X, The"`), **Strict A–Z**, and **Normalize to `Title (Manufacturer Year)`** with collision-safe `[Variant]` naming across folders, `medias/`, `POPMedia`, `.info`, and `PUPDatabase.db`.
+  - **Basic `.info` & Popper DB Editor + All-Sources Table Metadata Viewer:** Edit 14 metadata fields across both `<Table>.info` and `PUPDatabase.db` while preserving VPX-managed `[VPX]` settings and VPS tracking.
+  - **Table Delete, Reversible Trash & Restore:** Move deleted 10.9 tables + unshared `POPMedia` + Popper DB rows to `_deleted_from_109/` (with 1-click Restore and automatic protection for `POPMedia` still shared with 10.8) or Permanently Delete.
+  - **Unified Settings Tab & Built-In Auto-Updater:** Consolidated Settings tab with INI persistence and a built-in GitHub Releases auto-updater (~680 KB scripts-only updates with SHA-256 verification, automatic backup/restart, and opt-in Release Candidate channel toggle).
+  - **Fast Incremental Manage 10.9 Scanning & Upgrade-Safe 10.8 Retirement:** Cached incremental scans, scrubbed table names in the Manage 10.9 list, and support for retiring 10.8 tables even after upgrading or renaming them in 10.9.
+
+<details>
+<summary><strong>Previous Release Highlights (v1.2.0)</strong></summary>
 
 - **Manage 10.9 Tab (Split-Pane Table Manager):** Manage `10.9\Tables\` directly with no 10.8 install required — scan existing or brand-new 10.9 tables, filter by status (`Attention`, `PuP`, `B2S`, `FullDMD`, `Global Default`, `No-DMD`, `.pac`), inspect live previews for every ScoreView mode (including read-only 3-screen B2S Native & Global Default previews), toggle **Show / Hide DMD on ScoreView**, and run 1-click or batch repairs.
 - **Visual ScoreView DMD Position Editor & Auto-Detect Cutout:** Drag, resize, or click **Auto-Detect Cutout** directly over your table's live `.nix` artwork, 3-screen `.directb2s` speaker panel (with automatic ScoreView display-stretch aspect compensation), or PuP-Pack video frame — with `4:1` / `8:1` / `3:1` / `Free` aspect locks, saved custom cabinet presets, and preserved multi-target drafts across `PuP` / `B2S` / `.nix` tabs.
 - **Dual-State ScoreView (`PuP ON` / `PuP OFF`) & AltMode Launch Script:** Configure both primary (`PuP ON`) and fallback (`PuP OFF` / Backglass mode) ScoreView renderers per table (`Priority.PUP = 40` with automatic B2S / `.nix` / Global Default fallback at `35`), paired with `scripts/vpx109_altmode_launch.bat` using VPX 10.9 RC4's `-TableIni` flag so Popper AltMode launches cleanly override both global and per-table `[Plugin.PUP]`.
 - **Centralized Global Default Backgrounds (`[Plugin.Nixie] LayoutFolder`):** Configure shared **With-DMD** (`default-dmd.nix`) and **Without-DMD** (`default_nodmd.*`) fallback backgrounds once for tables without their own ScoreView artwork — without affecting VPX 10.9's Table Browser previews.
 - **Smarter 3-Screen B2S & Classic Table Detection:** Automatically detects duplicate `<BackglassImage>`/`<DMDImage>` files (*Aerosmith*), non-full-frame 3-screen B2S panels (*El Dorado*), and PinMAME tables whose backglass already renders scores (*Firepower*) so redundant DMDs stay cleanly hidden.
+
+</details>
 
 <details>
 <summary><strong>Previous Release Highlights (v1.1.0)</strong></summary>
@@ -49,9 +66,9 @@ python3 migrate_vpx109.py         # Guided terminal wizard (or run_migrator.bat)
 
 </details>
 
-### 🚧 Coming in v1.2.1
+### 🚧 Planned Next
 
-- **Single-Screen Desktop View:** Complete single-monitor desktop display configuration and Manage 10.9 desktop view (2-screen cabinet support planned for a subsequent release).
+- **Single-Screen Desktop View & 2-Screen Cabinet Profile:** Complete single-monitor desktop and 2-screen cabinet display configuration.
 
 ---
 
