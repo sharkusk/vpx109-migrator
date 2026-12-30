@@ -120,6 +120,7 @@ from .scoreview import (
     ini_needs_b2s_backglass_fix,
     ini_needs_b2s_scoreview_fix,
     ini_needs_pup_scoreview_fix,
+    is_custom_scoreview_nix,
     is_fullframe_b2s_dmd_image,
     is_migrator_generated_displays_pup,
     is_migrator_generated_nix,
@@ -151,6 +152,7 @@ _NIX_BG_SOURCE_RE = re.compile(r"(?im)^\s*#\s*bg-source\s*:\s*([A-Za-z0-9_-]+)\s
 _NIX_DMD_RECT_HDR_RE = re.compile(r"(?im)^\s*#\s*dmd-rect\s*:\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*$")
 _NIX_HAS_PICTURE_RE = re.compile(r"(?im)^\s*-\s*Picture\s*:")
 _NIX_HAS_DMD_RE = re.compile(r"(?im)^\s*-\s*DMD\s*:")
+_NIX_HAS_SCREEN_RE = re.compile(r"(?im)^\s*-\s*Screen\s*:")
 
 
 def _read_nix_meta(nix_path: Path) -> tuple[bool, bool, str]:
@@ -161,7 +163,7 @@ def _read_nix_meta(nix_path: Path) -> tuple[bool, bool, str]:
         text = read_text(nix_path)
     except OSError:
         return False, False, ""
-    has_dmd = bool(_NIX_HAS_DMD_RE.search(text))
+    has_dmd = bool(_NIX_HAS_DMD_RE.search(text) or _NIX_HAS_SCREEN_RE.search(text))
     has_pic = bool(_NIX_HAS_PICTURE_RE.search(text))
     m_src = _NIX_BG_SOURCE_RE.search(text)
     bg_src = m_src.group(1).strip().casefold() if m_src else ("table" if has_pic else "plain-dmd")
@@ -329,7 +331,7 @@ def _read_pup_dmd_rect(pup_dir: Path, cw: int, ch: int) -> tuple[int, int, int, 
 
 SCAN_META_CACHE_SCHEMA = 1
 SCAN_META_CACHE_FILENAME = "scan_meta_cache.json"
-SCAN_SNAPSHOT_CACHE_SCHEMA = 2
+SCAN_SNAPSHOT_CACHE_SCHEMA = 3
 SCAN_SNAPSHOT_CACHE_FILENAME = "scan_snapshot_cache.json"
 _PUP_FP_CONTROL_FILES = (
     "screens.pup",
@@ -1619,11 +1621,14 @@ def scan_109_tables(
         nix_has_dmd: bool | None = None
         nix_has_pic = False
         nix_bg_source = ""
+        has_custom_sv_nix = False
+        custom_nix_kind = ""
         if has_nix:
             nhd, nhp, nsrc = _read_nix_meta(nix_path)
             nix_has_dmd = nhd
             nix_has_pic = nhp
             nix_bg_source = nsrc
+            has_custom_sv_nix, custom_nix_kind = is_custom_scoreview_nix(nix_path)
         info_path = _resolve_companion_file(table_dir, stem, ".info", dir_files=dir_files)
         has_info = info_path.name.casefold() in dir_files
         info_meta = read_info_vps_fields(info_path) if has_info else {}
@@ -1863,6 +1868,7 @@ def scan_109_tables(
                     b2s_dmd_rect = _read_b2s_dmd_rect(b2s_path)
                 b2s_scoreview_claimed = bool(
                     (not pup_claims_scoreview)
+                    and (not has_custom_sv_nix or sv_has_b2s_prio)
                     and (
                         has_tail_ov
                         or has_dmd_scores
@@ -1946,6 +1952,7 @@ def scan_109_tables(
             has_dmd=has_dmd,
             has_table_media=bg_media is not None,
             has_global_dmd_default=global_dmd_active,
+            custom_nix_scoreview=has_custom_sv_nix,
         )
         b2s_fb_capable = bool(
             b2s_path is not None
@@ -2124,7 +2131,16 @@ def scan_109_tables(
         elif pup_dir is not None and pup_is_generated:
             scoreview_mode = "pup-video"
         elif has_nix:
-            if not nix_has_pic and nix_has_dmd:
+            if has_custom_sv_nix:
+                scoreview_mode = "nix"
+                if custom_nix_kind == "VPMU":
+                    notes.append(
+                        f"VPMU plugin ScoreView layout ({nix_path.name} via ctrl://VPMU; "
+                        "uses full ScoreView automatically — 3-screen B2S Priority.B2S not needed)"
+                    )
+                else:
+                    notes.append(f"Custom Nixie ScoreView layout ({nix_path.name})")
+            elif not nix_has_pic and nix_has_dmd:
                 scoreview_mode = "plain-dmd"
             elif nix_has_dmd is False and nix_bg_source == "default-nodmd":
                 scoreview_mode = "global-default-nodmd"
@@ -2888,6 +2904,11 @@ def plan_109_display_actions(
             has_dmd=eff_has_dmd,
             has_table_media=tbl.bg_media is not None,
             has_global_dmd_default=global_dmd_active,
+            custom_nix_scoreview=(
+                (not explicit_b2s_overlay)
+                and (not explicit_b2s_native)
+                and is_custom_scoreview_nix(tdir / f"{cstem}.nix")[0]
+            ),
         )
         if explicit_non_b2s and tbl.b2s_fallback_capable:
             from dataclasses import replace as _dc_replace

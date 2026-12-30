@@ -73,6 +73,7 @@ from .scoreview import (
     ini_needs_b2s_scoreview_fix,
     ini_needs_nixie_scoreview_fix,
     ini_needs_pup_scoreview_fix,
+    is_custom_scoreview_nix,
     is_fullframe_b2s_dmd_image,
     is_native_pupdmd_script,
     plan_scoreview_setup,
@@ -1137,6 +1138,10 @@ def _table_file_transfers(
         suf = cabinet.default_nodmd_bg.suffix.casefold()
         img_ext = suf if suf in NIX_IMAGE_EXT else ".png"
         default_nodmd_img_dest = cabinet.nixie_layout_folder / f"{DEFAULT_NODMD_IMG_STEM}{img_ext}"
+    has_custom_sv_nix = bool(
+        is_custom_scoreview_nix(plan.vpx.parent / f"{plan.stem}.nix")[0]
+        or is_custom_scoreview_nix(dest / f"{plan.stem}.nix")[0]
+    )
     policy = resolve_display_policy(
         pup_screens=pup_screens,
         is_native_pupdmd=is_pupdmd_table,
@@ -1152,6 +1157,7 @@ def _table_file_transfers(
         has_dmd=has_dmd,
         has_table_media=bool(table_static_img or table_video_bg or existing_nix_bg_rel),
         has_global_dmd_default=has_global_dmd_default,
+        custom_nix_scoreview=has_custom_sv_nix,
     )
 
     use_pup_scoreview = (not is_desktop) and policy.use_pup_scoreview

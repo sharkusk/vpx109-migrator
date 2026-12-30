@@ -7150,5 +7150,33 @@ def run_self_test() -> int:
             assert m109_bg_tbls["RealMenuTable"].bg_media is not None, m109_bg_tbls["RealMenuTable"]
             assert m109_bg_tbls["RealMenuTable"].bg_media.parent.name == "Menu"
             assert m109_bg_tbls["RealMenuTable"].bg_media_source == "popmedia"
+
+            # 38. VPMU custom ScoreView .nix alongside 3-screen .directb2s (e.g. Godzilla Pro Stern 2021):
+            #     must NOT be flagged as "3-screen B2S ScoreView missing Priority.B2S = 40"
+            gz_dir = dmd_bg_dest / "Godzilla Pro (Stern 2021)"
+            gz_dir.mkdir(parents=True)
+            (gz_dir / "Godzilla Pro (Stern 2021) VR v1.2.vpx").write_bytes(
+                build_compound_file({"GameStg": {"GameData": b'Const cGameName = "gz_pro"\n'}})
+            )
+            (gz_dir / "Godzilla Pro (Stern 2021) VR v1.2.directb2s").write_text(
+                space_b2s.read_text(encoding="utf-8"), encoding="utf-8"
+            )
+            (gz_dir / "Godzilla Pro (Stern 2021) VR v1.2.nix").write_text(
+                "- ScoreView\n"
+                "    Width: 1360\n"
+                "    Height: 768\n"
+                "    Fit: Contain\n"
+                "    Visuals:\n"
+                "        - Screen:\n"
+                "            Rect: [0,0,1360,768]\n"
+                "            Style: LCD\n"
+                "            Size: [1360, 768]\n"
+                "            Src: ctrl://VPMU/display?id=0\n",
+                encoding="utf-8",
+            )
+            gz_st = scan_109_tables(dmd_bg_dest, m109_bg_ctx, only=["Godzilla Pro (Stern 2021)"])[0]
+            assert gz_st.scoreview_mode == "nix", gz_st
+            assert gz_st.needs_attention is False, (gz_st.attention_reason, gz_st.fix_details)
+            assert any("VPMU" in n for n in gz_st.notes), gz_st.notes
     print("self-test passed")
     return 0

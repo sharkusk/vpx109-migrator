@@ -233,6 +233,32 @@ def is_migrator_generated_nix(nix_path: Path) -> bool:
         return False
 
 
+_CUSTOM_NIX_SV_RE = re.compile(r"(?im)^\s*(?:-\s*ScoreView\b|ScoreView\s*:)")
+_CUSTOM_NIX_VISUAL_RE = re.compile(r"(?im)^\s*(?:-\s*(?:Screen|DMD|Picture)\s*:|Src\s*:)")
+
+
+def is_custom_scoreview_nix(nix_path: Path) -> tuple[bool, str]:
+    """Return ``(is_custom_scoreview, kind)`` for a user/plugin-authored ``.nix`` layout.
+
+    Detects custom Nixie layouts (such as VPMU full-ScoreView LCD layouts using
+    ``Src: ctrl://VPMU/display?id=0``) so 3-screen ``.directb2s`` backglasses do not
+    falsely override them with ``Priority.B2S = 40``.
+    """
+    if not nix_path.is_file() or is_migrator_generated_nix(nix_path):
+        return False, ""
+    try:
+        text = read_text(nix_path)
+    except OSError:
+        return False, ""
+    if not _CUSTOM_NIX_SV_RE.search(text):
+        return False, ""
+    if "ctrl://vpmu" in text.casefold():
+        return True, "VPMU"
+    if _CUSTOM_NIX_VISUAL_RE.search(text):
+        return True, "Custom Nixie"
+    return False, ""
+
+
 def ini_needs_b2s_scoreview_fix(ini_path: Path) -> bool:
     """Return True when ``<TableName>.ini`` is missing or lacks ``Priority.B2S=40`` / has stale PuP/Nixie/windowed keys."""
     if not ini_path.is_file():
@@ -365,6 +391,7 @@ def resolve_display_policy(
     has_dmd: bool = True,
     has_table_media: bool = False,
     has_global_dmd_default: bool = False,
+    custom_nix_scoreview: bool = False,
 ) -> DisplayPolicy:
     """Compute Backglass and ScoreView ownership using one shared rule set.
 
@@ -390,6 +417,7 @@ def resolve_display_policy(
     is_fullframe = is_fullframe_b2s_dmd_image(b2s_dmd_img_size)
     b2s_type_b_fullframe = bool(
         (not use_pup_scoreview)
+        and (not custom_nix_scoreview)
         and has_b2s
         and b2s_has_3rd_dmd
         and not b2s_self_contained_dmd
@@ -404,7 +432,8 @@ def resolve_display_policy(
         and (
             b2s_scoreview_claimed
             or (
-                b2s_has_3rd_dmd
+                (not custom_nix_scoreview)
+                and b2s_has_3rd_dmd
                 and not scoreview_disabled
                 and (b2s_self_contained_dmd or b2s_type_b_fullframe or dmd_disabled)
             )
