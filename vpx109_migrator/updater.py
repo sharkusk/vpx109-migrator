@@ -139,9 +139,31 @@ def is_prerelease_version(version: str) -> bool:
 
 
 def default_update_stable_only(current_version: str = __version__) -> bool:
-    """Return ``False`` on pre-release builds so RC users keep receiving RC updates."""
+    """Return ``True`` so updates default to stable releases (opt-in to RCs)."""
 
-    return not is_prerelease_version(current_version)
+    return True
+
+
+def default_update_include_prereleases() -> bool:
+    """Return ``False`` so Release Candidates / pre-releases require explicit opt-in."""
+
+    return False
+
+
+def _resolve_prerelease_flags(
+    *,
+    stable_only: bool | None = None,
+    include_prereleases: bool | None = None,
+) -> tuple[bool, bool]:
+    """Resolve ``(include_prereleases, stable_only)`` defaulting to stable-only."""
+
+    if include_prereleases is not None:
+        eff_include = bool(include_prereleases)
+    elif stable_only is not None:
+        eff_include = not bool(stable_only)
+    else:
+        eff_include = default_update_include_prereleases()
+    return eff_include, (not eff_include)
 
 
 def parse_semver(version: str) -> tuple[int, int, int, int, int, int, str]:
@@ -251,11 +273,16 @@ def select_latest_release(
     releases: Sequence[dict[str, Any]],
     *,
     current_version: str = __version__,
-    stable_only: bool = True,
+    stable_only: bool | None = None,
+    include_prereleases: bool | None = None,
     app_root: Path | None = None,
 ) -> dict[str, Any]:
     """Choose the newest eligible release from GitHub Releases API records."""
 
+    eff_include, eff_stable_only = _resolve_prerelease_flags(
+        stable_only=stable_only,
+        include_prereleases=include_prereleases,
+    )
     git_repo = is_git_checkout(app_root)
     checked_at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
@@ -272,7 +299,7 @@ def select_latest_release(
         if semver[:3] == (0, 0, 0):
             continue
         rel_is_pre = bool(rel.get("prerelease")) or is_prerelease_version(tag_name)
-        if stable_only and rel_is_pre:
+        if eff_stable_only and rel_is_pre:
             continue
         eligible.append((semver, rel))
 
@@ -280,7 +307,8 @@ def select_latest_release(
         return {
             "ok": True,
             "current_version": current_version,
-            "stable_only": bool(stable_only),
+            "include_prereleases": eff_include,
+            "stable_only": eff_stable_only,
             "update_available": False,
             "latest_version": "",
             "latest_tag": "",
@@ -309,7 +337,8 @@ def select_latest_release(
     return {
         "ok": True,
         "current_version": current_version,
-        "stable_only": bool(stable_only),
+        "include_prereleases": eff_include,
+        "stable_only": eff_stable_only,
         "update_available": update_available,
         "latest_version": latest_version,
         "latest_tag": latest_tag,
@@ -329,13 +358,18 @@ def select_latest_release(
 def check_for_updates(
     *,
     current_version: str = __version__,
-    stable_only: bool = True,
+    stable_only: bool | None = None,
+    include_prereleases: bool | None = None,
     app_root: Path | None = None,
     timeout: float = 12.0,
     api_url: str = GITHUB_RELEASES_API,
 ) -> dict[str, Any]:
     """Query GitHub Releases and return the update status dictionary."""
 
+    eff_include, eff_stable_only = _resolve_prerelease_flags(
+        stable_only=stable_only,
+        include_prereleases=include_prereleases,
+    )
     req = urllib.request.Request(
         api_url,
         headers={
@@ -356,7 +390,8 @@ def check_for_updates(
     return select_latest_release(
         releases,
         current_version=current_version,
-        stable_only=stable_only,
+        stable_only=eff_stable_only,
+        include_prereleases=eff_include,
         app_root=app_root,
     )
 

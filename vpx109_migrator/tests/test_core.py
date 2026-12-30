@@ -266,6 +266,8 @@ from ..script_parser import (
 )
 from ..updater import (
     apply_staged_update,
+    default_update_include_prereleases,
+    default_update_stable_only,
     download_and_stage_update,
     is_newer_version,
     select_latest_release,
@@ -8110,7 +8112,10 @@ def run_self_test() -> int:
     assert rank_43c["best_file_id"] == "tf_jp", rank_43c
 
     # 44. Built-in Auto-Updater (updater.py) + INI persistence
-    # 44a. Semver & channel selection (stable_only=True vs False)
+    # 44a. Semver & channel selection (opt-in include_prereleases=True vs default False / stable-only)
+    assert default_update_include_prereleases() is False
+    assert default_update_stable_only("1.3.0") is True
+    assert default_update_stable_only("1.3.0-rc14") is True
     assert is_newer_version("1.3.0", "1.3.0-rc14") is True
     assert is_newer_version("1.3.0-rc15", "1.3.0-rc14") is True
     assert is_newer_version("1.3.0-rc2", "1.3.0-rc14") is False
@@ -8231,12 +8236,24 @@ def run_self_test() -> int:
                 ],
             }
         ]
+        sel_default_stable = select_latest_release(
+            releases_with_next_rc,
+            current_version="1.3.0-rc14",
+            app_root=non_git_root,
+        )
+        assert sel_default_stable["include_prereleases"] is False, sel_default_stable
+        assert sel_default_stable["stable_only"] is True, sel_default_stable
+        assert sel_default_stable["latest_version"] == "1.3.0", sel_default_stable
+        assert sel_default_stable["is_prerelease"] is False, sel_default_stable
+
         sel_stable_only = select_latest_release(
             releases_with_next_rc,
             current_version="1.3.0-rc14",
             stable_only=True,
             app_root=non_git_root,
         )
+        assert sel_stable_only["include_prereleases"] is False, sel_stable_only
+        assert sel_stable_only["stable_only"] is True, sel_stable_only
         assert sel_stable_only["latest_version"] == "1.3.0", sel_stable_only
         assert sel_stable_only["is_prerelease"] is False, sel_stable_only
         assert sel_stable_only["update_available"] is True, sel_stable_only
@@ -8245,9 +8262,11 @@ def run_self_test() -> int:
         sel_allow_rc = select_latest_release(
             releases_with_next_rc,
             current_version="1.3.0-rc14",
-            stable_only=False,
+            include_prereleases=True,
             app_root=non_git_root,
         )
+        assert sel_allow_rc["include_prereleases"] is True, sel_allow_rc
+        assert sel_allow_rc["stable_only"] is False, sel_allow_rc
         assert sel_allow_rc["latest_version"] == "1.3.1-rc1", sel_allow_rc
         assert sel_allow_rc["is_prerelease"] is True, sel_allow_rc
         assert sel_allow_rc["update_available"] is True, sel_allow_rc
@@ -8361,19 +8380,31 @@ def run_self_test() -> int:
         assert (mock_app / "migration_state.json").read_text(encoding="utf-8") == sentinel_state
         assert (mock_app / "vni.key").read_bytes() == sentinel_vni
 
-        # 44c. INI round-trip for update_stable_only and check_updates_on_startup
+        # 44c. INI round-trip for update_include_prereleases and check_updates_on_startup
+        ini_44_default = u_root / "upd_ini_default.ini"
+        ini_44_default.write_text(
+            render_config_ini(
+                {},
+                str(mock_app / "Tables"),
+            ),
+            encoding="utf-8",
+        )
+        cfg_44_default = load_config_ini(ini_44_default)
+        assert cfg_44_default.options["update_include_prereleases"] is False, cfg_44_default.options
+        assert cfg_44_default.options["check_updates_on_startup"] is True, cfg_44_default.options
+
         ini_44_a = u_root / "upd_ini_a.ini"
         ini_44_a.write_text(
             render_config_ini(
                 {},
                 str(mock_app / "Tables"),
-                update_stable_only=True,
+                update_include_prereleases=True,
                 check_updates_on_startup=False,
             ),
             encoding="utf-8",
         )
         cfg_44_a = load_config_ini(ini_44_a)
-        assert cfg_44_a.options["update_stable_only"] is True, cfg_44_a.options
+        assert cfg_44_a.options["update_include_prereleases"] is True, cfg_44_a.options
         assert cfg_44_a.options["check_updates_on_startup"] is False, cfg_44_a.options
 
         ini_44_b = u_root / "upd_ini_b.ini"
@@ -8381,14 +8412,32 @@ def run_self_test() -> int:
             render_config_ini(
                 {},
                 str(mock_app / "Tables"),
-                update_stable_only=False,
+                update_include_prereleases=False,
                 check_updates_on_startup=True,
             ),
             encoding="utf-8",
         )
         cfg_44_b = load_config_ini(ini_44_b)
-        assert cfg_44_b.options["update_stable_only"] is False, cfg_44_b.options
+        assert cfg_44_b.options["update_include_prereleases"] is False, cfg_44_b.options
         assert cfg_44_b.options["check_updates_on_startup"] is True, cfg_44_b.options
+
+        # Legacy INI containing update_stable_only loads cleanly as inverted update_include_prereleases
+        ini_44_legacy = u_root / "upd_ini_legacy.ini"
+        ini_44_legacy.write_text(
+            "[options]\nupdate_stable_only = false\ncheck_updates_on_startup = false\n",
+            encoding="utf-8",
+        )
+        cfg_44_legacy = load_config_ini(ini_44_legacy)
+        assert cfg_44_legacy.options["update_include_prereleases"] is True, cfg_44_legacy.options
+        assert cfg_44_legacy.options["check_updates_on_startup"] is False, cfg_44_legacy.options
+
+        ini_44_legacy_both = u_root / "upd_ini_legacy_both.ini"
+        ini_44_legacy_both.write_text(
+            "[options]\nupdate_include_prereleases = false\nupdate_stable_only = false\n",
+            encoding="utf-8",
+        )
+        cfg_44_legacy_both = load_config_ini(ini_44_legacy_both)
+        assert cfg_44_legacy_both.options["update_include_prereleases"] is False, cfg_44_legacy_both.options
 
         # 44d. Bulk library-sort & normalize must match tables whose .vpx filename differs from folder name
         beatles_root = u_root / "beatles_tables"

@@ -1355,6 +1355,11 @@ def make_handler(state: MigratorAppState, shutdown_fn: Any) -> type[BaseHTTPRequ
                     return
                 if path == "/api/updates/check":
                     res = state.check_for_updates(
+                        include_prereleases=(
+                            bool(body["include_prereleases"])
+                            if "include_prereleases" in body and body["include_prereleases"] is not None
+                            else None
+                        ),
                         stable_only=(
                             bool(body["stable_only"])
                             if "stable_only" in body and body["stable_only"] is not None
@@ -1367,6 +1372,11 @@ def make_handler(state: MigratorAppState, shutdown_fn: Any) -> type[BaseHTTPRequ
                 if path == "/api/updates/apply":
                     try:
                         res = state.apply_update(
+                            include_prereleases=(
+                                bool(body["include_prereleases"])
+                                if "include_prereleases" in body and body["include_prereleases"] is not None
+                                else None
+                            ),
                             stable_only=(
                                 bool(body["stable_only"])
                                 if "stable_only" in body and body["stable_only"] is not None

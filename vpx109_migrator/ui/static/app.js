@@ -444,7 +444,7 @@
       vps_sync_fields: getSettingsVpsSyncFields(),
       vps_fill_blank_only: Boolean((document.getElementById('opt-vps_fill_blank_only') || {}).checked),
       imported_files_action: normalizeImportedFilesAction((document.getElementById('opt-imported_files_action') || {}).value),
-      update_stable_only: Boolean((document.getElementById('opt-update_stable_only') || {}).checked),
+      update_include_prereleases: Boolean((document.getElementById('opt-update_include_prereleases') || {}).checked),
       check_updates_on_startup: Boolean((document.getElementById('opt-check_updates_on_startup') || {}).checked),
     };
   }
@@ -465,9 +465,15 @@
       const card = r.closest('.mode-card');
       if (card) card.classList.toggle('active', r.checked);
     });
-    for (const k of ['copy_media', 'update_media', 'skip_menu_media', 'recursive', 'include_tests', 'split_parents', 'empty_vpreg', 'migrate_dmd_positions', 'force_dmd_ini', 'pup_off_fallback', 'save_vni_key', 'remove_pac', 'hardlink_media', 'html_report', 'update_stable_only', 'check_updates_on_startup']) {
+    for (const k of ['copy_media', 'update_media', 'skip_menu_media', 'recursive', 'include_tests', 'split_parents', 'empty_vpreg', 'migrate_dmd_positions', 'force_dmd_ini', 'pup_off_fallback', 'save_vni_key', 'remove_pac', 'hardlink_media', 'html_report', 'update_include_prereleases', 'check_updates_on_startup']) {
       const el = document.getElementById('opt-' + k);
-      if (el) el.checked = (k in o) ? Boolean(o[k]) : el.defaultChecked;
+      if (el) {
+        if (k === 'update_include_prereleases' && !(k in o) && ('update_stable_only' in o)) {
+          el.checked = !Boolean(o.update_stable_only);
+        } else {
+          el.checked = (k in o) ? Boolean(o[k]) : el.defaultChecked;
+        }
+      }
     }
     const defDmd = document.getElementById('opt-default_dmd_bg');
     const defNo = document.getElementById('opt-default_nodmd_bg');
@@ -10957,6 +10963,12 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
         hintEl.textContent = `Update check failed: ${st.error}`;
       } else {
         const parts = [];
+        const includePre = ('include_prereleases' in st)
+          ? Boolean(st.include_prereleases)
+          : (('stable_only' in st)
+              ? !Boolean(st.stable_only)
+              : Boolean((document.getElementById('opt-update_include_prereleases') || {}).checked));
+        parts.push(includePre ? 'Channel: Including Release Candidates' : 'Channel: Stable releases only');
         if (st.checked && latestVer) {
           parts.push(`Latest (${st.is_prerelease ? 'RC / pre-release' : 'stable'}): ${latestVer}`);
         }
@@ -10984,9 +10996,15 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
       const st = await api('/api/updates/status');
       appUpdateStatus = st;
       const savedOpts = (appState && appState.options) || {};
-      if (!('update_stable_only' in savedOpts) && 'stable_only' in st) {
-        const el = document.getElementById('opt-update_stable_only');
-        if (el) el.checked = Boolean(st.stable_only);
+      if (!('update_include_prereleases' in savedOpts)) {
+        const el = document.getElementById('opt-update_include_prereleases');
+        if (el) {
+          if ('include_prereleases' in st) {
+            el.checked = Boolean(st.include_prereleases);
+          } else if ('stable_only' in st) {
+            el.checked = !Boolean(st.stable_only);
+          }
+        }
       }
       if (!('check_updates_on_startup' in savedOpts) && 'check_updates_on_startup' in st) {
         const el = document.getElementById('opt-check_updates_on_startup');
@@ -11008,8 +11026,8 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
     const seq = ++updateCheckSeq;
     lastUpdateCheckSilent = silent;
 
-    const stableOnlyEl = document.getElementById('opt-update_stable_only');
-    const stableOnly = stableOnlyEl ? Boolean(stableOnlyEl.checked) : null;
+    const includePreEl = document.getElementById('opt-update_include_prereleases');
+    const includePrereleases = includePreEl ? Boolean(includePreEl.checked) : null;
 
     renderUpdateUI(appUpdateStatus, { checking: true, silent });
     const recheckBtn = document.getElementById('btn-update-recheck');
@@ -11023,7 +11041,7 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
     try {
       const res = await api('/api/updates/check', {
         method: 'POST',
-        body: JSON.stringify({ stable_only: stableOnly, force }),
+        body: JSON.stringify({ include_prereleases: includePrereleases, force }),
       });
       if (seq !== updateCheckSeq) return res;
       appUpdateStatus = res;
@@ -11141,13 +11159,13 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
 
     setUpdateModalStatus('Downloading, verifying SHA-256, and installing update\u2026', 'info');
 
-    const stableOnlyEl = document.getElementById('opt-update_stable_only');
-    const stableOnly = stableOnlyEl ? Boolean(stableOnlyEl.checked) : null;
+    const includePreEl = document.getElementById('opt-update_include_prereleases');
+    const includePrereleases = includePreEl ? Boolean(includePreEl.checked) : null;
 
     try {
       const res = await api('/api/updates/apply', {
         method: 'POST',
-        body: JSON.stringify({ stable_only: stableOnly, restart: true }),
+        body: JSON.stringify({ include_prereleases: includePrereleases, restart: true }),
       });
       const newVer = fmtAppVer(res.new_version) || 'latest';
       if (res && res.restarting) {
@@ -11189,7 +11207,7 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
       closeUpdateModal();
     }
   });
-  document.getElementById('opt-update_stable_only')?.addEventListener('change', () => {
+  document.getElementById('opt-update_include_prereleases')?.addEventListener('change', () => {
     checkForAppUpdates({ force: true, silent: true }).catch(() => {});
   });
 

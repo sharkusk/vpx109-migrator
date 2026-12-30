@@ -390,8 +390,8 @@ class MigratorAppState:
                 save_vni_key=bool(self.options.get("save_vni_key", False)),
                 remove_pac=bool(self.options.get("remove_pac", True)),
                 imported_files_action=str(self.options.get("imported_files_action", "keep") or "keep"),
-                update_stable_only=bool(
-                    self.options.get("update_stable_only", core.default_update_stable_only())
+                update_include_prereleases=bool(
+                    self.options.get("update_include_prereleases", False)
                 ),
                 check_updates_on_startup=bool(self.options.get("check_updates_on_startup", True)),
                 exclude=self.exclude_entries or sorted(self.exclude),
@@ -5719,17 +5719,33 @@ class MigratorAppState:
                         _manage109._save_scan_snapshot_cache(dest, snap_cache)
         return res
 
+    def _resolve_include_prereleases(
+        self,
+        *,
+        include_prereleases: bool | None = None,
+        stable_only: bool | None = None,
+    ) -> bool:
+        if include_prereleases is not None:
+            return bool(include_prereleases)
+        if stable_only is not None:
+            return not bool(stable_only)
+        if "update_include_prereleases" in self.options:
+            return bool(self.options.get("update_include_prereleases", False))
+        if "update_stable_only" in self.options:
+            return not bool(self.options["update_stable_only"])
+        return bool(core.default_update_include_prereleases())
+
     def get_update_status(self) -> dict[str, Any]:
         """Return the cached update check status (or a non-blocking default unchecked payload)."""
         with self.lock:
-            stable_only = bool(
-                self.options.get("update_stable_only", core.default_update_stable_only())
-            )
+            include_pre = self._resolve_include_prereleases()
+            stable_only = not include_pre
             check_on_startup = bool(self.options.get("check_updates_on_startup", True))
             if self._update_cache is not None:
                 cached = dict(self._update_cache)
                 if isinstance(cached.get("asset"), dict):
                     cached["asset"] = dict(cached["asset"])
+                cached["include_prereleases"] = include_pre
                 cached["stable_only"] = stable_only
                 cached["check_updates_on_startup"] = check_on_startup
                 return cached
@@ -5738,6 +5754,7 @@ class MigratorAppState:
             "ok": True,
             "checked": False,
             "current_version": core.__version__,
+            "include_prereleases": include_pre,
             "stable_only": stable_only,
             "check_updates_on_startup": check_on_startup,
             "is_git_checkout": git_repo,
@@ -5759,26 +5776,29 @@ class MigratorAppState:
     def check_for_updates(
         self,
         *,
+        include_prereleases: bool | None = None,
         stable_only: bool | None = None,
         force: bool = False,
     ) -> dict[str, Any]:
         """Query GitHub Releases for updates with a 5-minute TTL cache."""
         with self.lock:
-            eff_stable_only = (
-                bool(stable_only)
-                if stable_only is not None
-                else bool(self.options.get("update_stable_only", core.default_update_stable_only()))
+            eff_include = self._resolve_include_prereleases(
+                include_prereleases=include_prereleases,
+                stable_only=stable_only,
             )
+            eff_stable_only = not eff_include
             check_on_startup = bool(self.options.get("check_updates_on_startup", True))
             if (
                 not force
                 and self._update_cache is not None
                 and (time.monotonic() - self._update_cache_ts) < 300.0
-                and self._update_cache.get("stable_only") == eff_stable_only
+                and self._update_cache.get("include_prereleases") == eff_include
             ):
                 cached = dict(self._update_cache)
                 if isinstance(cached.get("asset"), dict):
                     cached["asset"] = dict(cached["asset"])
+                cached["include_prereleases"] = eff_include
+                cached["stable_only"] = eff_stable_only
                 cached["check_updates_on_startup"] = check_on_startup
                 return cached
             app_root = self.app_root
@@ -5788,6 +5808,7 @@ class MigratorAppState:
             res = core.check_for_updates(
                 current_version=core.__version__,
                 stable_only=eff_stable_only,
+                include_prereleases=eff_include,
                 app_root=app_root,
                 api_url=api_url,
             )
@@ -5796,6 +5817,7 @@ class MigratorAppState:
                 "ok": False,
                 "checked": True,
                 "current_version": core.__version__,
+                "include_prereleases": eff_include,
                 "stable_only": eff_stable_only,
                 "check_updates_on_startup": check_on_startup,
                 "is_git_checkout": core.is_git_checkout(app_root),
@@ -5825,21 +5847,26 @@ class MigratorAppState:
     def apply_update(
         self,
         *,
+        include_prereleases: bool | None = None,
         stable_only: bool | None = None,
         restart: bool = True,
         shutdown_fn: Any = None,
     ) -> dict[str, Any]:
         """Download, stage, and apply an available release update, then optionally restart."""
         with self.lock:
-            eff_stable_only = (
-                bool(stable_only)
-                if stable_only is not None
-                else bool(self.options.get("update_stable_only", core.default_update_stable_only()))
+            eff_include = self._resolve_include_prereleases(
+                include_prereleases=include_prereleases,
+                stable_only=stable_only,
             )
+            eff_stable_only = not eff_include
             app_root = self.app_root
             restart_cmd = list(self.restart_cmd)
 
-        status = self.check_for_updates(stable_only=eff_stable_only, force=False)
+        status = self.check_for_updates(
+            include_prereleases=eff_include,
+            stable_only=eff_stable_only,
+            force=False,
+        )
         if not status.get("ok"):
             raise RuntimeError(str(status.get("error") or "Update check failed."))
         if status.get("is_git_checkout"):

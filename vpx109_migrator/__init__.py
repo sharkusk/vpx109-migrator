@@ -506,6 +506,7 @@ from .updater import (
     PRESERVED_ITEMS_NOTE,
     apply_staged_update,
     check_for_updates,
+    default_update_include_prereleases,
     default_update_stable_only,
     detect_app_root,
     download_and_stage_update,

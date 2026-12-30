@@ -1829,6 +1829,7 @@ def run_ui_self_test() -> int:
                 with urllib.request.urlopen(base + "/api/updates/status") as r:
                     upd_st0 = json.loads(r.read().decode("utf-8"))
                 assert upd_st0["ok"] is True and upd_st0["checked"] is False, upd_st0
+                assert upd_st0["include_prereleases"] is False and upd_st0["stable_only"] is True, upd_st0
                 assert upd_st0["update_available"] is False, upd_st0
                 assert upd_st0["is_git_checkout"] is False, upd_st0
 
@@ -1850,20 +1851,42 @@ def run_ui_self_test() -> int:
 
                 upd_prefs1 = post_json(
                     "/api/settings/update",
-                    {"options": {"update_stable_only": True, "check_updates_on_startup": False}},
+                    {"options": {"update_include_prereleases": True, "check_updates_on_startup": False}},
                 )
-                assert upd_prefs1["options"]["update_stable_only"] is True, upd_prefs1["options"]
+                assert upd_prefs1["options"]["update_include_prereleases"] is True, upd_prefs1["options"]
                 assert upd_prefs1["options"]["check_updates_on_startup"] is False, upd_prefs1["options"]
                 with urllib.request.urlopen(base + "/api/updates/status") as r:
                     upd_st1 = json.loads(r.read().decode("utf-8"))
-                assert upd_st1["stable_only"] is True and upd_st1["check_updates_on_startup"] is False, upd_st1
+                assert (
+                    upd_st1["include_prereleases"] is True
+                    and upd_st1["stable_only"] is False
+                    and upd_st1["check_updates_on_startup"] is False
+                ), upd_st1
 
                 upd_prefs2 = post_json(
                     "/api/settings/update",
-                    {"options": {"update_stable_only": False, "check_updates_on_startup": True}},
+                    {"options": {"update_include_prereleases": False, "check_updates_on_startup": True}},
                 )
-                assert upd_prefs2["options"]["update_stable_only"] is False, upd_prefs2["options"]
+                assert upd_prefs2["options"]["update_include_prereleases"] is False, upd_prefs2["options"]
                 assert upd_prefs2["options"]["check_updates_on_startup"] is True, upd_prefs2["options"]
+                with urllib.request.urlopen(base + "/api/updates/status") as r:
+                    upd_st2 = json.loads(r.read().decode("utf-8"))
+                assert (
+                    upd_st2["include_prereleases"] is False
+                    and upd_st2["stable_only"] is True
+                    and upd_st2["check_updates_on_startup"] is True
+                ), upd_st2
+
+                # Legacy update_stable_only in /api/settings/update and stable_only in /api/updates/check
+                upd_prefs_legacy = post_json(
+                    "/api/settings/update",
+                    {"options": {"update_stable_only": False}},
+                )
+                assert upd_prefs_legacy["options"]["update_include_prereleases"] is True, upd_prefs_legacy["options"]
+                upd_chk_legacy = post_json("/api/updates/check", {"stable_only": True, "force": True})
+                assert upd_chk_legacy["include_prereleases"] is False and upd_chk_legacy["stable_only"] is True, upd_chk_legacy
+                # Restore default opt-out state
+                post_json("/api/settings/update", {"options": {"update_include_prereleases": False}})
             finally:
                 state.app_root = orig_app_root
                 state._update_api_url = orig_update_api_url
