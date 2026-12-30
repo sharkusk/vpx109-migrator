@@ -11284,6 +11284,11 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
       await new Promise(resolve => setTimeout(resolve, 1200));
       try {
         const resp = await fetch('/api/state', { cache: 'no-store' });
+        if (resp.status === 401) {
+          // Restarted LAN server requires fresh PIN login (preserves same URL/port/PIN).
+          window.location.reload();
+          return;
+        }
         if (!resp.ok) {
           sawDisconnect = true;
           continue;

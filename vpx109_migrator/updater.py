@@ -29,6 +29,7 @@ MANAGED_UPDATE_FILES: tuple[str, ...] = (
     "migrate_vpx109_ui.py",
     "run_migrator.bat",
     "run_migrator_ui.bat",
+    "run_migrator_lan.bat",
     "README.md",
     "LICENSE",
     "tools/pac_convert.py",

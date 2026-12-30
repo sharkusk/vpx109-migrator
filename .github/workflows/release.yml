@@ -68,6 +68,7 @@ jobs:
             "migrate_vpx109.py",
             "migrate_vpx109_ui.py",
             "run_migrator_ui.bat",
+            "run_migrator_lan.bat",
             "run_migrator.bat",
             "README.md",
             "LICENSE"

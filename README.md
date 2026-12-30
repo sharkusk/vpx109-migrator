@@ -16,7 +16,7 @@ Migrate a legacy **Visual Pinball X (≤ 10.8) + PinUP Popper** cabinet into **V
 1. Download a Windows portable ZIP from [Releases](https://github.com/sharkusk/vpx109-migrator/releases):
    - **`vpx109-migrator-*-win64-portable-ffmpeg.zip`** *(Recommended)* — Self-contained Python + FFmpeg + 7-Zip + Popper AltMode launch script.
    - **`vpx109-migrator-*-win64-portable.zip`** (~13 MB — Python + 7-Zip + Popper AltMode script; uses Popper's `ffmpeg.exe` if present).
-2. Extract anywhere and double-click **`run_migrator_ui.bat`**.
+2. Extract anywhere and double-click **`run_migrator_ui.bat`** (or **`run_migrator_lan.bat`** for PIN-protected remote access over your local network).
 3. Configure your paths in **Settings** (or click **Auto-Discover**) → **Migrate**, **Manage 10.9**, or **Install / VPS**. Future updates are 1-click right inside the Web UI.
 
 ### macOS / Linux / Existing Python 3.9+
