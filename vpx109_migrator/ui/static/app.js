@@ -6749,6 +6749,35 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
     });
   }
 
+  function parseNumericVerTupleJS(v) {
+    const clean = cleanVerPrefixJS(v || '');
+    if (!clean) return null;
+    const m = clean.match(/^(\d+(?:\.\d+)*)/);
+    if (!m) return null;
+    const parts = m[1].split('.').map((p) => Number.parseInt(p, 10));
+    if (parts.some((n) => Number.isNaN(n))) return null;
+    if (parts.length === 1 && parts[0] >= 1900) return null;
+    return parts;
+  }
+
+  function cmpVerTupleJS(a, b) {
+    const ta = parseNumericVerTupleJS(a);
+    const tb = parseNumericVerTupleJS(b);
+    if (!ta || !tb) return null;
+    const n = Math.max(ta.length, tb.length);
+    for (let i = 0; i < n; i += 1) {
+      const va = i < ta.length ? ta[i] : 0;
+      const vb = i < tb.length ? tb[i] : 0;
+      if (va !== vb) return va < vb ? -1 : 1;
+    }
+    return 0;
+  }
+
+  function isOlderThanVpsReleaseJS(installedVer, vpsVer) {
+    const c = cmpVerTupleJS(installedVer, vpsVer);
+    return c !== null && c < 0;
+  }
+
   function applySelectedReleaseToVpsMatchInputs(forceOverwrite) {
     const verInp = document.getElementById('vps-match-ver');
     const relDateInp = document.getElementById('vps-match-release-date');
@@ -6760,8 +6789,18 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
       vpsMatchCtx.selectedReleaseDateMs = relMs;
       vpsMatchCtx.selectedReleaseDateStr = relStr;
       if (forceOverwrite) {
-        if (verInp) verInp.value = cleanVerPrefixJS(chosen.version || '');
-        if (relDateInp) relDateInp.value = relStr;
+        const curVer = verInp ? verInp.value.trim() : '';
+        const chosenVer = cleanVerPrefixJS(chosen.version || '');
+        if (curVer && chosenVer && isOlderThanVpsReleaseJS(curVer, chosenVer)) {
+          // Installed version is older than the latest VPS release: keep installed version
+          // and do NOT stamp the latest VPS release's date onto this older table.
+          if (relDateInp && relDateInp.value.trim() === relStr) {
+            relDateInp.value = '';
+          }
+        } else {
+          if (verInp) verInp.value = chosenVer;
+          if (relDateInp) relDateInp.value = relStr;
+        }
       }
     } else {
       vpsMatchCtx.selectedReleaseDateMs = null;
@@ -6998,9 +7037,12 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
       if (details) {
         renderVpsMatchContextCard(tbl, details);
         applyVpsMatchInstallDateSeed(tbl, details, { onlyIfEmpty: true });
-        if (verInp && !verInp.value.trim() && details.popper_info && details.popper_info.found) {
-          const popVer = cleanVerPrefixJS(details.popper_info.version || details.popper_info.game_ver || '');
-          if (popVer) verInp.value = popVer;
+        if (verInp && !verInp.value.trim()) {
+          const vi0 = details.vpx_info || {};
+          const im0 = details.info_meta || {};
+          const pi0 = (details.popper_info && details.popper_info.found) ? details.popper_info : {};
+          const seedVer = cleanVerPrefixJS(vi0.TableVersion || im0.version || pi0.version || pi0.game_ver || '');
+          if (seedVer) verInp.value = seedVer;
         }
       }
       const cands = res.suggestions || res.candidates || [];
@@ -7131,6 +7173,22 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
     if (hintEl) hintEl.textContent = 'Custom date';
   });
 
+  document.getElementById('vps-match-ver')?.addEventListener('input', () => {
+    const verVal = (document.getElementById('vps-match-ver')?.value || '').trim();
+    const relDateInp = document.getElementById('vps-match-release-date');
+    const files = (vpsMatchCtx.selectedGame && vpsMatchCtx.selectedGame.table_files) || [];
+    const chosen = files.find((f) => (f.file_id || f.id) === vpsMatchCtx.selectedFileId) || null;
+    if (
+      relDateInp &&
+      chosen &&
+      vpsMatchCtx.selectedReleaseDateStr &&
+      relDateInp.value.trim() === vpsMatchCtx.selectedReleaseDateStr &&
+      isOlderThanVpsReleaseJS(verVal, chosen.version || '')
+    ) {
+      relDateInp.value = '';
+    }
+  });
+
   document.getElementById('btn-vps-match-fill-vpx')?.addEventListener('click', () => {
     const det = vpsMatchCtx.details || vpsMatchCtx.tbl || {};
     const vi = det.vpx_info || {};
@@ -7138,9 +7196,22 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
     const infoSec = (det.info_doc && det.info_doc.Info) || {};
     const pi = (det.popper_info && det.popper_info.found) ? det.popper_info : {};
     const verInp = document.getElementById('vps-match-ver');
+    const relDateInp = document.getElementById('vps-match-release-date');
     const instDateInp = document.getElementById('vps-match-install-date');
     const hintEl = document.getElementById('vps-match-install-date-hint');
-    if (verInp) verInp.value = cleanVerPrefixJS(vi.TableVersion || infoSec.Version || im.version || im.Version || pi.version || pi.game_ver || '');
+    const vpxVer = cleanVerPrefixJS(vi.TableVersion || infoSec.Version || im.version || im.Version || pi.version || pi.game_ver || '');
+    if (verInp) verInp.value = vpxVer;
+    const files = (vpsMatchCtx.selectedGame && vpsMatchCtx.selectedGame.table_files) || [];
+    const chosen = files.find((f) => (f.file_id || f.id) === vpsMatchCtx.selectedFileId) || null;
+    if (
+      relDateInp &&
+      chosen &&
+      vpsMatchCtx.selectedReleaseDateStr &&
+      relDateInp.value.trim() === vpsMatchCtx.selectedReleaseDateStr &&
+      isOlderThanVpsReleaseJS(vpxVer, chosen.version || '')
+    ) {
+      relDateInp.value = '';
+    }
     const vpxYmd = normalizeDateYmd(det.vpx_mtime ?? (vpsMatchCtx.tbl && vpsMatchCtx.tbl.vpx_mtime));
     if (instDateInp && vpxYmd) {
       instDateInp.value = vpxYmd;
@@ -7282,7 +7353,11 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
       const files = (vpsMatchCtx.selectedGame && vpsMatchCtx.selectedGame.table_files) || [];
       const chosen = files.find((f) => (f.file_id || f.id) === fid) || null;
       if (relDateStr && relDateStr === vpsMatchCtx.selectedReleaseDateStr && vpsMatchCtx.selectedReleaseDateMs != null) {
-        relDateMs = vpsMatchCtx.selectedReleaseDateMs;
+        if (chosen && isOlderThanVpsReleaseJS(ver, chosen.version || '')) {
+          relDateMs = null;
+        } else {
+          relDateMs = vpsMatchCtx.selectedReleaseDateMs;
+        }
       } else if (relDateStr === (vpsMatchCtx.origReleaseDateStr || '') && vpsMatchCtx.origReleaseDateMs != null) {
         relDateMs = vpsMatchCtx.origReleaseDateMs;
       }

@@ -90,6 +90,8 @@ from .popper import (
 )
 from .vps import (
     VpsCatalog,
+    _compare_version_tuples,
+    _parse_version_tuple,
     default_vps_cache_dir,
     evaluate_table_vps_status,
     format_info_title,
@@ -4107,17 +4109,31 @@ def manage_109_save_vps_link_action(
                         eff_authors = [str(a).strip() for a in tf["authors"] if str(a).strip()]
                     if not eff_features and isinstance(tf.get("features"), list):
                         eff_features = [str(f).strip() for f in tf["features"] if str(f).strip()]
+                    tf_ver_str = str(tf.get("version") or "").strip()
                     if not eff_ver and not manual_version:
-                        eff_ver = str(tf.get("version") or "").strip()
-                    if eff_rel is None and not manual_version:
-                        raw_rel = tf.get("createdAt")
-                        if raw_rel is None:
-                            raw_rel = tf.get("updatedAt")
-                        if raw_rel is not None:
-                            try:
-                                eff_rel = int(raw_rel)
-                            except (TypeError, ValueError):
-                                pass
+                        eff_ver = tf_ver_str
+                    # Never stamp the latest VPS release date onto an older installed version.
+                    eff_ver_t = _parse_version_tuple(eff_ver)
+                    tf_ver_t = _parse_version_tuple(tf_ver_str)
+                    is_older_than_latest = bool(
+                        eff_ver_t is not None
+                        and tf_ver_t is not None
+                        and _compare_version_tuples(eff_ver_t, tf_ver_t) < 0
+                    )
+                    raw_rel = tf.get("createdAt")
+                    if raw_rel is None:
+                        raw_rel = tf.get("updatedAt")
+                    latest_rel_ms: int | None = None
+                    if raw_rel is not None:
+                        try:
+                            latest_rel_ms = int(raw_rel)
+                        except (TypeError, ValueError):
+                            latest_rel_ms = None
+                    if is_older_than_latest:
+                        if eff_rel is not None and latest_rel_ms is not None and abs(eff_rel - latest_rel_ms) < 86_400_000:
+                            eff_rel = None
+                    elif eff_rel is None and not manual_version and latest_rel_ms is not None:
+                        eff_rel = latest_rel_ms
 
     if sync_fields is not None:
         enabled = set(normalize_vps_sync_fields(sync_fields))

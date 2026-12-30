@@ -8481,5 +8481,62 @@ def run_self_test() -> int:
         assert (acdc_dir2 / "pupvideos" / "acd_170h" / "screens.pup").is_file()
         assert not (acdc_dir2 / "pupvideos" / "acd_170hc").exists()
 
+        # 44f. Matching an older installed version to a newer VPS release must NOT stamp
+        #      the latest VPS release date onto the table's .info file.
+        old_ver_tables = u_root / "old_ver_vps_tables"
+        old_ver_dir = old_ver_tables / "Older Test (Bally 1995)"
+        old_ver_dir.mkdir(parents=True)
+        (old_ver_dir / "Older Test (Bally 1995).vpx").write_bytes(b"VPX_OLD_VER")
+        latest_ts = 1778716800000  # 2026-05-14T00:00:00Z
+        old_ver_cat = VpsCatalog(
+            [
+                {
+                    "id": "older_g1",
+                    "name": "Older Test",
+                    "manufacturer": "Bally",
+                    "year": 1995,
+                    "tableFiles": [
+                        {
+                            "id": "older_tf1",
+                            "tableFormat": "VPX",
+                            "authors": ["VPW"],
+                            "version": "1.5",
+                            "createdAt": latest_ts,
+                            "updatedAt": latest_ts,
+                        }
+                    ],
+                }
+            ]
+        )
+        old_ver_ctx = build_manage109_context(old_ver_tables)
+        old_ver_ctx.vps_catalog = old_ver_cat
+        res_older = manage_109_save_vps_link_action(
+            old_ver_tables,
+            old_ver_ctx,
+            "Older Test (Bally 1995)",
+            vps_id="older_g1",
+            vps_file_id="older_tf1",
+            version="1.2",
+            release_date=latest_ts,
+            manual_version=False,
+        )
+        assert res_older["vps_status"]["installed_version"] == "1.2", res_older["vps_status"]
+        assert res_older["vps_status"]["release_date"] is None, res_older["vps_status"]
+        assert res_older["vps_status"]["matched_update_available"] is True, res_older["vps_status"]
+
+        # Same version (1.5 == 1.5) SHOULD stamp the latest VPS release date
+        res_same = manage_109_save_vps_link_action(
+            old_ver_tables,
+            old_ver_ctx,
+            "Older Test (Bally 1995)",
+            vps_id="older_g1",
+            vps_file_id="older_tf1",
+            version="1.5",
+            release_date=None,
+            manual_version=False,
+        )
+        assert res_same["vps_status"]["release_date"] == latest_ts, res_same["vps_status"]
+        assert res_same["vps_status"]["matched_update_available"] is False, res_same["vps_status"]
+
     print("self-test passed")
     return 0
