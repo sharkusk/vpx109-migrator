@@ -3244,13 +3244,6 @@ class MigratorAppState:
             raise ValueError(f"VPS game '{gid}' not found.")
         game = cat.format_game_details(raw_game)
         canonical_id = str(game.get("id") or gid).strip().casefold()
-        game_roms: set[str] = set()
-        for r in game.get("roms") or ():
-            ver = str(r.get("version") or "").strip().casefold()
-            if ver.endswith(".zip"):
-                ver = ver[:-4].strip()
-            if ver:
-                game_roms.add(ver)
         with self.lock:
             tables = list(self.manage109_tables)
         installed_matches: list[dict[str, Any]] = []
@@ -3260,10 +3253,7 @@ class MigratorAppState:
                 or (t.info_meta or {}).get("vps_id")
                 or ""
             ).strip().casefold()
-            t_rom = (t.rom or "").strip().casefold()
-            if t_rom.endswith(".zip"):
-                t_rom = t_rom[:-4].strip()
-            if (t_vps_id and t_vps_id == canonical_id) or (t_rom and t_rom in game_roms):
+            if t_vps_id and t_vps_id == canonical_id:
                 installed_matches.append(self._serialize_manage109_table(t))
 
         resp: dict[str, Any] = {"game": game, "installed_matches": installed_matches}

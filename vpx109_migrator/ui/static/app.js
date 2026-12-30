@@ -8072,16 +8072,22 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
     } catch (_e) {}
   }
 
-  function isGameInstalledIn109(g) {
-    if (!m109Tables.length) return false;
-    const gid = (g.id || g.vps_id || '').toLowerCase();
-    const roms = new Set((g.roms || []).map((r) => String(r).toLowerCase()));
-    return m109Tables.some((t) => {
+  function countGameInstalledIn109(g) {
+    if (!m109Tables.length) return 0;
+    const gid = (g.id || g.vps_id || '').trim().toLowerCase();
+    if (!gid) return 0;
+    let count = 0;
+    for (const t of m109Tables) {
       const vs = t.vps_status || {};
-      if (gid && (vs.vps_id || '').toLowerCase() === gid) return true;
-      if (t.rom && roms.has(String(t.rom).toLowerCase())) return true;
-      return false;
-    });
+      if (String(vs.vps_id || '').trim().toLowerCase() === gid) {
+        count += 1;
+      }
+    }
+    return count;
+  }
+
+  function isGameInstalledIn109(g) {
+    return countGameInstalledIn109(g) > 0;
   }
 
   function renderInstallVpsResults() {
@@ -8099,7 +8105,10 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
       const mfrYr = [g.manufacturer || '', g.year || ''].filter(Boolean).join(' ');
       const romTxt = Array.isArray(g.roms) && g.roms.length ? g.roms.slice(0, 2).join(', ') : '';
       const relDate = formatEpochDate(g.latest_release_at);
-      const instBadge = isGameInstalledIn109(g) ? '<span class="badge b-ok">Installed</span>' : '';
+      const instCnt = countGameInstalledIn109(g);
+      const instBadge = instCnt > 1
+        ? `<span class="badge b-ok" title="${instCnt} tables linked to this VPS game in 10.9">Installed (${instCnt})</span>`
+        : (instCnt === 1 ? '<span class="badge b-ok">Installed</span>' : '');
       const vpxCnt = g.vpx_count != null ? `<span class="badge b-empty">${g.vpx_count} VPX</span>` : '';
       return `
         <button type="button" class="inst-game-row ${active}" data-inst-gid="${esc(gid)}">
@@ -8219,13 +8228,23 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
     const mfrYr = [g.manufacturer || '', g.year || ''].filter(Boolean).join(' ');
     const vpsLink = g.id ? `<a href="${esc(vpsGameUrl(g.id))}" target="_blank" rel="noopener" class="vps-ext-link" title="Open table on Virtual Pinball Spreadsheet">VPS (<code>${esc(g.id)}</code>) &#8599;</a>` : '';
     const ipdbLink = g.ipdb_url ? `<a href="${esc(g.ipdb_url)}" target="_blank" rel="noopener" class="muted" style="font-size:11.5px;">IPDB #${esc(g.ipdb_id || '')} &#8599;</a>` : '';
+    const gIdLc = String(g.id || '').trim().toLowerCase();
+    const installedFileIds = new Set();
+    for (const t of m109Tables) {
+      const vs = t.vps_status || {};
+      if (gIdLc && String(vs.vps_id || '').trim().toLowerCase() === gIdLc && vs.vps_file_id) {
+        installedFileIds.add(String(vs.vps_file_id).trim().toLowerCase());
+      }
+    }
     const rels = Array.isArray(g.table_files) ? g.table_files : [];
     const relHtml = rels.length ? rels.map((f) => {
       const fid = f.file_id || f.id || '';
       const isSel = fid === instState.selected_file_id;
+      const isInstRel = Boolean(fid && installedFileIds.has(String(fid).trim().toLowerCase()));
       const authors = Array.isArray(f.authors) && f.authors.length ? f.authors.join(', ') : 'Unknown author';
       const ver = f.version ? formatVerBadge(f.version) : 'no version';
       const dt = formatEpochDate(f.release_date ?? f.updated_at) || '—';
+      const instRelTag = isInstRel ? '<span class="badge b-ok">Installed</span>' : '';
       const patchTag = f.is_vpu_patch ? '<span class="badge b-popper">VPU Patch</span>' : '';
       const fmtTag = f.table_format ? `<span class="badge b-empty">${esc(f.table_format)}</span>` : '';
       const feats = Array.isArray(f.features) && f.features.length ? f.features.map((ft) => `<span class="badge b-empty">${esc(ft)}</span>`).join(' ') : '';
@@ -8238,7 +8257,7 @@ vni.key = 0123456789abcdef0123456789abcdef</pre>
           <div class="inst-rel-main">
             <div>
               <strong>${esc(authors)}</strong> &middot; <strong>${esc(ver)}</strong> <span class="muted">(${esc(dt)})</span>
-              ${fmtTag} ${patchTag} ${feats}
+              ${instRelTag} ${fmtTag} ${patchTag} ${feats}
             </div>
             ${f.comment ? `<div class="muted" style="font-size:11.5px;">${esc(f.comment)}</div>` : ''}
           </div>
