@@ -469,12 +469,14 @@
     background:var(--card); border:1px solid var(--border); border-radius:10px; overflow:visible;
   }
   .m109-master-bar {
+    position:sticky; top:0; z-index:15;
     display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;
     padding:8px 10px; background:var(--card2); border-bottom:1px solid var(--border);
     border-radius:10px 10px 0 0; transition:background .12s ease, border-color .12s ease;
+    box-shadow:0 2px 8px rgba(0,0,0,.22);
   }
   .m109-master-bar.has-selection {
-    background:rgba(88,166,255,.11); border-bottom-color:rgba(88,166,255,.42);
+    background:#18273c; border-bottom-color:rgba(88,166,255,.42);
   }
   .m109-sel-left { display:flex; align-items:center; gap:6px; flex-wrap:wrap; }
   .m109-sel-summary { font-size:12px; color:var(--muted); font-weight:500; }
@@ -500,7 +502,8 @@
   #btn-m109-popper-toggle.has-new:hover:not(:disabled) {
     background:rgba(63,185,80,.14); border-color:rgba(63,185,80,.78);
   }
-  .m109-master-table { border:none; border-radius:0 0 10px 10px; max-height:calc(100vh - 210px); overflow-y:auto; }
+  .m109-master-table { border:none; border-radius:0 0 10px 10px; max-height:none; overflow:visible; }
+  .m109-master-table th { position:static; }
   .m109-master-table tbody tr { cursor:pointer; transition:background .1s ease; }
   .m109-master-table tbody tr.is-active {
     background:rgba(88,166,255,.13) !important;
@@ -516,7 +519,7 @@
     position:sticky; top:12px;
     background:var(--card); border:1px solid var(--border); border-radius:10px;
     padding:14px; display:flex; flex-direction:column; gap:11px;
-    max-height:calc(100vh - 24px); overflow-y:auto;
+    max-height:calc(100vh - 24px); overflow-y:auto; overscroll-behavior:contain;
   }
   .insp-head { display:flex; flex-direction:column; gap:5px; padding-bottom:10px; border-bottom:1px solid var(--border); }
   .insp-head-row { display:flex; justify-content:space-between; align-items:flex-start; gap:10px; flex-wrap:nowrap; }
@@ -564,9 +567,10 @@
 
   @media (max-width: 1050px) {
     .m109-split { grid-template-columns:1fr; }
-    .m109-inspector { position:static; max-height:none; }
-    .m109-master-table { max-height:420px; }
+    .m109-inspector { position:static; max-height:none; overflow-y:visible; }
+    .m109-master-table { max-height:none; overflow-x:auto; }
     .inst-work-split { grid-template-columns:1fr; }
+    .inst-vps-detail { position:static; max-height:none; overflow-y:visible; }
   }
   @media (max-width: 720px) {
     .m109-filter-bar { flex-direction:column; align-items:stretch; }
@@ -727,7 +731,7 @@
     display:grid; grid-template-columns:minmax(0, 0.96fr) minmax(0, 1.04fr); gap:12px; align-items:start;
   }
   .inst-vps-results {
-    display:flex; flex-direction:column; gap:5px; max-height:220px; overflow-y:auto;
+    display:flex; flex-direction:column; gap:5px;
     background:var(--card2); border:1px solid var(--border); border-radius:8px; padding:6px;
   }
   .inst-game-row {
@@ -740,8 +744,10 @@
   .inst-game-row:hover { border-color:#4b5d7a; background:#1c2432; }
   .inst-game-row.active { border-color:var(--accent); background:rgba(88,166,255,.12); }
   .inst-vps-detail {
+    position:sticky; top:12px;
     background:var(--card2); border:1px solid var(--border); border-radius:8px; padding:10px 12px;
     display:flex; flex-direction:column; gap:8px;
+    max-height:calc(100vh - 24px); overflow-y:auto; overscroll-behavior:contain;
   }
   .inst-rel-card {
     background:var(--card); border:1px solid #222c3c; border-radius:7px; padding:8px 10px;
@@ -758,7 +764,7 @@
   }
   .inst-comp-tabs { display:flex; flex-wrap:wrap; gap:5px; }
   .inst-comp-list {
-    display:flex; flex-direction:column; gap:5px; max-height:210px; overflow-y:auto;
+    display:flex; flex-direction:column; gap:5px;
   }
   .inst-ws-header {
     display:flex; justify-content:space-between; align-items:flex-start; gap:10px;
@@ -816,7 +822,7 @@
   .inst-collision-actions {
     display:flex; flex-wrap:wrap; gap:8px; align-items:center; margin-top:2px;
   }
-  .inst-staged-wrap { max-height:280px; overflow-y:auto; margin-bottom:10px; }
+  .inst-staged-wrap { margin-bottom:10px; }
   .inst-staged-wrap select { padding:4px 6px; font-size:12px; width:auto; min-width:95px; }
   .inst-summary-box {
     background:var(--card2); border:1px solid var(--border); border-radius:8px; padding:11px 12px;
