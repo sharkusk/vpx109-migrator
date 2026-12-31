@@ -5225,12 +5225,14 @@ def run_self_test() -> int:
         ms_pop_media = ms_root / "POPMedia" / "Visual Pinball X"
         ms_foo_dir = ms_dest / "Foo"
         ms_foo_medias = ms_foo_dir / "medias"
-        for d in (ms_foo_medias, ms_pop_media / "BackGlass", ms_pop_media / "Topper", ms_pop_media / "Wheel"):
+        for d in (ms_foo_medias, ms_pop_media / "BackGlass", ms_pop_media / "Topper", ms_pop_media / "Wheel", ms_pop_media / "DMD"):
             d.mkdir(parents=True, exist_ok=True)
         (ms_foo_dir / "Foo.vpx").write_bytes(b"foo-vpx")
 
         # Popper-only -> 10.9 (BackGlass/Foo.mp4 -> medias/(Backglass) Foo.mp4)
         (ms_pop_media / "BackGlass" / "Foo.mp4").write_bytes(b"bg-mp4-data")
+        # POPMedia\DMD holds Popper's generated high-score videos and must NEVER sync to VPX 10.9 medias/(DMD)
+        (ms_pop_media / "DMD" / "Foo.mp4").write_bytes(b"popper-highscore-dmd-never-sync")
         # 10.9-only -> Popper (medias/(Topper) Foo.png -> Topper/Foo.png)
         (ms_foo_medias / "(Topper) Foo.png").write_bytes(b"topper-png-data")
         # (Nixie) Foo.png must NEVER sync to Popper
@@ -5253,7 +5255,7 @@ def run_self_test() -> int:
             conflict_policy="newest",
             archive_superseded=True,
         )
-        assert all(it.slot != "nixie" and "(Nixie)" not in str(it.source_path or "") for it in ms_plan.items), ms_plan.items
+        assert all(it.slot not in {"nixie", "dmd"} and "(Nixie)" not in str(it.source_path or "") and "(DMD)" not in str(it.dest_path or "") for it in ms_plan.items), ms_plan.items
         by_slot = {it.slot: it for it in ms_plan.items}
         assert by_slot["backglass"].action == "copy_to_109", by_slot["backglass"]
         assert by_slot["topper"].action == "copy_to_popper", by_slot["topper"]

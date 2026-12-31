@@ -53,7 +53,9 @@ VALID_CONFLICT_POLICIES: frozenset[str] = frozenset({"newest", "popper", "vpx109
 MTIME_TOLERANCE_SECONDS: float = 2.0
 REPLACED_MEDIA_DIRNAME: str = "_replaced_media"
 VPX_MEDIA_RE = re.compile(r"^\(([^)]+)\)\s*(.+)$")
-EXCLUDED_VPX_SLOTS: frozenset[str] = frozenset({"nixie"})
+# `(Nixie)` layouts are VPX-only; `POPMedia\DMD` holds PinUP Popper's generated
+# high-score / attract DMD clips (never VPX 10.9 ScoreView or FullDMD media).
+EXCLUDED_VPX_SLOTS: frozenset[str] = frozenset({"nixie", "dmd"})
 
 
 @dataclass(frozen=True)
@@ -82,7 +84,6 @@ SYNC_SLOTS: dict[str, SyncSlot] = {
         "ScoreView",
         popper_read_fallbacks=("FullDMD",),
     ),
-    "dmd": SyncSlot("dmd", "DMD", "DMD"),
     "topper": SyncSlot("topper", "Topper", "Topper"),
     "loading": SyncSlot("loading", "Loading", "Loading"),
     "audio": SyncSlot("audio", "Audio", "Audio"),
@@ -1043,8 +1044,6 @@ def plan_two_way_media_sync(
         )
         archive_dir = dest_tables / REPLACED_MEDIA_DIRNAME / folder_name
 
-        scoreview_popper_folder_used: str | None = None
-
         for slot_key in slot_order:
             slot = SYNC_SLOTS[slot_key]
             vpx_candidates = vpx_slot_files.get(slot_key, [])
@@ -1065,14 +1064,6 @@ def plan_two_way_media_sync(
                     popper_source_folder = candidate_folder
                     popper_candidates = matched
                     break
-
-            if slot_key == "scoreview" and popper_source_folder:
-                scoreview_popper_folder_used = popper_source_folder.casefold()
-
-            if slot_key == "dmd":
-                dmd_covered_by_scoreview = scoreview_popper_folder_used == "dmd"
-                if vpx_file is None and (not popper_candidates or dmd_covered_by_scoreview):
-                    continue
 
             popper_file = _pick_best_candidate(popper_candidates, (popper_game_name,))
 
