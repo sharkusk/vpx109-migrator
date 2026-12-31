@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+import hashlib
 import json
 import os
 import re
@@ -11,8 +12,9 @@ import shutil
 import sqlite3
 import subprocess
 import sys
+import time
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any, Sequence
 
@@ -539,16 +541,217 @@ def is_popper_running() -> list[str]:
     return running
 
 
-def backup_popper_db(db_path: Path) -> Path:
-    """Create a consistent timestamped SQLite backup of ``PUPDatabase.db`` before any write."""
+POPPER_BACKUP_DIRNAME = "_vpx109_db_backups"
+POPPER_BACKUP_COOLDOWN_SECONDS = 15 * 60
+POPPER_BACKUP_KEEP_RECENT = 5
+POPPER_BACKUP_KEEP_DAYS = 7
+
+_POPPER_BACKUP_STAMP_RE = re.compile(r"\.bak-(\d{8})-(\d{6})(?:-(\d+))?$", re.IGNORECASE)
+
+
+def _sha256_file(path: Path) -> str:
+    """Hash *path*, normalizing SQLite's page-1 commit counter bytes so ``sqlite3.backup()`` matches."""
+
+    h = hashlib.sha256()
+    with path.open("rb") as fh:
+        first = fh.read(1024 * 1024)
+        if not first:
+            return h.hexdigest()
+        if len(first) >= 100 and first[:16] == b"SQLite format 3\x00":
+            hdr = bytearray(first[:100])
+            hdr[24:28] = b"\x00\x00\x00\x00"  # file change counter
+            hdr[92:100] = b"\x00" * 8  # version-valid-for + sqlite version
+            h.update(hdr)
+            h.update(first[100:])
+        else:
+            h.update(first)
+        while True:
+            chunk = fh.read(1024 * 1024)
+            if not chunk:
+                break
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _popper_backup_sort_key(path: Path) -> tuple[float, int, str]:
+    m = _POPPER_BACKUP_STAMP_RE.search(path.name)
+    if m:
+        try:
+            dt = datetime.strptime(f"{m.group(1)}-{m.group(2)}", "%Y%m%d-%H%M%S")
+            seq = int(m.group(3) or 0)
+            return (dt.timestamp(), seq, path.name.casefold())
+        except ValueError:
+            pass
+    try:
+        mt = float(path.stat().st_mtime)
+    except OSError:
+        mt = 0.0
+    return (mt, 0, path.name.casefold())
+
+
+def _popper_backup_day(path: Path) -> date | None:
+    m = _POPPER_BACKUP_STAMP_RE.search(path.name)
+    if m:
+        try:
+            return datetime.strptime(m.group(1), "%Y%m%d").date()
+        except ValueError:
+            pass
+    try:
+        return datetime.fromtimestamp(path.stat().st_mtime).date()
+    except OSError:
+        return None
+
+
+def _sweep_legacy_popper_backups(db_path: Path, backup_dir: Path) -> list[Path]:
+    """Move legacy ``PUPDatabase.db.bak-*`` files from *db_path.parent* into *backup_dir*."""
+
+    prefix_cf = f"{db_path.name}.bak-".casefold()
+    moved: list[Path] = []
+    try:
+        entries = list(db_path.parent.iterdir())
+    except OSError:
+        return moved
+    for entry in entries:
+        if not entry.is_file() or not entry.name.casefold().startswith(prefix_cf):
+            continue
+        target = backup_dir / entry.name
+        counter = 1
+        while target.exists():
+            target = backup_dir / f"{entry.name}-{counter}"
+            counter += 1
+        try:
+            shutil.move(str(entry), str(target))
+            moved.append(target)
+        except OSError:
+            pass
+    return moved
+
+
+def _list_popper_backups(db_path: Path, backup_dir: Path) -> list[Path]:
+    prefix_cf = f"{db_path.name}.bak-".casefold()
+    if not backup_dir.is_dir():
+        return []
+    found: list[Path] = []
+    try:
+        for entry in backup_dir.iterdir():
+            if entry.is_file() and entry.name.casefold().startswith(prefix_cf):
+                found.append(entry)
+    except OSError:
+        return []
+    found.sort(key=_popper_backup_sort_key, reverse=True)
+    return found
+
+
+def _prune_popper_backups(
+    db_path: Path,
+    backup_dir: Path,
+    *,
+    keep_recent: int = POPPER_BACKUP_KEEP_RECENT,
+    keep_days: int = POPPER_BACKUP_KEEP_DAYS,
+    pinned: Path | None = None,
+) -> int:
+    """Keep *keep_recent* newest backups plus 1 daily backup for the last *keep_days* days."""
+
+    backups = _list_popper_backups(db_path, backup_dir)
+    if not backups:
+        return 0
+    keep_set: set[Path] = set()
+    if pinned is not None:
+        keep_set.add(pinned)
+    n_recent = max(1, int(keep_recent))
+    for p in backups[:n_recent]:
+        keep_set.add(p)
+
+    n_days = max(0, int(keep_days))
+    if n_days > 0:
+        today = date.today()
+        cutoff = today - timedelta(days=n_days - 1)
+        kept_days: set[date] = set()
+        for p in backups:
+            d = _popper_backup_day(p)
+            if d is None or d < cutoff:
+                continue
+            if d not in kept_days:
+                keep_set.add(p)
+                kept_days.add(d)
+
+    removed = 0
+    for p in backups:
+        if p in keep_set:
+            continue
+        try:
+            p.unlink()
+            removed += 1
+        except OSError:
+            pass
+    return removed
+
+
+def backup_popper_db(
+    db_path: Path,
+    *,
+    force: bool = False,
+    cooldown_seconds: float = POPPER_BACKUP_COOLDOWN_SECONDS,
+    keep_recent: int = POPPER_BACKUP_KEEP_RECENT,
+    keep_days: int = POPPER_BACKUP_KEEP_DAYS,
+) -> Path:
+    """Create or reuse a consistent SQLite backup of ``PUPDatabase.db`` in ``_vpx109_db_backups/``.
+
+    - Stores backups in ``<db_dir>/_vpx109_db_backups/`` and sweeps legacy root
+      ``PUPDatabase.db.bak-*`` clutter into that folder automatically.
+    - Deduplicates if the newest backup is byte-identical to ``db_path``.
+    - Coalesces routine writes within *cooldown_seconds* (default 15 minutes) unless
+      ``force=True`` (used before destructive/structural operations).
+    - Prunes old backups using rolling retention (*keep_recent* newest + 1/day for *keep_days*).
+    """
 
     if not db_path.is_file():
         raise FileNotFoundError(f"Popper database not found: {db_path}")
+
+    backup_dir = db_path.parent / POPPER_BACKUP_DIRNAME
+    backup_dir.mkdir(parents=True, exist_ok=True)
+    _sweep_legacy_popper_backups(db_path, backup_dir)
+
+    existing = _list_popper_backups(db_path, backup_dir)
+    if existing:
+        newest = existing[0]
+        try:
+            db_st = db_path.stat()
+            bak_st = newest.stat()
+            same_bytes = (
+                db_st.st_size == bak_st.st_size
+                and _sha256_file(db_path) == _sha256_file(newest)
+            )
+            if same_bytes:
+                _prune_popper_backups(
+                    db_path,
+                    backup_dir,
+                    keep_recent=keep_recent,
+                    keep_days=keep_days,
+                    pinned=newest,
+                )
+                return newest
+            if (
+                not force
+                and cooldown_seconds > 0
+                and (time.time() - float(bak_st.st_mtime)) < float(cooldown_seconds)
+            ):
+                _prune_popper_backups(
+                    db_path,
+                    backup_dir,
+                    keep_recent=keep_recent,
+                    keep_days=keep_days,
+                    pinned=newest,
+                )
+                return newest
+        except OSError:
+            pass
+
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-    backup_path = db_path.with_name(f"{db_path.name}.bak-{stamp}")
+    backup_path = backup_dir / f"{db_path.name}.bak-{stamp}"
     counter = 1
     while backup_path.exists():
-        backup_path = db_path.with_name(f"{db_path.name}.bak-{stamp}-{counter}")
+        backup_path = backup_dir / f"{db_path.name}.bak-{stamp}-{counter}"
         counter += 1
     src = sqlite3.connect(str(db_path))
     try:
@@ -559,6 +762,14 @@ def backup_popper_db(db_path: Path) -> Path:
             dst.close()
     finally:
         src.close()
+
+    _prune_popper_backups(
+        db_path,
+        backup_dir,
+        keep_recent=keep_recent,
+        keep_days=keep_days,
+        pinned=backup_path,
+    )
     return backup_path
 
 
@@ -979,7 +1190,7 @@ def execute_popper_add_109(
             f"Close PinUP Popper before modifying PUPDatabase.db (running: {', '.join(running)})."
         )
 
-    backup_path = backup_popper_db(database)
+    backup_path = backup_popper_db(database, force=True)
     import_plan.backup_path = backup_path
 
     plan_by_stem = {p.stem.casefold(): p for p in plans}
@@ -1286,7 +1497,7 @@ def update_popper_109_launch_script(
             f"Close PinUP Popper before modifying PUPDatabase.db (running: {', '.join(running)})."
         )
 
-    backup_path = backup_popper_db(database)
+    backup_path = backup_popper_db(database, force=True)
     conn = sqlite3.connect(str(database))
     try:
         with conn:
@@ -1949,7 +2160,7 @@ def execute_retire_tables(
 
     # 2. Remove 10.8 rows from PUPDatabase.db (with backup, stats merge, and JSON snapshot for Restore).
     if need_db_write and popper_db is not None:
-        retire_plan.db_backup_path = backup_popper_db(popper_db)
+        retire_plan.db_backup_path = backup_popper_db(popper_db, force=True)
         conn = sqlite3.connect(str(popper_db))
         try:
             game_cols = _db_table_columns(conn, "Games")
@@ -2258,7 +2469,7 @@ def restore_retired_table(
     restored_db_rows = 0
     db_backup: Path | None = None
     if t_popper and resolved_db is not None and resolved_db.is_file():
-        db_backup = backup_popper_db(resolved_db)
+        db_backup = backup_popper_db(resolved_db, force=True)
         conn = sqlite3.connect(str(resolved_db))
         try:
             with conn:
@@ -3176,7 +3387,7 @@ def execute_repair_popper_109_gamenames(
             f"Close PinUP Popper before modifying PUPDatabase.db (running: {', '.join(running)})."
         )
 
-    backup_path = backup_popper_db(database)
+    backup_path = backup_popper_db(database, force=True)
     now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S.000")
 
     repaired_gamenames = 0

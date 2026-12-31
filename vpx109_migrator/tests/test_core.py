@@ -252,8 +252,10 @@ from ..planner import (
     split_set_parents,
 )
 from ..popper import (
+    POPPER_BACKUP_DIRNAME,
     PopperRecord,
     VPX109_POPPER_LAUNCH_SCRIPT,
+    backup_popper_db,
     build_table_info,
     default_retire_staging_root,
     execute_popper_add_109,
@@ -9850,6 +9852,80 @@ def run_self_test() -> int:
         extracted_names_48 = {p.name for p in vpmu_stage_dir.rglob("*") if p.is_file()}
         assert "sdcard.img" not in extracted_names_48 and "u1.bin" not in extracted_names_48, extracted_names_48
         assert "SampleTable.vpx" in extracted_names_48, extracted_names_48
+
+        # 49. Smart Popper DB backups: dedicated subfolder, legacy root sweep, cooldown/dedup, and GFS-lite retention
+        bak_root = u_root / "popper_smart_backups"
+        bak_root.mkdir(parents=True)
+        bak_db = bak_root / "PUPDatabase.db"
+        bconn = sqlite3.connect(str(bak_db))
+        try:
+            bconn.execute("CREATE TABLE T (id INTEGER PRIMARY KEY, val TEXT)")
+            bconn.execute("INSERT INTO T (val) VALUES ('v1')")
+            bconn.commit()
+        finally:
+            bconn.close()
+
+        # Plant legacy root .bak-* clutter + unrelated manual backup that must never be touched
+        from datetime import date as _date, timedelta as _td
+
+        today_49 = _date.today()
+        old_day_1 = (today_49 - _td(days=2)).strftime("%Y%m%d")
+        old_day_2 = (today_49 - _td(days=5)).strftime("%Y%m%d")
+        ancient_day = (today_49 - _td(days=20)).strftime("%Y%m%d")
+        legacy_a = bak_root / f"PUPDatabase.db.bak-{old_day_1}-100000"
+        legacy_b = bak_root / f"PUPDatabase.db.bak-{old_day_1}-120000"
+        legacy_c = bak_root / f"PUPDatabase.db.bak-{old_day_2}-090000"
+        legacy_ancient = bak_root / f"PUPDatabase.db.bak-{ancient_day}-080000"
+        manual_keep = bak_root / "PUPDatabase.db.manual"
+        for idx_l, lp in enumerate((legacy_a, legacy_b, legacy_c, legacy_ancient)):
+            lp.write_bytes(f"legacy-{idx_l}".encode("utf-8"))
+            os.utime(lp, (time.time() - 86400 * 2, time.time() - 86400 * 2))
+        manual_keep.write_bytes(b"manual-keep")
+
+        # 49a. First backup sweeps legacy root files into _vpx109_db_backups/ and creates fresh backup
+        b1 = backup_popper_db(bak_db)
+        bdir = bak_root / POPPER_BACKUP_DIRNAME
+        assert b1.parent == bdir and b1.is_file(), b1
+        assert manual_keep.is_file(), "Unrelated manual backup must stay untouched"
+        assert not any(p.name.startswith("PUPDatabase.db.bak-") for p in bak_root.iterdir())
+        # Legacy ancient (20 days old) fits in keep_recent=5 while only 5 total exist
+        assert len(list(bdir.glob("PUPDatabase.db.bak-*"))) == 5
+
+        # 49b. Content dedup: even with force=True, identical DB bytes reuse b1
+        b1_dup = backup_popper_db(bak_db, force=True)
+        assert b1_dup == b1, (b1_dup, b1)
+
+        # Modify DB -> routine write (force=False) within 15-min cooldown reuses b1
+        bconn = sqlite3.connect(str(bak_db))
+        try:
+            bconn.execute("INSERT INTO T (val) VALUES ('v2')")
+            bconn.commit()
+        finally:
+            bconn.close()
+        b_coalesced = backup_popper_db(bak_db, force=False, cooldown_seconds=900)
+        assert b_coalesced == b1, (b_coalesced, b1)
+
+        # 49c. Destructive op (force=True) creates a new snapshot when DB changed, and triggers pruning
+        b2 = backup_popper_db(bak_db, force=True)
+        assert b2 != b1 and b2.parent == bdir and b2.is_file(), (b2, b1)
+        # Create 4 more distinct forced backups so recent=5 pushes old_day_1 (2 copies), old_day_2, and ancient_day past top-5
+        for n_ver in range(3, 7):
+            bconn = sqlite3.connect(str(bak_db))
+            try:
+                bconn.execute("INSERT INTO T (val) VALUES (?)", (f"v{n_ver}",))
+                bconn.commit()
+            finally:
+                bconn.close()
+            backup_popper_db(bak_db, force=True)
+
+        kept_names = {p.name for p in bdir.glob("PUPDatabase.db.bak-*")}
+        # Ancient 20-day-old backup pruned; older duplicate on old_day_1 pruned; newest daily on old_day_1 & old_day_2 kept!
+        assert legacy_ancient.name not in kept_names, kept_names
+        assert legacy_a.name not in kept_names, kept_names
+        assert legacy_b.name in kept_names, kept_names
+        assert legacy_c.name in kept_names, kept_names
+        # 5 recent (today) + 2 distinct prior days within 7 days = 7 total
+        assert len(kept_names) == 7, kept_names
 
     print("self-test passed")
     return 0

@@ -861,7 +861,7 @@ def execute_delete_109_tables(
         and popper_db_path is not None
         and popper_db_path.is_file()
     ):
-        popper_db_backup = str(backup_popper_db(popper_db_path))
+        popper_db_backup = str(backup_popper_db(popper_db_path, force=True))
         conn = sqlite3.connect(str(popper_db_path))
         try:
             game_cols = _db_table_columns(conn, "Games")
@@ -1216,7 +1216,7 @@ def restore_deleted_109_table(
         and popper_db_path is not None
         and popper_db_path.is_file()
     ):
-        popper_db_backup = str(backup_popper_db(popper_db_path))
+        popper_db_backup = str(backup_popper_db(popper_db_path, force=True))
         conn = sqlite3.connect(str(popper_db_path))
         try:
             game_table_info = conn.execute("PRAGMA table_info(Games)").fetchall()
