@@ -73,17 +73,50 @@ VIDEO_MEDIA_EXT: frozenset[str] = NIX_VIDEO_EXT | {".m4v"}
 DOC_EXT: frozenset[str] = frozenset({".txt", ".pdf", ".md", ".rtf", ".doc", ".docx"})
 VNI_ALL_EXT: frozenset[str] = (VNI_EXT - {".pac"}) | {".fsq"}
 
-_ROM_STEM_RE = re.compile(r"^[a-z0-9_]{2,16}$", re.IGNORECASE)
-_NON_ROM_ARCHIVE_EXT: frozenset[str] = (
-    {".vpx", ".directb2s", ".b2spro", ".dif", ".vbs", ".ini", ".pov", ".nix"}
+_ROM_STEM_RE = re.compile(r"^[a-z0-9][a-z0-9_.-]{1,47}$", re.IGNORECASE)
+_VPX_TABLE_ARCHIVE_EXT: frozenset[str] = (
+    {".vpx", ".directb2s", ".b2spro", ".dif", ".vbs", ".pov", ".nix"}
     | SERUM_EXT
     | VNI_EXT
     | {".fsq"}
+)
+_NON_ROM_ARCHIVE_EXT: frozenset[str] = (
+    _VPX_TABLE_ARCHIVE_EXT
+    | {".ini"}
     | IMAGE_MEDIA_EXT
     | VIDEO_MEDIA_EXT
     | AUDIO_EXT
 )
 _NON_ROM_ARCHIVE_NAMES: frozenset[str] = frozenset({"screens.pup", "altsound.csv"})
+_VPMU_IMAGE_EXT: frozenset[str] = frozenset(
+    {
+        ".spk",
+        ".img",
+        ".raw",
+        ".ext4",
+        ".squashfs",
+        ".sfs",
+        ".ubi",
+        ".ubifs",
+        ".wic",
+        ".vhd",
+        ".vhdx",
+        ".vmdk",
+        ".iso",
+    }
+)
+_VPMU_IMAGE_NAME_PREFIXES: tuple[str, ...] = (
+    "sdcard",
+    "rootfs",
+    "uimage",
+    "zimage",
+    "vmlinuz",
+    "initrd",
+    "boot.scr",
+    "spike",
+)
+_LARGE_ROM_MEMBER_BYTES: int = 100 * 1024 * 1024
+_LARGE_ROM_ARCHIVE_BYTES: int = 256 * 1024 * 1024
 
 _IGNORED_DOWNLOAD_SUFFIXES: tuple[str, ...] = (
     ".crdownload",
@@ -470,28 +503,75 @@ def _reclassify_nix_referenced_items(items: list[StagedItem]) -> None:
 
 
 def _is_rom_only_zip(zip_path: Path) -> bool:
-    """Return True if ``zip_path`` looks like a VPinMAME ROM archive and should not be extracted."""
+    """Return True if ``zip_path`` is a PinMAME or VPMU ROM archive and must not be extracted.
 
-    if zip_path.suffix.casefold() != ".zip" or not _ROM_STEM_RE.match(zip_path.stem):
+    Reads only the ZIP central directory (instant even on multi-GB ZIP64 VPMU ROMs).
+    """
+
+    if zip_path.suffix.casefold() != ".zip":
         return False
     try:
         with zipfile.ZipFile(zip_path, "r") as zf:
             has_member = False
+            has_non_rom_ext = False
+            has_vpmu_image = False
+            has_media_file = False
+            total_uncompressed = 0
             for info in zf.infolist():
                 if info.is_dir():
                     continue
                 has_member = True
+                total_uncompressed += max(0, int(info.file_size))
                 name = info.filename.replace("\\", "/").rsplit("/", 1)[-1].casefold()
                 if not name:
                     continue
                 if name in _NON_ROM_ARCHIVE_NAMES or name.endswith(B2SPRO_DISPLAYS_SUFFIX):
                     return False
                 ext = Path(name).suffix.casefold()
-                if ext in _NON_ROM_ARCHIVE_EXT:
+                if ext in _VPX_TABLE_ARCHIVE_EXT:
                     return False
-            return has_member
+                if ext in _NON_ROM_ARCHIVE_EXT:
+                    has_non_rom_ext = True
+                if ext in IMAGE_MEDIA_EXT or ext in VIDEO_MEDIA_EXT or ext in AUDIO_EXT:
+                    has_media_file = True
+                if (
+                    ext in _VPMU_IMAGE_EXT
+                    or any(name.startswith(pref) for pref in _VPMU_IMAGE_NAME_PREFIXES)
+                    or (
+                        int(info.file_size) >= _LARGE_ROM_MEMBER_BYTES
+                        and ext not in VIDEO_MEDIA_EXT
+                        and ext not in AUDIO_EXT
+                        and ext not in IMAGE_MEDIA_EXT
+                    )
+                ):
+                    has_vpmu_image = True
+            if not has_member:
+                return False
+            # Multi-GB VPMU / SPIKE 2 / modern ROM zips (disk images or huge non-media blobs)
+            if has_vpmu_image:
+                return True
+            if total_uncompressed >= _LARGE_ROM_ARCHIVE_BYTES and not has_media_file:
+                return True
+            # Standard PinMAME / VPMU ROM zips (no spaces/parens in stem, no table/media files)
+            if _ROM_STEM_RE.match(zip_path.stem) and not has_non_rom_ext:
+                return True
+            return False
     except (OSError, zipfile.BadZipFile):
         return False
+
+
+def _is_large_non_table_compressed_image(path: Path) -> bool:
+    """Return True if *path* is a single-stream compressed ROM/disk image (e.g. ``.img.gz``)."""
+
+    low = path.name.casefold()
+    ext = path.suffix.casefold()
+    if ext not in {".gz", ".xz", ".bz2"}:
+        return False
+    if low.endswith((".tar.gz", ".tar.xz", ".tar.bz2")):
+        return False
+    if low.endswith((".img.gz", ".img.xz", ".raw.gz", ".raw.xz", ".spk.gz", ".spk.xz", ".bin.gz")):
+        return True
+    return path_size(path) >= _LARGE_ROM_ARCHIVE_BYTES
 
 
 def _guess_media_slot(file_path: Path, stop_root: Path | None = None) -> str:
@@ -734,6 +814,25 @@ def classify_staged_paths(
         ext = path.suffix.casefold()
         if ext in ARCHIVE_EXTENSIONS:
             if ext == ".zip" and _is_rom_only_zip(path):
+                rom_bytes = path_size(path)
+                items.append(
+                    StagedItem(
+                        id=_next_id("rom"),
+                        source_path=path,
+                        display_name=path.name,
+                        origin_archive="",
+                        origin_path=resolved_origin,
+                        kind="rom",
+                        size=rom_bytes,
+                        note=(
+                            "VPMU / large ROM zip (kept intact, not extracted)"
+                            if rom_bytes >= 50 * 1024 * 1024
+                            else "ROM zip (kept intact)"
+                        ),
+                    )
+                )
+                continue
+            if _is_large_non_table_compressed_image(path):
                 items.append(
                     StagedItem(
                         id=_next_id("rom"),
@@ -743,7 +842,7 @@ def classify_staged_paths(
                         origin_path=resolved_origin,
                         kind="rom",
                         size=path_size(path),
-                        note="ROM zip (kept intact)",
+                        note="Compressed ROM/disk image (kept intact, not extracted)",
                     )
                 )
                 continue
@@ -1032,8 +1131,19 @@ class DownloadsWatcher:
                 if prev_sig is None:
                     self._pending[name] = sig
                     continue
-                if prev_sig[0] == size:
-                    # Size remained stable across 2 consecutive polls
+                if prev_sig == sig:
+                    # Both size and mtime remained stable across 2 consecutive polls.
+                    # On Windows, Explorer pre-allocates full size for multi-GB copies (e.g. 7 GB VPMU ROMs);
+                    # verify the writer has closed its handle before classifying.
+                    if sys.platform == "win32" and os.access(fpath, os.W_OK):
+                        try:
+                            with open(fpath, "rb+"):
+                                pass
+                        except PermissionError:
+                            self._pending[name] = sig
+                            continue
+                        except OSError:
+                            pass
                     self._pending.pop(name, None)
                     self._reported[name] = sig
                     self._initial_snapshot[name] = sig

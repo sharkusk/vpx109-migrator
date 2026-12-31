@@ -9809,5 +9809,45 @@ def run_self_test() -> int:
         assert (vxm_47d_pop_media / "Wheel" / "Table Beta v1.png").read_bytes() == beta_new_bytes
         assert (vxm_47d_dest / tbl_a / "medias" / f"(Logo) {tbl_a}.png").read_bytes() == b"user-custom-logo"
 
+        # 48. VPMU / large ROM zip detection (never extract multi-GB VPMU ROMs)
+        vpmu_rom_root = u_root / "vpmu_rom_stage"
+        vpmu_rom_root.mkdir(parents=True)
+        # 48a. Long ROM stem (>16 chars, with dots/hyphens)
+        long_rom_zip = vpmu_rom_root / "godzilla_pro_1_13_0.zip"
+        with zipfile.ZipFile(long_rom_zip, "w", compression=zipfile.ZIP_STORED) as zf:
+            zf.writestr("u1.bin", b"rom-payload")
+        # 48b. VPMU disk-image ROM zip (even with spaces in filename & embedded .ini/.png)
+        vpmu_img_zip = vpmu_rom_root / "Godzilla Pro Spike2 ROM.zip"
+        with zipfile.ZipFile(vpmu_img_zip, "w", compression=zipfile.ZIP_STORED) as zf:
+            zf.writestr("sdcard.img", b"fake-spike2-sdcard")
+            zf.writestr("config.ini", b"[vpmu]\n")
+            zf.writestr("splash.png", b"\x89PNG\r\n\x1a\n")
+        # 48c. Single-stream compressed disk image (.img.gz)
+        vpmu_img_gz = vpmu_rom_root / "spike2_game.img.gz"
+        vpmu_img_gz.write_bytes(b"\x1f\x8b\x08\x00fake-gz")
+        # 48d. Real table archive (contains .vpx alongside .bin) must STILL extract
+        real_tbl_zip = vpmu_rom_root / "table_pack_v1.zip"
+        with zipfile.ZipFile(real_tbl_zip, "w") as zf:
+            zf.writestr("SampleTable.vpx", b"VPX-DATA")
+            zf.writestr("extra.bin", b"helper")
+
+        vpmu_stage_dir = vpmu_rom_root / "staging"
+        vpmu_items, vpmu_warns = classify_staged_paths(
+            [long_rom_zip, vpmu_img_zip, vpmu_img_gz, real_tbl_zip],
+            staging_root=vpmu_stage_dir,
+        )
+        assert not vpmu_warns, vpmu_warns
+        by_name_48 = {it.display_name: it for it in vpmu_items}
+        assert by_name_48["godzilla_pro_1_13_0.zip"].kind == "rom", by_name_48
+        assert by_name_48["godzilla_pro_1_13_0.zip"].source_path == long_rom_zip
+        assert by_name_48["Godzilla Pro Spike2 ROM.zip"].kind == "rom", by_name_48
+        assert by_name_48["Godzilla Pro Spike2 ROM.zip"].source_path == vpmu_img_zip
+        assert by_name_48["spike2_game.img.gz"].kind == "rom", by_name_48
+        assert by_name_48["SampleTable.vpx"].kind == "vpx", by_name_48
+        # Verify the VPMU ROM zips were never extracted into staging_dir
+        extracted_names_48 = {p.name for p in vpmu_stage_dir.rglob("*") if p.is_file()}
+        assert "sdcard.img" not in extracted_names_48 and "u1.bin" not in extracted_names_48, extracted_names_48
+        assert "SampleTable.vpx" in extracted_names_48, extracted_names_48
+
     print("self-test passed")
     return 0
