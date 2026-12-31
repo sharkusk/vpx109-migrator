@@ -4,7 +4,7 @@
 
 Migrate a legacy **Visual Pinball X (≤ 10.8) + PinUP Popper** cabinet into **VPX 10.9's per-table folder layout** — via a browser UI or CLI, with no external dependencies *(tested against **Visual Pinball X 10.9.0 Release Candidate 4 (RC4, Windows x64 BGFX, commit `60138bc76`)**)*.
 
-[Quick Start](#-quick-start) · [New in v1.3.5](#-new-in-v135) · [Video Demo](#-video-demo) · [Features](#-features) · [CLI Reference](#-cli-reference) · [After Migrating](#-after-migrating) · [Technical Docs](#-technical-docs)
+[Quick Start](#-quick-start) · [New in v1.4.0-rc1](#-new-in-v140-rc1) · [Video Demo](#-video-demo) · [Features](#-features) · [CLI Reference](#-cli-reference) · [After Migrating](#-after-migrating) · [Technical Docs](#-technical-docs)
 
 ---
 
@@ -30,10 +30,18 @@ python3 migrate_vpx109.py         # Guided terminal wizard (or run_migrator.bat)
 
 ---
 
-## ✨ New in v1.3.5
+## ✨ New in v1.4.0-rc1
+
+- **VPinPlay Media (`media.vpinplay.com`) Integration:** Built-in per-table media picker (**Manage 10.9 Inspector → VPinPlay Media…**) with image/video/audio previews, `Main`/`ALT`/`Animated`/`Installed` badges, and a local whole-library **Fill Missing from VPinPlay…** bulk tool (**Manage 10.9 → More ▾**, zero cabinet data uploaded, ETag/cursor cached, never overwrites custom user media). Includes a demo-safe hidden API key card in **Settings** (with live verification and clickable homepage links for both VPinPlay Media and DOF Config Tool) plus convert-once FFmpeg `.webp → .png` / `.webm → .apng|.mp4` mirroring & hardlinking into PinUP Popper `POPMedia` so Two-Way Media Sync stays cleanly `in_sync`.
+- **Multi-GB VPMU ROM Zip Staging Fix:** Detects large VPMU/SPIKE 2 ROM zips (and `.img.gz`/`.img.xz` images) from the ZIP central directory so they stay intact instead of being extracted during **Install / VPS**, and hardens the Downloads watcher against Windows' pre-allocated multi-GB file copies.
+
+<details>
+<summary><strong>Previous Release Highlights (v1.3.5)</strong></summary>
 
 - **PinUP Popper Media Manager Fix & 1-Click `GameName` Repair:** Keeps `Games.GameName` aligned with the `.vpx` filename stem (`Path(GameFileName).stem`) on both new installs and upgrades (matching Popper's Media Manager downloader so downloaded wheels/videos immediately appear), populates `MediaSearch`, `DateFileUpdated`, and initial `GamesStats` rows on new inserts, and carries over existing `POPMedia` files on upgrades (hardlinking when shared with 10.8, renaming when unshared, and never overwriting newer files). Includes **Manage 10.9 → Popper ▾ → Repair Popper GameNames…** to fix already-mismatched 10.9 rows in one click.
 - **Install / VPS Workspace Polish:** Keeps the workspace header action buttons cleanly right-aligned without wrapping, and switches the session action button to a green **Done** button once an install or upgrade finishes.
+
+</details>
 
 <details>
 <summary><strong>Previous Release Highlights (v1.3.4)</strong></summary>
